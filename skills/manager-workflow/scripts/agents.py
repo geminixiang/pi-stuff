@@ -4,9 +4,9 @@
 """Measure how well the manager runs other agents.
 
 Sources:
-- the manager's pi session log (tool calls to ~/.pi/manager-send.sh)
+- the manager's pi session log (dispatch tool calls and worker notices)
 - the task DB (`.pi/tasks.db`, pi-tasks)
-- watcher logs that contain lines `===== tab <n> state=done at <iso>`
+- legacy watcher logs for historical comparisons
 
 Metrics:
 - dispatches: messages sent to agent tabs.
@@ -61,13 +61,12 @@ def main() -> None:
     until = parse_ts(args.until) if args.until else datetime.now(timezone.utc)
 
     sends: list[tuple[datetime, str, str]] = []
+    dones: dict[str, list[datetime]] = defaultdict(list)
     history_reads = 0
     for line in args.session.open():
         try:
             e = json.loads(line)
         except json.JSONDecodeError:
-            continue
-        if e.get("type") != "message" or e["message"].get("role") != "assistant":
             continue
         ts = e.get("timestamp")
         if not ts:
@@ -75,10 +74,20 @@ def main() -> None:
         t = parse_ts(ts)
         if not since <= t < until:
             continue
+        if e.get("type") == "custom_message" and e.get("customType") == "pi-manager-notice":
+            details = e.get("details") or {}
+            n = (details.get("worker") or {}).get("n")
+            if details.get("state") == "done" and isinstance(n, int):
+                dones[str(n)].append(t)
+        if e.get("type") != "message" or e["message"].get("role") != "assistant":
+            continue
         for c in e["message"].get("content", []):
             if c.get("type") != "toolCall":
                 continue
             args_map = c.get("arguments") or {}
+            if c.get("name") == "worker_send" and isinstance(args_map.get("n"), int) and isinstance(args_map.get("message"), str):
+                sends.append((t, str(args_map["n"]), args_map["message"]))
+                continue
             cmd = args_map.get("command") or args_map.get("code") or ""
             history_reads += bool(HISTORY.search(cmd))
             for tab, msg in SEND.findall(cmd):
@@ -88,7 +97,6 @@ def main() -> None:
                     body = p.read_text() if p.exists() else ""
                 sends.append((t, tab, body))
 
-    dones: dict[str, list[datetime]] = defaultdict(list)
     for f in glob.glob(args.watch_logs):
         for line in open(f, errors="ignore"):
             m = DONE.search(line)
