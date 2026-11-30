@@ -15,9 +15,9 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 
 1. **Intake** — Read the history before deciding anything or writing a brief; the user decides from history he cannot remember. Run `uv run scripts/issue-context.py <owner/repo#n> --linked` on the source (one GraphQL call for it, one batched call for every linked, referencing or closing item; go further only where a linked item holds the decision, passing several refs in one call). Also read the repo's `AGENTS.md`, `CONTRIBUTING.md`, PR/issue skills, and `git log` of the files the work touches. Write into the task note: the user's decisions with comment links, who else decided what, earlier attempts (merged/closed/reverted PRs) and why they ended, and open questions in the thread.
    Done when: every linked item was read, the note has those four parts (or says "none"), and nothing a decision depends on is only in an unread comment.
-2. **Dispatch** — Pick an idle tab (`~/.pi/manager-tab.sh list`; avoid tabs above ~85% context). Write the brief from [BRIEF.md](BRIEF.md) to a file, send with `~/.pi/manager-send.sh <tab> @file`, and relabel the tab with `~/.pi/manager-tab.sh rename <n> <work>`. Open a new tab only with `manager-tab.sh new <n> <label> [--cwd DIR] [-- COMMAND]` and close it with `manager-tab.sh close <n>`; both keep `~/.pi/manager-tabs.tsv` in sync, and the watcher and auto-approver pick up the change without a restart.
+2. **Dispatch** — Pick an idle `worker_list` tab and send the brief from [BRIEF.md](BRIEF.md) with `worker_send`. Keep the tab label current with `worker_rename`.
    Before giving a tab new work, its current task must be handed off: closed, moved to `needs_input`/`todo` with a note, or explicitly carried in the new brief. One tab, one `running` task.
-   Done when: send returned 0, task has `agent_id` (tab number), status `running`, and no other `running` task points at that tab.
+   Done when: delivery is confirmed, the task has its tab number as `agent_id`, and no other `running` task points at that tab.
 3. **Review gate** — When an agent reports, verify before relaying. Never forward an agent's claim as fact. Use [REVIEW.md](REVIEW.md).
    Done when: every item in REVIEW.md that applies is checked, and anything unverified is labelled 推論 in the relay.
 4. **Present** — Send the user a short update in the format below, unprompted, as soon as step 3 passes. Decisions go into the decision queue, never as a trailing "還在等你的" list.
@@ -30,13 +30,9 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 
 ## No black holes
 
-Agents stop silently; a tab that finished looks the same as one still working unless you check. Two rules:
-
-- The tab watcher (`~/.pi/manager-watch.sh --follow` under `bash_bg` with `notify_on: "^===== tab "`) and the auto-approver (`~/.pi/manager-autoapprove.sh` with `notify_on: "NEEDS MANAGER"`, no arguments so it covers every registered tab) must be running whenever any task is `running` on a tab. Check `bash_bg_output` at the start of each manager turn; restart them if missing. Treat each watcher notice as an agent report and run the review gate that turn. Each notice names `report=<file>`: the tab's full last reply. Read that file instead of capturing the screen.
-- The scripts live in `scripts/` of this skill; `~/.pi/manager-*.sh` are symlinks to them. Stop a watcher before editing its script (bash reads a running script lazily), run `bash -n`, then restart it.
-- A `state=blocked` notice is the user's time running out: handle it that turn. If the action is one the user already authorised, approve it; otherwise ask the user. A tab left blocked is re-reported as `blocked-still(<n>m)` every 5 minutes.
-- At the start of every manager turn run `~/.pi/manager-tab.sh list` and act on any `blocked` tab before anything else.
-- Never write that a tab is working ("3 號在改…") without reading its `program_status` in the same turn. If it is `done`, read its last output and report the result instead.
+- Check `worker_list` each turn before describing who is working. Handle blocked notices first: approve only what the user already authorised; otherwise ask.
+- Read `report=` or use `worker_reply` before the review gate. Marked terminal output isn't a verified reply. Worker completion is evidence for review, not a reason to close the task automatically.
+- Start [pi-manager](../../packages/pi-manager/README.md) from the manager's Rex pane. After a disconnect, check the worker and transcript; Rex cannot replay missed events.
 
 pi-tasks enforces part of this: setting a task `running` parks the same tab's other running task as `todo`, and stale or overdue tasks are injected before each run. Resolve every injected task in that turn.
 
@@ -83,7 +79,6 @@ Time line `HH:MMZ（台灣 HH:MM）`, then one code block whose first level is a
 
 ## Standing rules the manager relies on
 
-- Send to tabs only through `~/.pi/manager-send.sh`; non-zero exit means not sent.
 - The user's own PRs: once the user says he has seen it, the manager may `gh pr merge --squash --admin --match-head-commit <sha>`, one at a time, verifying each release before the next. Re-run CI only if `main` merged a change to the same stack since the last plan.
 - Production changes follow the repo's release skill; prepare the plan and wait for the user's go unless he already gave it.
 - Keeping status current is the manager's job. Before attributing a change, asking for a decision, or recommending a production or Terraform action, re-check the newest comments on the source and linked issues or PRs, plus the live state. Read records from other people's agents too; do not infer intent or approval from audit logs alone.

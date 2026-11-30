@@ -61,7 +61,7 @@ Examples:
 // Jobs that relay other programs' output (watchers/monitors that copy other tabs,
 // logs or terminals into their own output) should set builtin_fail: false — someone
 // else's "Reauthentication failed" in the relayed text would otherwise kill the watcher.
-{ "command": "~/.pi/manager-watch.sh --follow", "notify_on": "DONE", "builtin_fail": false }
+{ "command": "./watch-build.sh", "notify_on": "DONE", "builtin_fail": false }
 // preflight
 { "command": "./rollout.sh", "preflight": "gcloud auth print-access-token >/dev/null" }
 // ok_codes: exit 2 means "already merged", not an error
