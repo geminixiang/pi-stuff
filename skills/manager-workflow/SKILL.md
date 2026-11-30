@@ -15,7 +15,7 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 
 1. **Intake** — Read the history before deciding anything or writing a brief; the user decides from history he cannot remember. Run `uv run scripts/issue-context.py <owner/repo#n> --linked` on the source (one GraphQL call for it, one batched call for every linked, referencing or closing item; go further only where a linked item holds the decision, passing several refs in one call). Also read the repo's `AGENTS.md`, `CONTRIBUTING.md`, PR/issue skills, and `git log` of the files the work touches. Write into the task note: the user's decisions with comment links, who else decided what, earlier attempts (merged/closed/reverted PRs) and why they ended, and open questions in the thread.
    Done when: every linked item was read, the note has those four parts (or says "none"), and nothing a decision depends on is only in an unread comment.
-2. **Dispatch** — Pick an idle tab (`~/.pi/manager-tab.sh list`; avoid tabs above ~85% context). Write the brief from [BRIEF.md](BRIEF.md) to a file, send with `~/.pi/manager-send.sh <tab> @file`, and relabel the tab with `~/.pi/manager-tab.sh rename <n> <work>`. Open a new tab only with `manager-tab.sh new <n> <label> [--cwd DIR] [-- COMMAND]` and close it with `manager-tab.sh close <n>`; both keep `~/.pi/manager-tabs.tsv` in sync, and the watcher and auto-approver pick up the change without a restart.
+2. **Dispatch** — Pick an idle tab (`~/.pi/manager-tab.sh list`; avoid tabs above ~85% context). Write the brief from [BRIEF.md](BRIEF.md) to a file, send with `~/.pi/manager-send.sh <tab> @file`, and relabel the tab with `~/.pi/manager-tab.sh rename <n> <work>`. Use `manager-tab.sh` to open and close workers.
    Before giving a tab new work, its current task must be handed off: closed, moved to `needs_input`/`todo` with a note, or explicitly carried in the new brief. One tab, one `running` task.
    Done when: send returned 0, task has `agent_id` (tab number), status `running`, and no other `running` task points at that tab.
 3. **Review gate** — When an agent reports, verify before relaying. Never forward an agent's claim as fact. Use [REVIEW.md](REVIEW.md).
@@ -30,13 +30,27 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 
 ## No black holes
 
-Agents stop silently; a tab that finished looks the same as one still working unless you check. Two rules:
-
-- The tab watcher (`~/.pi/manager-watch.sh --follow` under `bash_bg` with `notify_on: "^===== tab "`) and the auto-approver (`~/.pi/manager-autoapprove.sh` with `notify_on: "NEEDS MANAGER"`, no arguments so it covers every registered tab) must be running whenever any task is `running` on a tab. Check `bash_bg_output` at the start of each manager turn; restart them if missing. Treat each watcher notice as an agent report and run the review gate that turn. Each notice names `report=<file>`: the tab's full last reply. Read that file instead of capturing the screen.
-- The scripts live in `scripts/` of this skill; `~/.pi/manager-*.sh` are symlinks to them. Stop a watcher before editing its script (bash reads a running script lazily), run `bash -n`, then restart it.
-- A `state=blocked` notice is the user's time running out: handle it that turn. If the action is one the user already authorised, approve it; otherwise ask the user. A tab left blocked is re-reported as `blocked-still(<n>m)` every 5 minutes.
-- At the start of every manager turn run `~/.pi/manager-tab.sh list` and act on any `blocked` tab before anything else.
+- Run `~/.pi/manager-watch.sh --follow` (`notify_on`: `^===== tab `) and `~/.pi/manager-autoapprove.sh` (`notify_on`: `NEEDS MANAGER`) under `bash_bg`; check `bash_bg_output` each turn. Rex does not replay events missed while the watcher was down. Check the worker and its transcript before assuming no reply arrived.
+- Start each turn with `~/.pi/manager-tab.sh list`. Handle blocked tabs and notices first, and approve only what the user already authorised.
+- Read `report=<file>` before the review gate. Marked terminal fallbacks are scrollback, not agent replies.
 - Never write that a tab is working ("3 號在改…") without reading its `program_status` in the same turn. If it is `done`, read its last output and report the result instead.
+
+### Rex setup and upgrades
+
+- Run scripts and jobs from a distinct Rex pane per manager, or set `MANAGER_OWNER_BLOCK` to that pane's full block ID. Rex client ownership controls rendering and expires on disconnect. Block labels keep the tooling scope stable across CLI calls, but do not enforce server-side access control.
+- Upgrading from the shared TSV: stop both old jobs with `bash_bg_kill`. In each manager pane, use `~/.pi/manager-tab.sh adopt <n> <full-block-id>` only for its verified legacy Pi workers. Never import the shared file wholesale. Verify with `~/.pi/manager-tab.sh list`, then restart both jobs.
+
+### Worker limits
+
+Use `~/.pi/manager-tab.sh new <n> <label> --kind <kind>` only in reviewed workspaces. Worker launches bypass tool and workspace-trust prompts where supported without saving global trust changes.
+
+| Kind | External limits |
+|---|---|
+| Pi | Project trust is separate from tool approval; `pi-bg-bash` still enforces its own approvals. Adopted workers lack exact turn-to-transcript matching. |
+| Claude Code | Headless mode avoids the folder prompt; permission bypass alone does not. Stop hooks avoid an unstable transcript format. |
+| Codex | The worker invocation skips hook-trust prompts, so vet existing hook sources before launching. Stop hooks avoid an unstable transcript format. |
+| agy | A persistent headless stream avoids the folder prompt and preserves the conversation without reading the on-disk transcript. |
+| Shell | One command per tab: only the terminal child exit confirms completion for commands that never report agent status. |
 
 pi-tasks enforces part of this: setting a task `running` parks the same tab's other running task as `todo`, and stale or overdue tasks are injected before each run. Resolve every injected task in that turn.
 
