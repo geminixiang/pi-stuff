@@ -74,7 +74,9 @@ class WorkerTests(unittest.TestCase):
             codex = agent_command("codex", directory, ["codex"])
             self.assertIn("--dangerously-bypass-approvals-and-sandbox", codex)
             self.assertIn("--dangerously-bypass-hook-trust", codex)
+            self.assertTrue(codex[-3].startswith("projects="))
             self.assertTrue(codex[-1].startswith("hooks.Stop="))
+            self.assertIn("--approve", agent_command("pi", directory, ["pi"]))
             self.assertEqual(list(directory.iterdir()), [])
 
     def test_hook_reports_are_consumed_in_order(self):

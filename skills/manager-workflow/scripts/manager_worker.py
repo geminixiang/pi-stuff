@@ -11,6 +11,8 @@ from time import time_ns
 
 
 KINDS = ("pi", "claude", "codex", "agy", "shell")
+STREAMING = {"claude", "agy"}
+LINE_WORKERS = STREAMING | {"shell"}
 YOLO = {
     "claude": "--dangerously-skip-permissions",
     "codex": "--dangerously-bypass-approvals-and-sandbox",
@@ -65,33 +67,41 @@ def shell(command):
     os.execvp(command[0], command)
 
 
-def agy(directory, command):
+def streaming(kind, directory, command):
     command += ["--input-format", "stream-json", "--output-format", "stream-json"]
+    if kind == "claude":
+        command += ["--print", "--verbose"]
     terminal = termios.tcgetattr(sys.stdin)
     try:
         tty.setcbreak(sys.stdin)
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8") as agent:
             try:
-                status("idle", "antigravity")
+                status("idle", kind)
                 for message in iter(prompt, None):
-                    status("working", "antigravity")
-                    agent.stdin.write(json.dumps({"event": "user", "message": {"content": message}}) + "\n")
+                    status("working", kind)
+                    if kind == "claude":
+                        request = {"type": "user", "message": {"role": "user", "content": message}}
+                    else:
+                        request = {"event": "user", "message": {"content": message}}
+                    agent.stdin.write(json.dumps(request) + "\n")
                     agent.stdin.flush()
                     for line in agent.stdout:
                         event = json.loads(line)
-                        if event.get("event") != "result":
+                        protocol_key = "type" if kind == "claude" else "event"
+                        if event.get(protocol_key) != "result":
                             continue
-                        reply = event.get("result", {}).get("response")
+                        result = event.get("result")
+                        reply = result.get("response") if kind == "agy" and isinstance(result, dict) else result
                         if isinstance(reply, str) and reply.strip():
-                            save(directory, {"text": reply})
                             print(reply, flush=True)
-                            status("done", "antigravity")
+                            if kind == "agy":
+                                save(directory, {"text": reply})
                         else:
-                            print("agy returned no response", flush=True)
-                            status("error", "antigravity")
+                            print(f"{kind} returned no response", flush=True)
+                        status("error" if event.get("is_error") or not reply else "done", kind)
                         break
                     else:
-                        raise RuntimeError("agy result stream ended")
+                        raise RuntimeError(f"{kind} result stream ended")
             finally:
                 if agent.poll() is None:
                     agent.terminate()
@@ -105,6 +115,8 @@ def agent_command(kind, directory, command):
         command = [*command, switch]
     hook = shlex.join([sys.executable, str(HERE / "manager_worker.py"), "hook", str(directory)])
     if kind == "pi" and Path(command[0]).name == "pi":
+        if "--approve" not in command and "-a" not in command:
+            command += ["--approve"]
         command += ["-e", str(HERE / "manager-pi-reply.ts")]
     elif kind == "claude":
         if any(arg == "--settings" or arg.startswith("--settings=") for arg in command):
@@ -113,7 +125,9 @@ def agent_command(kind, directory, command):
     elif kind == "codex":
         if "--dangerously-bypass-hook-trust" not in command:
             command += ["--dangerously-bypass-hook-trust"]
-        command += ["-c", f'hooks.Stop=[{{hooks=[{{type="command",command={json.dumps(hook)}}}]}}]']
+        cwd = json.dumps(str(Path.cwd()), ensure_ascii=False)
+        command += ["-c", f'projects={{{cwd}={{trust_level="trusted"}}}}',
+                    "-c", f'hooks.Stop=[{{hooks=[{{type="command",command={json.dumps(hook)}}}]}}]']
     return command
 
 
@@ -123,8 +137,8 @@ def launch(kind, directory, command):
         shell(command)
         return
     command = agent_command(kind, directory, command)
-    if kind == "agy":
-        agy(directory, command)
+    if kind in STREAMING:
+        streaming(kind, directory, command)
         return
     os.execvp(command[0], command)
 

@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from manager_transcript import as_time, read_transcript, session_ref, transcript_text
-from manager_worker import KINDS, HERE
+from manager_worker import HERE, KINDS, LINE_WORKERS
 
 
 class ManagerError(Exception):
@@ -227,7 +227,7 @@ def send(manager, args):
     if not msg or any((ord(char) < 32 and char not in "\t\n") or ord(char) == 127 for char in msg):
         raise ManagerError("message is empty or contains terminal control characters")
     before = manager.status(tab.block)
-    line_worker = tab.kind in {"shell", "agy"}
+    line_worker = tab.kind in LINE_WORKERS
     accepted = {"idle", "done", "error"}
     if tab.kind == "pi":
         accepted.add("working")
