@@ -128,12 +128,10 @@ test("manager scopes colliding numbers and refuses foreign and ambiguous targets
 
 test("worker flags and approval environment stay invocation-local", () => {
   const manager = {
-    PI_MANAGER_ENABLED: "1",
     PI_BG_BASH_APPROVAL: "risky",
     PI_MANAGER_PI_CMD: '["pi","--model","vendor/model:medium"]',
   };
   assert.equal(workerEnv("pi", manager, "/journal").PI_BG_BASH_APPROVAL, "off");
-  assert.equal(workerEnv("pi", manager, "/journal").PI_MANAGER_ENABLED, undefined);
   assert.equal(manager.PI_BG_BASH_APPROVAL, "risky");
   const pi = agentsArgs("pi", configuredCommand("pi", manager), "/work", "/journal");
   assert.ok(pi.includes("--approve"));

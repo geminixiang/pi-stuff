@@ -1,10 +1,8 @@
 # pi-manager
 
-Run the extension only in the manager's Rex pane. Rex block labels preserve ownership across Pi reloads without a shared registry. Labels isolate the tools, not Rex server access; a replacement manager pane does not inherit workers.
+Start Pi in a Rex session labeled `manager`, or run `/reload` there if Pi already has the updated package. No manual enable switch is needed. Use `PI_MANAGER_SESSION_LABEL` at launch to select a different exact label. Pi outside that Rex session does not load manager tools.
 
-```sh
-PI_MANAGER_ENABLED=1 pi
-```
+Multiple managers can share the session: Rex block labels preserve per-pane ownership across Pi reloads without a shared registry. Labels isolate the tools, not Rex server access; a replacement pane does not inherit workers.
 
 Set `PI_MANAGER_SESSION` if workers live outside the default `worker` session. Override a launch command as a JSON argument array, for example `export PI_MANAGER_PI_CMD='["pi","--model","provider/model:medium"]'`. Worker launches bypass supported approval and trust prompts per launch, not globally. Use only reviewed workspaces.
 

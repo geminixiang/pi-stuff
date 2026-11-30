@@ -51,8 +51,7 @@ export function launchCommand(
 }
 
 export function workerEnv(kind: Kind, env: NodeJS.ProcessEnv, journal: string): NodeJS.ProcessEnv {
-  const { PI_MANAGER_ENABLED: _enabled, PI_MANAGER_OWNER_BLOCK: _owner, ...worker } = env;
-  worker.PI_MANAGER_ROLE = "worker";
+  const worker = { ...env };
   if (kind === "pi") worker.PI_BG_BASH_APPROVAL = "off";
   worker.PI_MANAGER_REPLY_DIR = journal;
   return worker;

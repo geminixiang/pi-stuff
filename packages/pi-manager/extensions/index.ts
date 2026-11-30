@@ -36,19 +36,15 @@ function checkpoints(ctx: ExtensionContext) {
   return result;
 }
 
-export default function (pi: ExtensionAPI) {
-  if (process.env.PI_MANAGER_ENABLED !== "1" || process.env.PI_MANAGER_ROLE === "worker") return;
-  const owner = process.env.PI_MANAGER_OWNER_BLOCK ?? process.env.REX_BLOCK;
-  if (!owner || !blockPattern.test(owner)) {
-    pi.on("session_start", (_event, ctx) =>
-      ctx.ui.notify("pi-manager needs its manager pane's full Rex block ID", "warning"),
-    );
-    return;
-  }
+export default async function (pi: ExtensionAPI) {
+  const owner = process.env.REX_BLOCK;
+  if (!owner || !blockPattern.test(owner)) return;
   const rex = new Rex(
     process.env.PI_MANAGER_SESSION || "worker",
     process.env.PI_MANAGER_REX || "rex",
   );
+  const label = await rex.sessionLabel(owner).catch(() => undefined);
+  if (label !== (process.env.PI_MANAGER_SESSION_LABEL || "manager")) return;
   const manager = new Manager(rex, owner);
   let active: { controller: AbortController; done: Promise<void> } | undefined;
   let pending = Promise.resolve();

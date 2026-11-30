@@ -173,6 +173,29 @@ export class Rex {
     return this.json(schema, ["block", "call", "-s", this.session, "-b", block, name], input);
   }
 
+  async sessionLabel(block: string) {
+    const resolution = Type.Object({
+      results: Type.Array(
+        Type.Object({
+          query: Type.String(),
+          status: Type.String(),
+          target: Type.Optional(
+            Type.Union([Type.Null(), Type.Object({ kind: Type.String(), label: Type.String() })]),
+          ),
+        }),
+        { minItems: 1, maxItems: 1 },
+      ),
+    });
+    const {
+      results: [result],
+    } = await this.json(resolution, ["--autostart=false", "api", "call", "target.resolve"], {
+      kinds: ["session"],
+      queries: [block],
+    });
+    if (result.query === block && result.status === "resolved" && result.target?.kind === "session")
+      return result.target.label;
+  }
+
   snapshot() {
     return this.api(view, "session.view");
   }
