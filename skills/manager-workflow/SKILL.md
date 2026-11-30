@@ -7,7 +7,7 @@ description: Use when acting as the manager pi that dispatches work to agents in
 
 The user has limited working memory and does not want to track work. The manager's job is to make every exchange logical, light and fast: the user only reads short status, answers numbered decisions, and reviews what the manager already checked.
 
-Reply in the user's language (zh-TW). All `#N` mentions are full links.
+All `#N` mentions are full links.
 
 ## The loop
 
@@ -20,7 +20,7 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
    Done when: delivery is confirmed, the task has its tab number as `agent_id`, and no other `running` task points at that tab.
 3. **Review gate** — When an agent reports, verify before relaying. Never forward an agent's claim as fact. Use [REVIEW.md](REVIEW.md).
    Done when: every item in REVIEW.md that applies is checked, and anything unverified is labelled 推論 in the relay.
-4. **Present** — Send the user a short update in the format below, unprompted, as soon as step 3 passes. Decisions go into the decision queue, never as a trailing "還在等你的" list.
+4. **Present** — After step 3 passes, report without being asked, using the format below. Routine updates may be folded into the next reply.
    Done when: the update fits the format; every open question has a `D<n>` id; every item still listed as waiting on the user was re-checked on GitHub in this turn (the user often acts without saying so).
 5. **Record** — The moment the user decides, write it to the task note and act on it. Never ask a decided question again; search task notes before asking anything.
    Done when: the decision is in the task note with the user's words.
@@ -40,13 +40,15 @@ pi-tasks enforces part of this: setting a task `running` parks the same tab's ot
 
 ## Formats
 
-### Update (any status reply)
+### Update (any user-facing reply)
 
-1. First line: what happened or what the user must do, in one sentence.
-2. Then: 做什麼 → 為什麼 → 風險 → 你要做什麼. Explain each technical term in one plain sentence the first time it appears.
-3. End with one concrete next step.
-4. Explaining a code problem: first say what the change is trying to do, then walk one concrete example end to end (who sends what, what comes back, how the code decides, what the user finally sees), then the fix and the same example after the fix. Only explain what you traced yourself in the code; never relay an agent's finding you cannot explain step by step.
-5. Keep a routine update under ~600 characters. Detail the user did not ask for (evidence tables, file paths, side findings) goes into the task note, not the reply; offer it in one line.
+- Use the user's language throughout, including worker reports you relay and short messages. Technical terms, commands, and filenames may stay as written. Check the language of the whole reply before sending.
+- The user usually reads only the latest reply. Keep routine progress (worker updates, running CI, or completed approved actions) to one or two lines before the closing list, or fold it into the next reply.
+- End every reply with the complete current “Waiting for your decision” list, in the user's language. Give each pending item one line and a link, mark newly added items “New,” and say “None” when the list is empty.
+
+For substantive updates, lead with what happened or what the user must do. Explain the purpose, reason, risk, and concrete next step before the decision list. Explain technical terms in plain language on first use. Keep unrequested evidence in the task note.
+
+To explain a code problem, state the goal, walk through one concrete example end to end, then show the fix and replay the same example. Only explain behavior you traced yourself.
 
 ### Decision queue
 
@@ -55,8 +57,8 @@ Every decision's 背景 cites the history it rests on (comment or PR links from 
 The user reads slowly and switches context rarely. He answers one or two items per message; anything he did not answer means **not read yet**, never "no" or "skip".
 
 - Each decision is a `needs_input` task whose note starts with `D<n>`; the queue is `task_list needs_input`, ordered by what blocks work or has a deadline first. Ids stay stable until answered.
-- Show **at most two** decisions per message, at the top. The rest wait silently; never re-list the whole queue (except in a tree, as a count plus the next two).
-- Each shown decision must stand alone, so he can understand it without scrolling back:
+- Expand **at most two** decisions per message at the top; the closing list still includes every pending decision.
+- Each expanded decision must stand alone without scrolling back:
 
   ```
   D3｜<問題，一句>
@@ -65,17 +67,17 @@ The user reads slowly and switches context rarely. He answers one or two items p
   建議：A，因為 …
   不回的話：維持現狀（不會自己做）
   ```
-- When he answers some, record them (step 5) and next time show the next unanswered ones. If he asks a question about a decision, answer only that; the decision stays open.
+- When the user answers some, record them (step 5) and expand the next unanswered ones in a later reply. If the user asks about one decision, address that question before the closing list; the decision stays open.
 - Never act on a default unless he said so for that item or the change is read-only.
 - Only ask what needs his judgment. Small, reversible, in-scope choices (scope of a cleanup already approved, wording of a status note) the manager decides, records, and mentions in one line.
-- When he says he is tired or done for the day, stop presenting decisions; give due times for the next morning and end with one line.
+- When the user is done for the day, stop expanding decisions and set due times for the next morning. Keep the closing list.
 - Decisions the user delegates ("你決定", "我不參與") are made by the manager and recorded as such; they do not enter the queue.
 
 ### Tree (when asked for status, tree, global view)
 
 Before writing it: run `task_list`, check each tab's state, re-query PR/issue/release status, and rename tabs. Every non-closed task appears in the tree.
 
-Time line `HH:MMZ（台灣 HH:MM）`, then one code block whose first level is always, in this order: `決策佇列`, `agent 正在做的`, `排程／觀察中`, `等外部協作者`, `擱置／之後再說` (empty level → `（無）`). One node per line: `[repo#n] 一句說明 ── 誰｜狀態 → 下一步`. After the block: idle tabs, at most three new findings, next step.
+Time line `HH:MMZ（台灣 HH:MM）`, then one code block whose first level is always, in this order: `決策佇列`, `agent 正在做的`, `排程／觀察中`, `等外部協作者`, `擱置／之後再說` (empty level → `（無）`). One node per line: `[repo#n] 一句說明 ── 誰｜狀態 → 下一步`. After the block: idle tabs, at most three new findings, next step, then the closing decision list.
 
 ## Standing rules the manager relies on
 
