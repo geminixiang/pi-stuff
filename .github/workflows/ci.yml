@@ -28,3 +28,10 @@ jobs:
 
       - name: Verify package contents
         run: npm run pack:check
+
+      - name: Verify manager workflow
+        run: |
+          for script in skills/manager-workflow/scripts/manager-*.sh; do
+            bash -n "$script"
+          done
+          python3 -B -m unittest discover -s skills/manager-workflow/scripts
