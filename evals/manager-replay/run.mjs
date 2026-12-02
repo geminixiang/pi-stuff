@@ -86,8 +86,6 @@ async function run(model, scenario, attempt) {
       "--no-approve",
       "--agent-dir",
       agentDir,
-      "--role",
-      "manager",
       "--replay-actions",
       actionsFile,
       "--replay-log",
@@ -151,6 +149,7 @@ async function run(model, scenario, attempt) {
     child.stdin.on("error", (fault) => {
       error = fault;
     });
+    await call("prompt", { message: "/manager on" });
     for (const tick of ticks(scenario.events)) {
       const start = replies.length;
       await call("prompt", { message: "/replay-tick " + JSON.stringify(tick) });

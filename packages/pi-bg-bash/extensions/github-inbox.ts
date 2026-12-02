@@ -289,14 +289,16 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
       .finally(() => {
         collecting = false;
         running = undefined;
+        if (signal.aborted) start();
       });
     running = { controller, done };
   }
 
-  pi.events?.on("pi-stuff:role", (role) => {
+  pi.events?.on("pi-stuff:role", (state) => {
+    const { role, waitUntil } = state as { role?: string; waitUntil: (done: Promise<void>) => void };
     manager = role === "manager";
     if (manager) start();
-    else return stop();
+    else waitUntil(stop());
   });
   pi.on("session_start", (_event, ctx) => {
     context = ctx;

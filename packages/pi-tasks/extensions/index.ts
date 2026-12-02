@@ -122,7 +122,8 @@ export default function piTasks(pi: ExtensionAPI): void {
   });
 
   let isManager = false;
-  pi.events.on("pi-stuff:role", (role) => {
+  pi.events.on("pi-stuff:role", (state) => {
+    const role = (state as { role?: string }).role;
     isManager = role === "manager";
   });
   let lastAttention = { key: "", at: 0 };

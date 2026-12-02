@@ -37,35 +37,93 @@ function checkpoints(ctx: ExtensionContext) {
   return result;
 }
 
+const managerKey = "pi-manager-enabled";
+
 export default function (pi: ExtensionAPI) {
-  pi.registerFlag("role", { description: "Session role: manager or worker", type: "string" });
+  pi.registerFlag("role", {
+    description: "Launcher-assigned worker identity: worker",
+    type: "string",
+  });
   registerWorkerReply(pi);
+  const worker = () => pi.getFlag("role") === "worker";
   pi.on("before_agent_start", (event) => {
-    if (pi.getFlag("role") !== "worker") return;
+    if (!worker()) return;
     event.systemPromptOptions.promptGuidelines.push(
       "You are a worker, not a manager. Work on the assigned task and report to your manager. Do not dispatch workers.",
     );
   });
-  let start: ((ctx: ExtensionContext) => Promise<void>) | undefined;
+  let enabled = false;
+  let controls: ReturnType<typeof registerManager> | undefined;
+
+  async function apply(next: boolean, ctx: ExtensionContext) {
+    enabled = next;
+    const stopping: Promise<unknown>[] = [];
+    pi.events.emit("pi-stuff:role", {
+      role: next ? "manager" : worker() ? "worker" : undefined,
+      waitUntil: (done: Promise<unknown>) => stopping.push(done),
+    });
+    if (next) {
+      const owner = process.env.REX_BLOCK;
+      if (owner && blockPattern.test(owner)) {
+        controls ??= registerManager(pi, new Manager(new Rex("worker"), owner));
+        controls.start(ctx);
+      }
+    } else {
+      if (controls) stopping.push(controls.stop());
+    }
+    await Promise.all(stopping);
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     const role = pi.getFlag("role");
-    if (role === undefined || role === "") return;
-    if (role !== "manager" && role !== "worker")
-      throw new Error("Expected --role manager or --role worker");
-    pi.events.emit("pi-stuff:role", role);
-    if (role !== "manager") return;
-    const owner = process.env.REX_BLOCK;
-    if (!owner || !blockPattern.test(owner)) return;
-    start ??= registerManager(pi, new Manager(new Rex("worker"), owner));
-    await start(ctx);
+    if (role !== undefined && role !== "" && role !== "worker")
+      throw new Error("Expected --role worker; use /manager on to activate manager mode");
+    const entry = ctx.sessionManager
+      .getEntries()
+      .findLast((entry) => entry.type === "custom" && entry.customType === managerKey);
+    await apply(!role && entry?.type === "custom" && entry.data === true, ctx);
+  });
+  pi.on("session_shutdown", async () => {
+    enabled = false;
+    await controls?.stop();
+  });
+  pi.registerCommand("manager", {
+    description: "Show manager status or switch this session on/off",
+    async handler(args, ctx) {
+      const action = args.trim();
+      if (action && action !== "on" && action !== "off") throw new Error("Use /manager [on|off]");
+      if (action === "on" && (worker() || pi.getFlag("role")))
+        throw new Error("Manager mode requires a session without a launcher-assigned role");
+      if (action && enabled !== (action === "on")) {
+        const next = action === "on";
+        pi.appendEntry(managerKey, next);
+        await apply(next, ctx);
+      }
+      ctx.ui.notify(`Manager is ${enabled ? "on" : "off"} in this session.`, "info");
+    },
   });
 }
 
 function registerManager(pi: ExtensionAPI, manager: Manager) {
   let active: { controller: AbortController; done: Promise<void> } | undefined;
   let pending = Promise.resolve();
+  const names = [
+    "worker_new",
+    "worker_list",
+    "worker_send",
+    "worker_rename",
+    "worker_close",
+    "worker_adopt",
+    "worker_reply",
+  ];
+  function requireActive() {
+    if (!active) throw new Error("Manager mode is off");
+  }
   function mutate<T>(fn: () => Promise<T>) {
-    const next = pending.then(fn);
+    const next = pending.then(() => {
+      requireActive();
+      return fn();
+    });
     pending = next.then(
       () => undefined,
       () => undefined,
@@ -101,9 +159,8 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     if (accepted) pi.appendEntry(checkpointKey, checkpoint);
   }
 
-  async function start(ctx: ExtensionContext) {
-    active?.controller.abort();
-    await active?.done;
+  function start(ctx: ExtensionContext) {
+    if (active) return;
     const controller = new AbortController();
     let lastWarning: string | undefined;
     const watcher = new Watcher(
@@ -123,14 +180,17 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
       checkpoints(ctx),
     );
     active = { controller, done: watcher.run(controller.signal) };
+    pi.setActiveTools([...new Set([...pi.getActiveTools(), ...names])]);
   }
 
-  pi.on("session_shutdown", async () => {
+  async function stop() {
     const previous = active;
     active = undefined;
-    previous?.controller.abort();
-    await previous?.done;
-  });
+    if (!previous) return;
+    previous.controller.abort();
+    pi.setActiveTools(pi.getActiveTools().filter((name) => !names.includes(name)));
+    await previous.done;
+  }
 
   pi.registerTool({
     name: "worker_new",
@@ -157,6 +217,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     description: "List workers owned by this manager.",
     parameters: Type.Object({}),
     async execute() {
+      requireActive();
       return result(await manager.list());
     },
   });
@@ -214,6 +275,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     description: "Read the latest full reply or a marked Rex terminal fallback.",
     parameters: tab,
     async execute(_id, { n }) {
+      requireActive();
       const { text: reply, ...report } = await manager.reply(n);
       return {
         content: text(
@@ -225,5 +287,5 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
       };
     },
   });
-  return start;
+  return { start, stop };
 }

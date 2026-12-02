@@ -1,6 +1,6 @@
 # pi-manager
 
-Start Pi with `--role manager` for the manager; launchers give worker sessions their own role instead of inferring it from Rex labels or inheriting it from a parent process.
+Use `/manager on` to activate manager mode in the current Pi session, `/manager off` to release its resources, and `/manager` to check its status. The setting follows the session on reload or resume, not the terminal. New sessions start off. Pi only creates a resumable session file after the first conversation message. Launchers give workers `--role worker`; neither role is inferred from Rex labels.
 
 Load pi-eventloop with pi-manager so worker completions are delivered by the manager event loop. Rex provides the pane ID used to associate a worker with its journal; labels record ownership, not the Pi role. Multiple managers can share the worker session without sharing ownership.
 

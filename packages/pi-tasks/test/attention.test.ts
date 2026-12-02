@@ -26,9 +26,9 @@ test("task follow-up requires a verified manager role", async (t) => {
   activate(pi as unknown as ExtensionAPI);
   const start = () => hooks.get("before_agent_start")?.({}, { cwd });
   assert.equal(await start(), undefined);
-  events.emit("pi-stuff:role", "worker");
+  events.emit("pi-stuff:role", { role: "worker" });
   assert.equal(await start(), undefined);
-  events.emit("pi-stuff:role", "manager");
+  events.emit("pi-stuff:role", { role: "manager" });
   const notice = await start();
   assert.ok(notice && typeof notice === "object" && "message" in notice);
   hooks.get("session_shutdown")?.({}, { cwd });

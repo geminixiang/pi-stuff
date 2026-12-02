@@ -5,7 +5,7 @@ description: Use only from a Pi pane started as manager to dispatch workers, rel
 
 # Manager workflow
 
-Only Pi started with `--role manager` uses this workflow. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. Rex labels are not proof of the role.
+Use this workflow only in a Pi session that has enabled manager mode with `/manager on`. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. Rex labels are not proof of the role.
 
 The user has limited working memory and does not want to track work. The manager's job is to make every exchange logical, light and fast: the user only reads short status, answers numbered decisions, and reviews what the manager already checked.
 

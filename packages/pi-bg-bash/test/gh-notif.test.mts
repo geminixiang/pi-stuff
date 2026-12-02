@@ -136,14 +136,18 @@ function session(id: string) {
   return {
     notices,
     messages,
-    role: (role: string) => events.emit("pi-stuff:role", role),
+    async role(role?: string) {
+      const stopping: Promise<unknown>[] = [];
+      events.emit("pi-stuff:role", { role, waitUntil: (done: Promise<unknown>) => stopping.push(done) });
+      await Promise.all(stopping);
+    },
     startup: () => hooks.get("session_start")?.({}, context),
     shutdown: () => hooks.get("session_shutdown")?.({}, context),
     run: (args: string) => handler(args, context),
   };
 }
 
-test("only the manager polls or enqueues; reload restarts the inbox", async (t) => {
+test("only the manager polls; turning off releases the lock and turning on resumes", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gh-inbox-command-"));
   const state = join(dir, "gh-notif-seen.txt");
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -204,11 +208,12 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\nX-Poll-Interval: 60\\r\\n\\r\\n' + JS
     await contender.shutdown();
     assert.equal(contender.notices.length, 0);
 
-    await manager.shutdown();
+    await manager.role();
     await assert.rejects(readdir(`${state}.lock`), { code: "ENOENT" });
+    await manager.run("status");
+    assert.match(manager.messages.at(-1) ?? "", /only available in a manager session/);
     await writeFile(`${state}.stage`, "reload");
-    await manager.startup();
-    manager.role("manager");
+    await manager.role("manager");
     await ready(4);
     assert.equal(worker.notices.length, 0);
     assert.equal((await readFile(`${state}.requests`, "utf8")).trim().split("\n").length, 4);
