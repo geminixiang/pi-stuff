@@ -1,0 +1,36 @@
+{
+  "name": "@geminixiang/pi-eventloop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Durable background event loop for the Rex manager in Pi",
+  "license": "MIT",
+  "bin": {
+    "pi-eventloop": "./extensions/enqueue.mjs"
+  },
+  "files": [
+    "extensions",
+    "README.md"
+  ],
+  "type": "module",
+  "exports": "./extensions/queue.mjs",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.0.4",
+    "@types/node": "^24.10.1",
+    "tsx": "^4.20.6",
+    "typebox": "^1.0.52",
+    "typescript": "7.0.2"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.4 <2",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "extensions/index.ts"
+    ]
+  }
+}

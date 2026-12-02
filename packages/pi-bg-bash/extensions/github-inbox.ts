@@ -121,6 +121,7 @@ export function createGitHubInbox(env: NodeJS.ProcessEnv = process.env, get: Req
   return async (signal: AbortSignal) => {
     const notices: {
       id: string;
+      eventId: string;
       level: "urgent" | "digest";
       summary: string;
       reason: string;
@@ -190,6 +191,7 @@ export function createGitHubInbox(env: NodeJS.ProcessEnv = process.env, get: Req
           const title = text(subject.title) ?? "";
           notices.push({
             id,
+            eventId: `github:${key}`,
             reason,
             url,
             level: urgent ? "urgent" : "digest",
@@ -259,13 +261,14 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
         while (!signal.aborted) {
           const { interval, notices, error } = await poll(signal);
           if (signal.aborted) break;
-          for (const { level, summary, url, ...details } of notices) {
+          for (const { level, summary, url, eventId, ...details } of notices) {
             enqueue({
               customType: "github-notification",
               level,
               summary,
               content: url ? `${summary}\n${url}` : summary,
               reference: url,
+              eventId,
               details,
             });
           }

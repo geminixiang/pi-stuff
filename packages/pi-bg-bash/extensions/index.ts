@@ -334,6 +334,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         content: redact(`${content}${purpose ? `\nPurpose: ${purpose}` : ""}`),
         details: { ...details, summary: redact(details.summary) },
         reference: job.logPath,
+        eventId: details.kind === "exit" ? `bg:${job.logPath}:${job.endedAt}` : undefined,
         wakeIfIdle,
         canSteer: () => lastCtx?.isIdle() === false &&
           (wakeIfIdle || (startedIn === run && runningTurn)),
