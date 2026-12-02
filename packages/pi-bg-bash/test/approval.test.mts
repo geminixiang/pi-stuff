@@ -8,7 +8,7 @@ import { riskyCommand } from "../extensions/lib.ts";
 
 const freshDir = () => mkdtempSync(join(tmpdir(), "bg-approval-"));
 
-function harness(opts: { confirm?: () => Promise<boolean>; stateDir?: string; approvalTimeoutMs?: number } = {}) {
+function harness(opts: { confirm?: () => Promise<boolean>; stateDir?: string; approvalTimeoutMs?: number; approval?: "off" } = {}) {
   const h: Record<string, Function> = {};
   const tools: Record<string, any> = {};
   const cmds: Record<string, any> = {};
@@ -39,7 +39,7 @@ function harness(opts: { confirm?: () => Promise<boolean>; stateDir?: string; ap
         : {}),
     },
   };
-  createBgBash({ stateDir, approvalTimeoutMs: opts.approvalTimeoutMs })(pi);
+  createBgBash({ stateDir, approvalTimeoutMs: opts.approvalTimeoutMs, approval: opts.approval })(pi);
   return { h, tools, cmds, ctx, dir, confirms, stateDir };
 }
 
@@ -141,18 +141,11 @@ test("headless approval survives reload and runs only after approve", async () =
 });
 
 test("approval off runs a risky command immediately", async () => {
-  const previous = process.env.PI_BG_BASH_APPROVAL;
-  process.env.PI_BG_BASH_APPROVAL = "off";
-  try {
-    const x = harness({ confirm: async () => false });
-    writeFileSync(join(x.dir, "victim"), "x");
-    const result = await run(x.tools.bash_bg, { command: "rm -rf victim" }, x.ctx);
-    assert.equal(result.details.approval, undefined);
-    await new Promise((r) => setTimeout(r, 200));
-    assert.equal(existsSync(join(x.dir, "victim")), false);
-    assert.equal(x.confirms.length, 0);
-  } finally {
-    if (previous === undefined) delete process.env.PI_BG_BASH_APPROVAL;
-    else process.env.PI_BG_BASH_APPROVAL = previous;
-  }
+  const x = harness({ confirm: async () => false, approval: "off" });
+  writeFileSync(join(x.dir, "victim"), "x");
+  const result = await run(x.tools.bash_bg, { command: "rm -rf victim" }, x.ctx);
+  assert.equal(result.details.approval, undefined);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(existsSync(join(x.dir, "victim")), false);
+  assert.equal(x.confirms.length, 0);
 });

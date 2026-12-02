@@ -6,10 +6,9 @@ export type Event = { id: string; kind: "work" | "card" | "micro"; content: stri
 type Submission = { event: Event; accept: () => void };
 
 export default function eventloop(pi: ExtensionAPI) {
-  if (process.env.PI_EVENTLOOP_DISABLED === "1") return;
   const file = queuePath();
-  const batch = Number(process.env.PI_EVENTLOOP_BATCH ?? 5);
-  const cap = Number(process.env.PI_EVENTLOOP_MICRO_LIMIT ?? 3);
+  const batch = 5;
+  const cap = 3;
   const poll = 100;
   let manager = false;
   let ctx: ExtensionContext | undefined;
@@ -87,21 +86,41 @@ export default function eventloop(pi: ExtensionAPI) {
     timer.unref();
   }
 
-  pi.events.on("pi-stuff:rex-role", (role) => {
-    if (manager || role !== "manager") return;
-    manager = true;
-    pi.registerTool({
-      name: "eventloop_ack",
-      label: "Acknowledge manager events",
-      description: "Mark handled background events from the current batch by ID.",
-      parameters: Type.Object({ ids: Type.Array(Type.String()) }),
-      async execute(_id, { ids }) {
-        const accepted = ids.filter((id) => active.some((item) => item.id === id));
-        for (const id of accepted) handled.add(id);
-        return { content: [{ type: "text", text: JSON.stringify(accepted) }], details: {} };
-      },
-    });
-    start();
+  function stop() {
+    clearInterval(timer);
+    timer = undefined;
+    active = [];
+    handled.clear();
+    micro.clear();
+    nextAt = 0;
+  }
+
+  pi.registerTool({
+    name: "eventloop_ack",
+    label: "Acknowledge manager events",
+    description: "Mark handled background events from the current batch by ID.",
+    defaultActive: false,
+    parameters: Type.Object({ ids: Type.Array(Type.String()) }),
+    async execute(_id, { ids }) {
+      if (!manager) throw new Error("Manager mode is off");
+      const accepted = ids.filter((id) => active.some((item) => item.id === id));
+      for (const id of accepted) handled.add(id);
+      return { content: [{ type: "text", text: JSON.stringify(accepted) }], details: {} };
+    },
+  });
+  pi.events.on("pi-stuff:role", (state) => {
+    const role = (state as { role?: string }).role;
+    const next = role === "manager";
+    if (next === manager) return;
+    manager = next;
+    const tools = pi.getActiveTools().filter((name) => name !== "eventloop_ack");
+    if (manager) {
+      pi.setActiveTools([...tools, "eventloop_ack"]);
+      start();
+    } else {
+      stop();
+      pi.setActiveTools(tools);
+    }
   });
   pi.events.on("pi-stuff:eventloop:enqueue", (data) => {
     if (!manager) return;
@@ -115,9 +134,8 @@ export default function eventloop(pi: ExtensionAPI) {
     start();
   });
   pi.on("session_shutdown", () => {
-    clearInterval(timer);
-    timer = undefined;
     ctx = undefined;
+    stop();
   });
   pi.on("input", () => {
     nextAt = Date.now() + poll;

@@ -45,7 +45,7 @@ test("polls participating notifications with since, honors headers, and preserve
   const original = "old|2026-01-01T00:00:00Z\n";
   await writeFile(state, original);
   let probes = 0;
-  const poll = createGitHubInbox({ GH_NOTIF_STATE: state }, async (path, _signal, modified) => {
+  const poll = createGitHubInbox(state, async (path, _signal, modified) => {
     if (path === probe) {
       probes++;
       if (probes === 1) {
@@ -136,38 +136,38 @@ function session(id: string) {
   return {
     notices,
     messages,
-    role: (role: string) => events.emit("pi-stuff:rex-role", role),
+    async role(role?: string) {
+      const stopping: Promise<unknown>[] = [];
+      events.emit("pi-stuff:role", { role, waitUntil: (done: Promise<unknown>) => stopping.push(done) });
+      await Promise.all(stopping);
+    },
     startup: () => hooks.get("session_start")?.({}, context),
     shutdown: () => hooks.get("session_shutdown")?.({}, context),
     run: (args: string) => handler(args, context),
   };
 }
 
-test("only the manager polls or enqueues; reload resumes a paused inbox", async (t) => {
+test("only the manager polls; turning off releases the lock and turning on resumes", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gh-inbox-command-"));
-  const state = join(dir, "seen");
+  const state = join(dir, "gh-notif-seen.txt");
   t.after(() => rm(dir, { recursive: true, force: true }));
   const savedPath = process.env.PATH;
-  const savedState = process.env.GH_NOTIF_STATE;
-  const savedEnabled = process.env.PI_GH_INBOX_ENABLED;
-  process.env.PI_GH_INBOX_ENABLED = "1";
+  const savedAgent = process.env.PI_CODING_AGENT_DIR;
   process.env.PATH = `${dir}${delimiter}${savedPath ?? ""}`;
-  process.env.GH_NOTIF_STATE = state;
+  process.env.PI_CODING_AGENT_DIR = dir;
   t.after(() => {
     if (savedPath === undefined) delete process.env.PATH;
     else process.env.PATH = savedPath;
-    if (savedState === undefined) delete process.env.GH_NOTIF_STATE;
-    else process.env.GH_NOTIF_STATE = savedState;
-    if (savedEnabled === undefined) delete process.env.PI_GH_INBOX_ENABLED;
-    else process.env.PI_GH_INBOX_ENABLED = savedEnabled;
+    if (savedAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = savedAgent;
   });
   await writeFile(
     join(dir, "gh"),
     `#!/usr/bin/env node
 const path = process.argv.at(-1);
 const fs = require('node:fs');
-fs.appendFileSync(process.env.GH_NOTIF_STATE + '.requests', path + '\\n');
-const stage = fs.readFileSync(process.env.GH_NOTIF_STATE + '.stage', 'utf8');
+fs.appendFileSync(${JSON.stringify(state)} + '.requests', path + '\\n');
+const stage = fs.readFileSync(${JSON.stringify(state)} + '.stage', 'utf8');
 const items = ${JSON.stringify([notification("review", "review_requested"), notification("update", "comment")])};
 if (stage === 'reload') for (const item of items) { item.updated_at = '2026-01-02T12:00:00Z'; }
 process.stdout.write('HTTP/2.0 200 OK\\r\\nX-Poll-Interval: 60\\r\\n\\r\\n' + JSON.stringify(path.includes('per_page=100') ? items : []));
@@ -184,23 +184,12 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\nX-Poll-Interval: 60\\r\\n\\r\\n' + JS
   };
   try {
     await worker.startup();
-    await worker.run("start");
     worker.role("worker");
-    await worker.run("start");
-    assert.match(worker.messages.at(-1) ?? "", /only available in the Rex manager session.*gh CLI/);
+    await worker.run("status");
+    assert.match(worker.messages.at(-1) ?? "", /only available in a manager session.*gh CLI/);
     await assert.rejects(readdir(`${state}.lock`), { code: "ENOENT" });
     await assert.rejects(readFile(`${state}.requests`, "utf8"), { code: "ENOENT" });
     await assert.rejects(readFile(state, "utf8"), { code: "ENOENT" });
-
-    process.env.PI_GH_INBOX_ENABLED = "0";
-    const disabled = session("disabled");
-    process.env.PI_GH_INBOX_ENABLED = "1";
-    disabled.role("manager");
-    await disabled.startup();
-    await disabled.run("start");
-    assert.match(disabled.messages.at(-1) ?? "", /disabled by PI_GH_INBOX_ENABLED=0/);
-    await disabled.shutdown();
-    await assert.rejects(readFile(`${state}.requests`, "utf8"), { code: "ENOENT" });
 
     manager.role("manager");
     await manager.startup();
@@ -219,15 +208,12 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\nX-Poll-Interval: 60\\r\\n\\r\\n' + JS
     await contender.shutdown();
     assert.equal(contender.notices.length, 0);
 
-    await manager.run("stop");
-    manager.role("manager");
-    await manager.run("status");
-    assert.match(manager.messages.at(-1) ?? "", /stopped/);
+    await manager.role();
     await assert.rejects(readdir(`${state}.lock`), { code: "ENOENT" });
-    await manager.shutdown();
+    await manager.run("status");
+    assert.match(manager.messages.at(-1) ?? "", /only available in a manager session/);
     await writeFile(`${state}.stage`, "reload");
-    await manager.startup();
-    manager.role("manager");
+    await manager.role("manager");
     await ready(4);
     assert.equal(worker.notices.length, 0);
     assert.equal((await readFile(`${state}.requests`, "utf8")).trim().split("\n").length, 4);

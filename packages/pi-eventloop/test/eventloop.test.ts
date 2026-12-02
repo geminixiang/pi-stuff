@@ -10,13 +10,13 @@ import { ack, defer, enqueue, pending } from "../extensions/queue.mjs";
 
 function harness(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "eventloop-"));
-  const file = join(dir, "events.jsonl");
-  const saved = process.env.PI_EVENTLOOP_QUEUE;
-  process.env.PI_EVENTLOOP_QUEUE = file;
+  const file = join(dir, "eventloop.jsonl");
+  const saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
   t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1000 });
   t.after(() => {
-    if (saved === undefined) delete process.env.PI_EVENTLOOP_QUEUE;
-    else process.env.PI_EVENTLOOP_QUEUE = saved;
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = saved;
     rmSync(dir, { recursive: true });
   });
   const hooks = new EventEmitter();
@@ -24,7 +24,7 @@ function harness(t: TestContext) {
   const messages: string[] = [];
   const widgets: string[][] = [];
   let complete = (_ids: string[]) => {};
-  const state = { idle: true, waiting: false, draft: "" };
+  const state = { idle: true, waiting: false, draft: "", tools: ["read"] };
   const ctx = {
     hasUI: true,
     isIdle: () => state.idle,
@@ -36,6 +36,10 @@ function harness(t: TestContext) {
   };
   const pi = {
     events,
+    getActiveTools: () => state.tools,
+    setActiveTools: (names: string[]) => {
+      state.tools = names;
+    },
     on: hooks.on.bind(hooks),
     sendMessage: ({ content }: { content: string }) => messages.push(content),
     registerTool: (tool: { execute: (call: string, input: { ids: string[] }) => void }) => {
@@ -77,7 +81,7 @@ test("manager gates intake, serves drafts and queued human turns first, and ackn
   enqueue({ id: "card", kind: "card", content: "A card" }, h.file);
   h.tick();
   assert.equal(h.messages.length, 0);
-  h.events.emit("pi-stuff:rex-role", "manager");
+  h.events.emit("pi-stuff:role", { role: "manager" });
   h.state.draft = "unsent";
   h.tick();
   assert.equal(h.widgets.length, 0);
@@ -105,7 +109,7 @@ test("manager gates intake, serves drafts and queued human turns first, and ackn
 
 test("aborted runs remain pending, and microtasks yield to older work after the cap", (t) => {
   const h = harness(t);
-  h.events.emit("pi-stuff:rex-role", "manager");
+  h.events.emit("pi-stuff:role", { role: "manager" });
   h.hooks.emit("session_start", {}, h.ctx);
   assert.equal(h.post(work("one")), true);
   h.tick();
@@ -138,7 +142,7 @@ test("aborted runs remain pending, and microtasks yield to older work after the 
 test("retry eligibility does not block ready work, and a late ack wins over retry", (t) => {
   const h = harness(t);
   h.hooks.emit("session_start", {}, h.ctx);
-  h.events.emit("pi-stuff:rex-role", "manager");
+  h.events.emit("pi-stuff:role", { role: "manager" });
   h.post(work("retry"));
   h.tick();
   h.post(work("ready"));
@@ -165,7 +169,7 @@ test("retry eligibility does not block ready work, and a late ack wins over retr
 test("microtasks accepted during a turn still run after that turn aborts", (t) => {
   const h = harness(t);
   h.hooks.emit("session_start", {}, h.ctx);
-  h.events.emit("pi-stuff:rex-role", "manager");
+  h.events.emit("pi-stuff:role", { role: "manager" });
   h.post(work("interrupted"));
   h.tick();
   h.post({ id: "durable", kind: "micro", content: "deferred callback" });
@@ -184,15 +188,31 @@ test("microtasks accepted during a turn still run after that turn aborts", (t) =
   );
 });
 
-test("opt-out does not accept notifications", (t) => {
-  const original = process.env.PI_EVENTLOOP_DISABLED;
-  process.env.PI_EVENTLOOP_DISABLED = "1";
-  t.after(() => {
-    if (original === undefined) delete process.env.PI_EVENTLOOP_DISABLED;
-    else process.env.PI_EVENTLOOP_DISABLED = original;
-  });
+test("turning off stops dispatch without losing pending work, and on resumes it", (t) => {
   const h = harness(t);
   h.hooks.emit("session_start", {}, h.ctx);
-  h.events.emit("pi-stuff:rex-role", "manager");
+  h.events.emit("pi-stuff:role", { role: "manager" });
+  assert.deepEqual(h.state.tools, ["read", "eventloop_ack"]);
+  h.post(work("retained"));
+  h.tick();
+  h.events.emit("pi-stuff:role", { role: undefined });
+  assert.deepEqual(h.state.tools, ["read"]);
+  assert.equal(h.post(work("off")), false);
+  h.hooks.emit("agent_settled", { aborted: false });
+  h.tick();
+  assert.equal(h.messages.length, 1);
+  assert.equal(pending(h.file)[0]?.id, "retained");
+  h.events.emit("pi-stuff:role", { role: "manager" });
+  h.tick();
+  assert.equal(h.messages.length, 2);
+  h.complete(["retained"]);
+  h.hooks.emit("agent_settled", { aborted: false });
+  assert.deepEqual(pending(h.file), []);
+});
+
+test("worker sessions do not accept background work", (t) => {
+  const h = harness(t);
+  h.hooks.emit("session_start", {}, h.ctx);
+  h.events.emit("pi-stuff:role", { role: "worker" });
   assert.equal(h.post(work("fallback")), false);
 });

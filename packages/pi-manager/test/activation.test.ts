@@ -1,83 +1,94 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import activate from "../extensions/index.ts";
 
-const block = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
+type Entry = { type: "custom"; customType: string; data: unknown };
 
-void test("uses the Rex session label alone to distinguish managers and workers", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "pi-manager-activation-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const binary = join(dir, "rex");
-  await writeFile(
-    binary,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args.slice(2).join(' ') !== '--autostart=false api call target.resolve -') process.exit(1);
-const { queries: [query], kinds: [kind] } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
-if (kind !== 'session') process.exit(1);
-const labels = ${JSON.stringify({ [block(1)]: "manager", [block(2)]: "manager", [block(3)]: "worker", [block(4)]: "custom" })};
-const target = labels[query] ? { kind, label: labels[query] } : undefined;
-console.log(JSON.stringify({ results: [{ query, status: target ? 'resolved' : 'not_found', target }] }));
-`,
-    { mode: 0o700 },
-  );
-  const env = ["REX_BLOCK", "PI_MANAGER_REX", "PI_MANAGER_SESSION_LABEL", "PI_MANAGER_ENABLED"];
-  const previous = env.map((key) => process.env[key]);
-  t.after(() => env.forEach((key, i) => set(key, previous[i])));
-  function set(key: string, value?: string) {
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  async function check(
-    owner: string | undefined,
-    label: string | undefined,
-    active: boolean,
-    worker = false,
-  ) {
-    set("REX_BLOCK", owner);
-    set("PI_MANAGER_SESSION_LABEL", label);
-    const tools: string[] = [];
-    const hooks: string[] = [];
-    const api: Pick<ExtensionAPI, "registerTool" | "on"> = {
-      registerTool: ({ name }) => {
-        tools.push(name);
-      },
-      on: (event) => {
-        hooks.push(event);
-        return () => {
-          hooks.splice(hooks.indexOf(event), 1);
-        };
-      },
-    };
-    await activate(api as ExtensionAPI);
-    assert.equal(tools.includes("worker_list"), active);
-    assert.deepEqual(
-      hooks,
-      active
-        ? ["before_agent_start", "session_start", "session_shutdown"]
-        : worker
-          ? ["before_agent_start"]
-          : [],
-    );
-    if (!active) assert.deepEqual(tools, []);
-  }
-  set("PI_MANAGER_REX", binary);
-  set("PI_MANAGER_ENABLED");
-  await check(block(1), undefined, true);
-  await check(block(2), undefined, true);
-  set("PI_MANAGER_ENABLED", "1");
-  await check(undefined, undefined, false);
-  await check("manager", undefined, false);
-  await check(block(3), undefined, false, true);
-  await check(block(4), undefined, false, true);
-  await check(block(4), "custom", false, true);
-  await check(block(4), "Custom", false, true);
-  await check(block(1), "custom", true);
-  await check(block(5), undefined, false);
-  set("PI_MANAGER_REX", join(dir, "missing"));
-  await check(block(1), undefined, false);
+function harness(role?: string) {
+  const hooks = new EventEmitter();
+  const events = new EventEmitter();
+  const flags: string[] = [];
+  const tools: string[] = [];
+  const roles: unknown[] = [];
+  const messages: string[] = [];
+  let entries: Entry[] = [];
+  const ctx = {
+    sessionManager: { getEntries: () => entries },
+    ui: { notify: (message: string) => messages.push(message) },
+  };
+  let command!: (args: string, context: typeof ctx) => Promise<void>;
+  events.on("pi-stuff:role", ({ role }) => roles.push(role));
+  activate({
+    events,
+    on: hooks.on.bind(hooks),
+    registerFlag: (name: string) => flags.push(name),
+    getFlag: (name: string) => (name === "role" ? role : undefined),
+    registerTool: ({ name }: { name: string }) => tools.push(name),
+    registerCommand(name: string, spec: { handler: typeof command }) {
+      assert.equal(name, "manager");
+      command = spec.handler;
+    },
+    appendEntry: (customType: string, data: unknown) =>
+      entries.push({ type: "custom", customType, data }),
+  } as unknown as ExtensionAPI);
+  const promptGuidelines: string[] = [];
+  return {
+    flags,
+    roles,
+    tools,
+    messages,
+    entries: () => entries,
+    run: (args: string) => command(args, ctx),
+    start: async (state: Entry[] = entries) => {
+      entries = state;
+      for (const handler of hooks.listeners("session_start")) await handler({}, ctx);
+    },
+    guidelines: () => {
+      hooks.emit("before_agent_start", { systemPromptOptions: { promptGuidelines } });
+      return promptGuidelines;
+    },
+  };
+}
+
+test("manager mode is off by default, changes in place, and follows the session entry", async (t) => {
+  const previous = process.env.REX_BLOCK;
+  delete process.env.REX_BLOCK;
+  t.after(() => {
+    if (previous !== undefined) process.env.REX_BLOCK = previous;
+  });
+  const app = harness();
+  await app.start();
+  await app.run("");
+  assert.match(app.messages.at(-1)!, /Manager is off/);
+  await app.run("on");
+  await app.run("on");
+  assert.equal(app.entries().length, 1);
+  assert.deepEqual(app.roles, [undefined, "manager"]);
+  assert.deepEqual(app.tools, []);
+  const resumed = harness();
+  await resumed.start(app.entries());
+  await resumed.run("");
+  assert.match(resumed.messages.at(-1)!, /Manager is on/);
+  await resumed.run("off");
+  assert.deepEqual(resumed.roles, ["manager", undefined]);
+  await app.start(resumed.entries());
+  await app.run("");
+  assert.match(app.messages.at(-1)!, /Manager is off/);
+  await app.start([]);
+  assert.deepEqual(app.entries(), []);
+  assert.equal(app.roles.at(-1), undefined);
+  await assert.rejects(app.run("invalid"), /Use \/manager/);
+});
+
+test("a launcher-assigned worker cannot activate manager mode or inherit it", async () => {
+  const worker = harness("worker");
+  await worker.start([{ type: "custom", customType: "pi-manager-enabled", data: true }]);
+  assert.deepEqual(worker.flags, ["role"]);
+  assert.deepEqual(worker.roles, ["worker"]);
+  assert.deepEqual(worker.tools, []);
+  assert.equal(worker.guidelines().length, 1);
+  await assert.rejects(worker.run("on"), /launcher-assigned role/);
+  await assert.rejects(harness("manager").start(), /Expected --role worker/);
 });

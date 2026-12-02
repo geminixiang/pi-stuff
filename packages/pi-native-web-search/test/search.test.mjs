@@ -47,8 +47,8 @@ test("provider selection prefers explicit override, then the active Pi session",
 });
 
 test("configured provider resolves the active model, gateway URL, and $ENV API key", () => {
-	const previous = process.env.TEST_CONFIGURED_PROVIDER_TOKEN;
-	process.env.TEST_CONFIGURED_PROVIDER_TOKEN = "gateway-token";
+	const previous = process.env.OPENAI_API_KEY;
+	process.env.OPENAI_API_KEY = "gateway-token";
 	try {
 		const model = resolveConfiguredProvider(
 			"custom-gateway",
@@ -57,7 +57,7 @@ test("configured provider resolves the active model, gateway URL, and $ENV API k
 				providers: {
 					"custom-gateway": {
 						baseUrl: "http://localhost:8080/v1",
-						apiKey: "$TEST_CONFIGURED_PROVIDER_TOKEN",
+						apiKey: "$OPENAI_API_KEY",
 						models: [{ id: "gpt-5.6-sol" }],
 					},
 				},
@@ -70,10 +70,10 @@ test("configured provider resolves the active model, gateway URL, and $ENV API k
 			apiKey: "gateway-token",
 		});
 		assert.equal(resolveResponsesUrl(model.baseUrl), "http://localhost:8080/v1/responses");
-		assert.equal(resolveConfigValue("$TEST_CONFIGURED_PROVIDER_TOKEN"), "gateway-token");
+		assert.equal(resolveConfigValue("$OPENAI_API_KEY"), "gateway-token");
 	} finally {
-		if (previous === undefined) delete process.env.TEST_CONFIGURED_PROVIDER_TOKEN;
-		else process.env.TEST_CONFIGURED_PROVIDER_TOKEN = previous;
+		if (previous === undefined) delete process.env.OPENAI_API_KEY;
+		else process.env.OPENAI_API_KEY = previous;
 	}
 });
 

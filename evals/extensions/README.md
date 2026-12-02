@@ -72,8 +72,6 @@ Tokens are summed from assistant `message_update` / `message_end` usage. Determi
 Each task gets a `mkdtemp` directory. The process `HOME` is pinned to a suite temp directory, and the task sets:
 
 - `PI_CODING_AGENT_DIR`
-- `PI_BG_BASH_DIR`
-- `PI_TASKD_HOME`
 
 The runner refuses paths inside the real `~/.pi` or outside the system temp dir. Task cleanup signals recorded background process groups.
 

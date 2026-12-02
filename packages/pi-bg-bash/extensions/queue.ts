@@ -137,36 +137,6 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
     update();
   }
 
-  pi.events?.on("pi-stuff:worker-notice", (data) => {
-    if (
-      !data ||
-      typeof data !== "object" ||
-      !("accept" in data) ||
-      typeof data.accept !== "function" ||
-      !("content" in data) ||
-      typeof data.content !== "string" ||
-      !("level" in data) ||
-      (data.level !== "urgent" && data.level !== "digest") ||
-      !("details" in data) ||
-      !data.details ||
-      typeof data.details !== "object" ||
-      Array.isArray(data.details)
-    )
-      return;
-    data.accept();
-    enqueue({
-      customType: "pi-manager-notice",
-      content: data.content,
-      summary: data.content.split(" · report=")[0],
-      details: { ...data.details },
-      reference:
-        "path" in data.details && typeof data.details.path === "string"
-          ? data.details.path
-          : undefined,
-      level: data.level,
-    });
-  });
-
   pi.on("session_start", (_event, context) => {
     closed = false;
     ctx = context;

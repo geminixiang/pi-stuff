@@ -20,7 +20,7 @@ export function assertIsolated(dir) {
 
 /**
  * A private directory tree. Extension state is pointed here with
- * PI_CODING_AGENT_DIR, PI_BG_BASH_DIR, and PI_TASKD_HOME. HOME for the
+ * PI_CODING_AGENT_DIR. HOME for the
  * whole eval process is a separate suite directory, also under temp,
  * so a late homedir() fallback cannot reach the real ~/.pi.
  */
@@ -30,7 +30,7 @@ export function createSandbox(prefix) {
 		root,
 		home: join(root, "home"),
 		agentDir: join(root, "agent"),
-		bgDir: join(root, "bg-bash"),
+		bgDir: join(root, "agent", "bg-bash"),
 		workspace: join(root, "workspace"),
 	};
 	for (const dir of Object.values(paths)) {
@@ -51,7 +51,6 @@ export function applySandboxEnv(paths) {
 		assertIsolated(dir);
 	}
 	process.env.PI_CODING_AGENT_DIR = paths.agentDir;
-	process.env.PI_BG_BASH_DIR = paths.bgDir;
 }
 
 function isAlive(pid) {

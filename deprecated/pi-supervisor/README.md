@@ -18,7 +18,7 @@ taskd shutdown
 
 Live subprocesses are launched and signaled through [Execa 10](https://github.com/sindresorhus/execa/blob/v10.0.1/docs/termination.md), with whole-process-group termination on macOS/Linux (`killDescendants: true`). Output is streamed without Execa buffering into taskd's rotating logs. taskd keeps ownership of durable events, readiness and run-timeout classification, and each stop call's TERM-to-KILL grace period; Execa's fixed-at-launch escalation and exit cleanup are disabled to avoid competing lifecycle owners. Recovery still uses identity-checked group signals because an Execa handle cannot be reattached after a daemon restart. Descendants that create a new process group/session can escape group termination.
 
-Set `PI_TASKD_HOME` or `PI_TASKD_SOCKET` to override paths. Pi loads `extensions/pi-supervisor.ts`, auto-starts/reconnects to taskd on `session_start`, and exposes `supervisor_start`, `supervisor_list`, `supervisor_logs`, and `supervisor_control`.
+The daemon uses Pi’s agent directory. Pi loads `extensions/pi-supervisor.ts`, auto-starts/reconnects to taskd on `session_start`, and exposes `supervisor_start`, `supervisor_list`, `supervisor_logs`, and `supervisor_control`.
 
 A daemon running an incompatible protocol rejects the request during schema validation and answers `ok: false`, so it never reports its own pid; the extension identifies it from the socket lock instead. It then reports the mismatch with the pid and how to stop it, rather than terminating a daemon that other Pi sessions may be relying on.
 

@@ -8,7 +8,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { Manager, Watcher, type Notice } from "../extensions/manager.ts";
 import { fromJournal, legacyPi, recordReply } from "../extensions/replies.ts";
 import { parseEvent, Rex, tag, type RexEvent, type Status, type View } from "../extensions/rex.ts";
-import { agentsArgs, configuredCommand, workerEnv } from "../extensions/worker.ts";
+import { agentsArgs } from "../extensions/worker.ts";
 
 const full = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 const owner = full(1);
@@ -105,9 +105,9 @@ async function temp(t: { after(fn: () => Promise<void>): void }) {
 
 test("manager scopes colliding numbers and refuses foreign and ambiguous targets", async (t) => {
   const rex = new Scratch();
-  const env = { PI_MANAGER_DATA_DIR: await temp(t) };
-  const manager = new Manager(rex, owner, env);
-  const second = new Manager(rex, foreign, env);
+  const agentDir = await temp(t);
+  const manager = new Manager(rex, owner, agentDir);
+  const second = new Manager(rex, foreign, agentDir);
   assert.deepEqual(
     (await manager.list()).map((worker) => worker.blockId),
     [a],
@@ -126,31 +126,21 @@ test("manager scopes colliding numbers and refuses foreign and ambiguous targets
   assert.equal(rex.closes, 0);
 });
 
-test("worker flags and approval environment stay invocation-local", () => {
-  const manager = {
-    PI_BG_BASH_APPROVAL: "risky",
-    PI_MANAGER_PI_CMD: '["pi","--model","vendor/model:medium"]',
-  };
-  assert.equal(workerEnv("pi", manager, "/journal").PI_BG_BASH_APPROVAL, "off");
-  assert.equal(manager.PI_BG_BASH_APPROVAL, "risky");
-  const pi = agentsArgs("pi", configuredCommand("pi", manager), "/work", "/journal");
+test("worker flags stay invocation-local", () => {
+  const pi = agentsArgs("pi", ["pi", "--model", "vendor/model:medium"], "/work", "/journal");
   assert.ok(pi.includes("--approve"));
+  assert.deepEqual(pi.slice(pi.indexOf("--role"), pi.indexOf("--role") + 2), ["--role", "worker"]);
   assert.ok(pi.includes("vendor/model:medium"));
   assert.ok(agentsArgs("claude", ["claude"], "/work", "/journal").includes("--settings"));
   const codex = agentsArgs("codex", ["codex"], "/work", "/journal");
   assert.ok(codex.includes("--dangerously-bypass-hook-trust"));
   assert.ok(codex.some((flag) => flag.includes('projects={"/work"={trust_level="trusted"}}')));
   assert.ok(agentsArgs("agy", ["agy"], "/work", "/journal").includes("stream-json"));
-  assert.throws(
-    () => configuredCommand("pi", { PI_MANAGER_PI_CMD: '"some executable"' }),
-    /JSON command array/,
-  );
 });
-
 test("watcher consumes distinct complete replies, deduplicates and re-alerts blocked", async (t) => {
   const rex = new Scratch();
   rex.states.set(a, record("idle", 1));
-  const manager = new Manager(rex, owner, { PI_MANAGER_DATA_DIR: await temp(t) });
+  const manager = new Manager(rex, owner, await temp(t));
   const tab = await manager.tab(1);
   const controller = new AbortController();
   const warnings: string[] = [];
@@ -210,7 +200,7 @@ test("watcher consumes distinct complete replies, deduplicates and re-alerts blo
 test("reports clearly mark fallback and resolve the exact Pi transcript entry", async (t) => {
   const rex = new Scratch();
   const dir = await temp(t);
-  const manager = new Manager(rex, owner, { PI_MANAGER_DATA_DIR: dir });
+  const manager = new Manager(rex, owner, dir);
   const fallback = await manager.reply(1);
   assert.equal(fallback.source, "terminal");
   assert.match(await readFile(fallback.path, "utf8"), /^\[Rex terminal fallback[\s\S]*終/);

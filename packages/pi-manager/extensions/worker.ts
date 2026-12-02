@@ -17,46 +17,13 @@ export const streams = new Set<Kind>(["claude", "agy"]);
 export const lineWorker = (kind: Kind) => kind === "shell" || streams.has(kind);
 const quote = (str: string) => `'${str.replaceAll("'", "'\\''")}'`;
 
-export function configuredCommand(kind: Kind, env: NodeJS.ProcessEnv): string[] {
-  const key = `PI_MANAGER_${kind.toUpperCase()}_CMD`;
-  const raw = env[key];
-  if (!raw) return kind === "shell" ? [] : [kind];
-  const value: unknown = JSON.parse(raw);
-  if (
-    !Array.isArray(value) ||
-    value.length === 0 ||
-    !value.every((item: unknown) => typeof item === "string" && !item.includes("\0")) ||
-    !value[0]
-  ) {
-    throw new Error(`${key} must be a nonempty JSON command array`);
-  }
-  return value;
+export function workerJournal(agentDir: string, block: string) {
+  return join(agentDir, "worker-replies", block.slice(6));
 }
 
-export function launchCommand(
-  kind: Kind,
-  cwd: string,
-  journalRoot: string,
-  env: NodeJS.ProcessEnv,
-) {
-  return [
-    env.PI_MANAGER_NODE || "node",
-    join(here, "worker.ts"),
-    "run",
-    kind,
-    cwd,
-    journalRoot,
-    ...configuredCommand(kind, env),
-  ];
+export function launchCommand(kind: Kind, cwd: string, agentDir: string) {
+  return ["node", join(here, "worker.ts"), "run", kind, cwd, agentDir];
 }
-
-export function workerEnv(kind: Kind, env: NodeJS.ProcessEnv, journal: string): NodeJS.ProcessEnv {
-  const worker = { ...env };
-  if (kind === "pi") worker.PI_BG_BASH_APPROVAL = "off";
-  worker.PI_MANAGER_REPLY_DIR = journal;
-  return worker;
-}
-
 export function agentsArgs(
   kind: Exclude<Kind, "shell">,
   command: string[],
@@ -75,7 +42,7 @@ export function agentsArgs(
     if (before.includes("--no-approve") || before.includes("-na"))
       throw new Error("Pi manager workers require per-run trust");
     if (!before.includes("-a")) add("--approve");
-    before.push("-e", join(here, "pi-reply.ts"));
+    before.push("--role", "worker");
   } else {
     add(bypass[kind]);
     if (kind === "claude") {
@@ -265,8 +232,8 @@ async function main(args: string[]) {
   const block = process.env.REX_BLOCK;
   if (!block || !/^block:[0-9a-f-]{36}$/.test(block))
     throw new Error("Worker launcher needs REX_BLOCK");
-  const journal = join(root, block.slice(6));
-  const env = workerEnv(value, process.env, journal);
+  const journal = workerJournal(root, block);
+  const env = process.env;
   if (value === "shell") return shell(command, env);
   const argv = agentsArgs(value, command.length ? command : [value], cwd, journal);
   return value === "claude" || value === "agy"

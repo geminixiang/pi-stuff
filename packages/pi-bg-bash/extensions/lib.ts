@@ -127,7 +127,7 @@ export function waitUntilScript(intervalSec: number, maxWaitSec: number): string
     `interval=${intervalSec}; max=${maxWaitSec}; start=$(date +%s); n=0`,
     `while :; do`,
     `  n=$((n+1))`,
-    `  out=$(bash -c "$PI_BG_WAIT_CMD" 2>&1); rc=$?`,
+    `  out=$(bash -c "$1" 2>&1); rc=$?`,
     `  first=$(printf '%s\\n' "$out" | head -n 1)`,
     `  printf '%s attempt %d exit %d %s\\n' "$(date +%Y-%m-%dT%H:%M:%S)" "$n" "$rc" "$first"`,
     `  if [ "$rc" -eq 0 ]; then echo "condition met after $n attempts"; exit 0; fi`,
@@ -269,13 +269,6 @@ export function statusText(running: (JobInfo & { notifyOn?: string })[], now: nu
   }
   if (scheduled) parts.push(`${scheduled} scheduled`);
   return `Background: ${parts.join(" · ")} | /bg`;
-}
-
-export function parseApprovalMode(value: unknown): ApprovalMode | undefined {
-  if (typeof value !== "string") return undefined;
-  const mode = value.trim().toLowerCase();
-  if (mode === "off" || mode === "risky" || mode === "all") return mode;
-  return undefined;
 }
 
 function shellWords(command: string): string[] {

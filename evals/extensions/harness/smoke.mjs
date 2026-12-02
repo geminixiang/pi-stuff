@@ -16,7 +16,6 @@ export async function smokeRpc(piBin) {
 			HOME: paths.home,
 			USERPROFILE: paths.home,
 			PI_CODING_AGENT_DIR: paths.agentDir,
-			PI_BG_BASH_DIR: paths.bgDir,
 			PI_OFFLINE: "1",
 		},
 	});

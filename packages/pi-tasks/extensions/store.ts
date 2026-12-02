@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, existsSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -46,17 +48,13 @@ export function projectRoot(cwd: string): string {
 }
 
 export function taskDbPath(cwd: string): string {
-  return join(projectRoot(cwd), ".pi", "tasks.db");
+  const key = createHash("sha256").update(projectRoot(cwd)).digest("hex");
+  return join(getAgentDir(), "tasks", key + ".db");
 }
 
-/** `<project>/.pi/tasks.db`, keeping the database out of git via `.pi/.gitignore`. */
 export function dbPath(cwd: string): string {
-  if (process.env.PI_TASKS_DB) return process.env.PI_TASKS_DB;
   const path = taskDbPath(cwd);
-  const dir = dirname(path);
-  mkdirSync(dir, { recursive: true });
-  const ignore = join(dir, ".gitignore");
-  if (!existsSync(ignore)) writeFileSync(ignore, "tasks.db*\n");
+  mkdirSync(dirname(path), { recursive: true });
   return path;
 }
 

@@ -51,7 +51,6 @@ export async function runLive(task, { piBin, model, provider }) {
 			HOME: paths.home,
 			USERPROFILE: paths.home,
 			PI_CODING_AGENT_DIR: paths.agentDir,
-			PI_BG_BASH_DIR: paths.bgDir,
 		},
 	});
 	const stopEvents = client.on((event) => absorbEvent(trace, event));

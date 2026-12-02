@@ -7,7 +7,6 @@ const MAX_CAPTURE_BYTES = 64 * 1024;
 export interface HookContext {
   cwd: string;
   toolName?: string;
-  /** Serialized as JSON into the environment; never interpolated into the argument vector. */
   toolInput?: unknown;
   sessionId?: string;
 }
@@ -22,25 +21,12 @@ export interface HookOutcome {
   error?: string;
 }
 
-/**
- * Agent-controlled values reach a hook through the environment rather than its arguments.
- * A tool name or input interpolated into an argument vector would be attacker-influenced
- * data in a command line; as an environment value it is inert unless the hook opts into
- * reading it.
- */
-export function hookEnvironment(context: HookContext): Record<string, string> {
-  const environment: Record<string, string> = { PI_HOOK_CWD: context.cwd };
-  if (context.toolName) environment.PI_HOOK_TOOL = context.toolName;
-  if (context.sessionId) environment.PI_HOOK_SESSION = context.sessionId;
-  if (context.toolInput !== undefined) {
-    try {
-      const encoded = JSON.stringify(context.toolInput);
-      if (encoded && encoded.length <= MAX_CAPTURE_BYTES) environment.PI_HOOK_INPUT = encoded;
-    } catch {
-      // A value that will not serialize is simply not exposed.
-    }
-  }
-  return environment;
+export function hookInput({ toolInput, ...context }: HookContext): string {
+  try {
+    const input = JSON.stringify({ ...context, toolInput });
+    if (Buffer.byteLength(input) <= MAX_CAPTURE_BYTES) return input;
+  } catch {}
+  return JSON.stringify(context);
 }
 
 type ExecFailure = Error & {
@@ -53,12 +39,11 @@ type ExecFailure = Error & {
 export function runHook(hook: LoadedHook, context: HookContext): Promise<HookOutcome> {
   const [command, ...args] = hook.command;
   return new Promise<HookOutcome>((resolve) => {
-    execFile(
+    const child = execFile(
       command!,
       args,
       {
         cwd: context.cwd,
-        env: { ...process.env, ...hookEnvironment(context) },
         timeout: hook.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maxBuffer: MAX_CAPTURE_BYTES,
         shell: false,
@@ -78,6 +63,8 @@ export function runHook(hook: LoadedHook, context: HookContext): Promise<HookOut
         });
       },
     );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(hookInput(context));
   });
 }
 

@@ -37,16 +37,8 @@ jobs:
 
       - name: Select workspace
         id: workspace
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          INPUT_PACKAGE: ${{ inputs.package }}
         run: |
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            package="$INPUT_PACKAGE"
-          else
-            package="${RELEASE_TAG%@*}"
-          fi
+          package=$(node -e 'const event = require(process.env.GITHUB_EVENT_PATH); console.log(process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? event.inputs.package : event.release.tag_name.split("@")[0]);')
 
           case "$package" in
             pi-simplify|pi-cicd-status|pi-diff|pi-agent-team|pi-native-web-search|pi-packyapi|pi-jev|pi-gpt-image) ;;
@@ -63,23 +55,21 @@ jobs:
 
       - name: Verify release tag
         if: github.event_name == 'release'
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-          PACKAGE: ${{ steps.workspace.outputs.package }}
         run: |
-          version=$(node -p "require('./packages/$PACKAGE/package.json').version")
-          expected="$PACKAGE@$version"
-          if [[ "$RELEASE_TAG" != "$expected" ]]; then
-            echo "Release tag must be $expected, got $RELEASE_TAG" >&2
+          package="${{ steps.workspace.outputs.package }}"
+          tag=$(node -e 'console.log(require(process.env.GITHUB_EVENT_PATH).release.tag_name)')
+          version=$(node -p 'require("./packages/" + process.argv[1] + "/package.json").version' "$package")
+          expected="$package@$version"
+          if [[ "$tag" != "$expected" ]]; then
+            echo "Release tag must be $expected, got $tag" >&2
             exit 1
           fi
 
       - name: Publish to npm
-        env:
-          PACKAGE: ${{ steps.workspace.outputs.package }}
         run: |
-          version=$(node -p "require('./packages/$PACKAGE/package.json').version")
-          args=(--workspace "./packages/$PACKAGE" --provenance --access public)
+          package="${{ steps.workspace.outputs.package }}"
+          version=$(node -p 'require("./packages/" + process.argv[1] + "/package.json").version' "$package")
+          args=(--workspace "./packages/$package" --provenance --access public)
           if [[ "$version" == *-* ]]; then
             args+=(--tag beta)
           fi

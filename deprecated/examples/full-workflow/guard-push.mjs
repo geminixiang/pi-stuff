@@ -4,7 +4,7 @@
  *
  * Runs as a pi-hooks `tool_call` hook with `blockOnFailure: true`: a non-zero exit denies
  * the call and this script's stderr becomes the reason the agent receives. The command the
- * agent proposed arrives in the environment as JSON, never as an argument, so nothing here
+ * agent proposed arrives on stdin as JSON, never as an argument, so nothing here
  * is re-parsed by a shell.
  *
  * Deliberately imports nothing. `@geminixiang/pi-verification` publishes TypeScript entry
@@ -17,15 +17,17 @@
  * the run all count as stale. It never reports fresh where pi-verification would report stale.
  */
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-const cwd = process.env.PI_HOOK_CWD ?? process.cwd();
+const input = JSON.parse(readFileSync(0, "utf8"));
+const cwd = input.cwd ?? process.cwd();
 
 // Every other bash call passes straight through; only a push is gated.
-if (!/\bgit\s+push\b/.test(process.env.PI_HOOK_INPUT ?? "")) process.exit(0);
+if (!/\bgit\s+push\b/.test(JSON.stringify(input.toolInput) ?? "")) process.exit(0);
 
 const deny = (reason) => {
   console.error(reason);

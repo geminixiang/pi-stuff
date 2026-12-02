@@ -27,8 +27,8 @@ const plain = (value: string) => ({
   content: [{ type: "text" as const, text: value }],
   details: undefined,
 });
-const base = process.env.PI_TASKD_HOME ?? join(homedir(), ".pi", "taskd");
-const socket = process.env.PI_TASKD_SOCKET ?? join(base, "taskd.sock");
+const base = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "taskd");
+const socket = join(base, "taskd.sock");
 const client = new TaskClient(socket);
 /** ANSI faint on/off, matching the dim weight the footer applies to its own lines. */
 const DIM = "\x1b[2m";

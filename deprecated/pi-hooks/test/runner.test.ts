@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LoadedHook } from "../src/config.ts";
-import { denial, hookEnvironment, runHook } from "../src/runner.ts";
+import { denial, hookInput, runHook } from "../src/runner.ts";
 
 const hook = (over: Partial<LoadedHook>): LoadedHook => ({
   event: "tool_call",
@@ -22,26 +22,18 @@ async function withDir(run: (dir: string) => Promise<void>): Promise<void> {
   }
 }
 
-test("passes agent-controlled values through the environment, never the argument vector", () => {
-  const environment = hookEnvironment({
-    cwd: "/w",
-    toolName: "write",
-    toolInput: { path: "a.txt; rm -rf /" },
-    sessionId: "s1",
-  });
-  assert.equal(environment.PI_HOOK_TOOL, "write");
-  assert.equal(environment.PI_HOOK_SESSION, "s1");
-  assert.equal(environment.PI_HOOK_INPUT, '{"path":"a.txt; rm -rf /"}');
-  // A value that cannot serialize is omitted rather than partially rendered.
+test("serializes contextual data to JSON", () => {
+  const context = { cwd: "/w", toolName: "write", toolInput: { path: "a.txt" }, sessionId: "s1" };
+  assert.deepEqual(JSON.parse(hookInput(context)), context);
   const circular: Record<string, unknown> = {};
   circular.self = circular;
-  assert.equal(hookEnvironment({ cwd: "/w", toolInput: circular }).PI_HOOK_INPUT, undefined);
+  assert.deepEqual(JSON.parse(hookInput({ cwd: "/w", toolInput: circular })), { cwd: "/w" });
 });
 
 test("reports a clean run and exposes the context to the command", async () => {
   await withDir(async (dir) => {
     const outcome = await runHook(
-      hook({ command: [process.execPath, "-e", "process.stdout.write(process.env.PI_HOOK_TOOL)"] }),
+      hook({ command: [process.execPath, "-e", "process.stdout.write(JSON.parse(require('node:fs').readFileSync(0, 'utf8')).toolName)"] }),
       { cwd: dir, toolName: "edit" },
     );
     assert.equal(outcome.code, 0);
@@ -55,7 +47,7 @@ test("a shell metacharacter in tool input is inert", async () => {
     // Were the input pasted into a command line, the subshell would run and change stdout.
     const outcome = await runHook(
       hook({
-        command: [process.execPath, "-e", "process.stdout.write(process.env.PI_HOOK_INPUT)"],
+        command: [process.execPath, "-e", "process.stdout.write(JSON.stringify(JSON.parse(require('node:fs').readFileSync(0, 'utf8')).toolInput))"],
       }),
       { cwd: dir, toolName: "bash", toolInput: "$(echo pwned)" },
     );

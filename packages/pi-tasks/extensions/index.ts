@@ -122,7 +122,8 @@ export default function piTasks(pi: ExtensionAPI): void {
   });
 
   let isManager = false;
-  pi.events.on("pi-stuff:rex-role", (role) => {
+  pi.events.on("pi-stuff:role", (state) => {
+    const role = (state as { role?: string }).role;
     isManager = role === "manager";
   });
   let lastAttention = { key: "", at: 0 };
@@ -162,7 +163,6 @@ export default function piTasks(pi: ExtensionAPI): void {
         ...sessions.map((session) => session.cwd).filter(Boolean),
       ]);
       const paths = [...projects].map(taskDbPath);
-      if (process.env.PI_TASKS_DB) paths.push(process.env.PI_TASKS_DB);
       boardPaths.splice(0, boardPaths.length, ...paths);
       if (!board) {
         const next = await openBoard(boardPaths);

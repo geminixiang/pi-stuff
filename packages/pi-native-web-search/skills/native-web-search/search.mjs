@@ -166,7 +166,7 @@ function findPiExecutable() {
 	return first || undefined;
 }
 
-function collectModuleCandidates(fileName = "index.js", envVarName = "PI_AI_MODULE_PATH") {
+function collectModuleCandidates(fileName = "index.js") {
 	const candidates = new Set();
 
 	const add = (p) => {
@@ -175,7 +175,6 @@ function collectModuleCandidates(fileName = "index.js", envVarName = "PI_AI_MODU
 		candidates.add(abs);
 	};
 
-	if (envVarName && process.env[envVarName]) add(process.env[envVarName]);
 
 	const cwd = process.cwd();
 	const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -233,7 +232,7 @@ async function loadPiAi() {
 	if (imported.module) return imported.module;
 	const tried = [...imported.tried];
 
-	for (const candidate of collectModuleCandidates("index.js", "PI_AI_MODULE_PATH")) {
+	for (const candidate of collectModuleCandidates("index.js")) {
 		if (!existsSync(candidate)) continue;
 		try {
 			return await import(pathToFileURL(candidate).href);
@@ -243,7 +242,7 @@ async function loadPiAi() {
 	}
 
 	throw new Error(
-		`Could not load @earendil-works/pi-ai (or legacy @mariozechner/pi-ai). Set PI_AI_MODULE_PATH to pi-ai's dist/index.js.\nTried:\n- ${tried.join("\n- ")}`,
+		`Could not load @earendil-works/pi-ai (or legacy @mariozechner/pi-ai). Install Pi with its bundled pi-ai.\nTried:\n- ${tried.join("\n- ")}`,
 	);
 }
 
@@ -259,7 +258,7 @@ async function loadPiAiOAuth(piAi) {
 	const tried = imported.tried;
 	if (imported.module) tried.push("pi-ai/oauth (missing getOAuthApiKey export)");
 
-	for (const candidate of collectModuleCandidates("oauth.js", "PI_AI_OAUTH_MODULE_PATH")) {
+	for (const candidate of collectModuleCandidates("oauth.js")) {
 		if (!existsSync(candidate)) continue;
 		try {
 			const oauth = await import(pathToFileURL(candidate).href);
@@ -274,7 +273,7 @@ async function loadPiAiOAuth(piAi) {
 
 	return {
 		getOAuthApiKey: undefined,
-		error: `Could not load getOAuthApiKey. Set PI_AI_OAUTH_MODULE_PATH to pi-ai dist/oauth.js.\nTried:\n- ${tried.join("\n- ")}`,
+		error: `Could not load getOAuthApiKey. Use an installation with the pi-ai OAuth module.\nTried:\n- ${tried.join("\n- ")}`,
 	};
 }
 

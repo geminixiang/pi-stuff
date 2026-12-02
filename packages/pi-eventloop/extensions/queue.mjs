@@ -3,9 +3,9 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export function queuePath() {
-  return (
-    process.env.PI_EVENTLOOP_QUEUE ??
-    join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "eventloop.jsonl")
+  return join(
+    process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"),
+    "eventloop.jsonl",
   );
 }
 
