@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -104,7 +105,17 @@ export default async function (pi: ExtensionAPI) {
       source: report.source,
     };
     const level = urgent || urgentDone ? "urgent" : "digest";
+    const signature = createHash("sha256").update(checkpoint.signature).digest("hex").slice(0, 16);
+    const revision = reminder ? `${signature}:${checkpoint.at}` : signature;
+    let enqueued = false;
+    pi.events?.emit("pi-stuff:eventloop:enqueue", {
+      event: { id: `worker:${checkpoint.blockId}:${revision}`, kind: "work", content },
+      accept: () => {
+        enqueued = true;
+      },
+    });
     pi.appendEntry(checkpointKey, checkpoint);
+    if (enqueued) return;
     let accepted = false;
     pi.events?.emit("pi-stuff:worker-notice", {
       content,
