@@ -1,9 +1,13 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { migrateState } from "../../pi-state/migrate.ts";
+import { reconcileGitHub } from "./github-baseline.ts";
 import { lockGitHubInbox } from "./github-inbox-lock.ts";
 import { cleanText } from "./lib.ts";
 import type { createQueue } from "./queue.ts";
@@ -92,6 +96,17 @@ function pollInterval(headers: Map<string, string>) {
 
 const seenPath = () => join(getAgentDir(), "gh-notif-seen.txt");
 
+type Notice = {
+  id: string;
+  eventId: string;
+  level: "urgent" | "digest";
+  summary: string;
+  reason: string;
+  url?: string;
+  content?: string;
+};
+const cursorPrefix = "checkpoint|";
+
 export function createGitHubInbox(state = seenPath(), get: Request = request) {
   const bot = /\[bot\]$/i;
   const agent = /agent[- ]drafted|generated with |follow[- ]?up reminder/i;
@@ -113,42 +128,51 @@ export function createGitHubInbox(state = seenPath(), get: Request = request) {
     return new RegExp(`(^|[^a-z\\d_@-])@${login}(?![a-z\\d_-])`, "i").test(unquoted);
   }
 
-  return async (signal: AbortSignal) => {
-    const notices: {
-      id: string;
-      eventId: string;
-      level: "urgent" | "digest";
-      summary: string;
-      reason: string;
-      url?: string;
-    }[] = [];
+  return async (signal: AbortSignal, deliver: (notices: Notice[]) => void = () => {}) => {
+    const notices: Notice[] = [];
     let interval = fallbackInterval;
     let error: string | undefined;
     try {
+      const existing = await readFile(state, "utf8").catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code === "ENOENT") return "";
+        throw cause;
+      });
+      const seen = new Set(existing.split(/\r?\n/));
+      let checkpoint = 0;
+      let baseline = 0;
+      for (const entry of seen) {
+        const separator = entry.indexOf("|");
+        if (separator < 1) continue;
+        const time = Date.parse(entry.slice(separator + 1));
+        if (!Number.isFinite(time)) continue;
+        if (entry.startsWith(cursorPrefix)) baseline = Math.max(baseline, time);
+        checkpoint = Math.max(checkpoint, time);
+      }
+      if (!checkpoint) modified = undefined;
+      const startedAt = Date.now();
       const probe = await get(`${endpoint}&per_page=1`, signal, modified);
       interval = pollInterval(probe.headers);
       if (probe.status === 304) return { interval, notices, error };
       checked(probe);
       const timestamp = probe.headers.get("last-modified");
       if (timestamp && timestamp === modified) return { interval, notices, error };
-
-      const existing = await readFile(state, "utf8").catch((cause: NodeJS.ErrnoException) => {
-        if (cause.code === "ENOENT") return "";
-        throw cause;
-      });
-      const seen = new Set(existing.split(/\r?\n/));
-      let checkpoint = modified ? Date.parse(modified) : 0;
-      if (!modified) {
-        for (const entry of seen) {
-          const time = Date.parse(entry.slice(entry.indexOf("|") + 1));
-          if (Number.isFinite(time)) checkpoint = Math.max(checkpoint, time);
-        }
-      }
-      const since = checkpoint
-        ? `&since=${encodeURIComponent(new Date(checkpoint - 1000).toISOString())}`
-        : "";
-      let next: string | undefined = `${endpoint}&per_page=100${since}`;
       const keys: string[] = [];
+      if (!checkpoint) {
+        const serverTime = Date.parse(probe.headers.get("date") ?? "");
+        const start = Math.floor((Number.isFinite(serverTime) ? serverTime : startedAt) / 1000) * 1000;
+        login ??= text(record(checked(await get("/user", signal))).login);
+        if (!login) throw new Error("GitHub did not return the current login");
+        const items = await reconcileGitHub(login, start, async (path) => checked(await get(path, signal)));
+        if (items.length) {
+          const summary = `GitHub inbox reconciliation: ${items.length} open items need review`;
+          const content = [summary, ...items.map(({ title, reasons, url }) => `- [${reasons.join(", ")}] ${oneLine(title)} — ${url}`)].join("\n");
+          const id = `github:baseline:${createHash("sha256").update(content).digest("hex")}`;
+          notices.push({ id, eventId: id, level: "urgent", summary, reason: "reconciliation", content });
+        }
+        keys.push(cursorPrefix + new Date(start).toISOString());
+      }
+      const since = encodeURIComponent(new Date(Math.max(checkpoint - 1000, baseline - 1000)).toISOString());
+      let next: string | undefined = checkpoint ? `${endpoint}&per_page=100&since=${since}` : undefined;
       const pages = new Set<string>();
       while (next && !pages.has(next)) {
         pages.add(next);
@@ -160,7 +184,7 @@ export function createGitHubInbox(state = seenPath(), get: Request = request) {
           const id = text(item.id);
           const updated = text(item.updated_at);
           const reason = text(item.reason);
-          if (!id || !updated || !reason) continue;
+          if (!id || !updated || !reason || !(Date.parse(updated) >= baseline)) continue;
           const key = `${id}|${updated}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -197,7 +221,9 @@ export function createGitHubInbox(state = seenPath(), get: Request = request) {
         }
         next = apiPath(/<([^>]+)>\s*;\s*rel="next"/i.exec(response.headers.get("link") ?? "")?.[1]);
       }
+      if (next) throw new Error("Repeated GitHub notifications page");
       signal.throwIfAborted();
+      if (notices.length) deliver(notices);
       if (keys.length) {
         await mkdir(dirname(state), { recursive: true });
         signal.throwIfAborted();
@@ -207,7 +233,7 @@ export function createGitHubInbox(state = seenPath(), get: Request = request) {
           { mode: 0o600 },
         );
       }
-      if (timestamp && Number.isFinite(Date.parse(timestamp))) modified = timestamp;
+      if (checkpoint && timestamp && Number.isFinite(Date.parse(timestamp))) modified = timestamp;
       return { interval, notices, error };
     } catch (cause) {
       signal.throwIfAborted();
@@ -248,23 +274,25 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
       if (!release) return;
       try {
         if (signal.aborted) return;
-        const poll = createGitHubInbox();
+        migrateState(join(homedir(), ".pi", "gh-notif-seen.txt"), state);
+        const poll = createGitHubInbox(state);
         collecting = true;
         let lastError: string | undefined;
         while (!signal.aborted) {
-          const { interval, notices, error } = await poll(signal);
+          const { interval, error } = await poll(signal, (notices) => {
+            for (const { level, summary, content, url, eventId, ...details } of notices) {
+              enqueue({
+                customType: "github-notification",
+                level,
+                summary,
+                content: content ?? (url ? `${summary}\n${url}` : summary),
+                reference: url,
+                eventId,
+                details,
+              });
+            }
+          });
           if (signal.aborted) break;
-          for (const { level, summary, url, eventId, ...details } of notices) {
-            enqueue({
-              customType: "github-notification",
-              level,
-              summary,
-              content: url ? `${summary}\n${url}` : summary,
-              reference: url,
-              eventId,
-              details,
-            });
-          }
           if (error && error !== lastError) {
             const summary = oneLine(`GitHub inbox: ${error}`);
             enqueue({

@@ -6,5 +6,5 @@ if (!id || !words.length || !["work", "card"].includes(kind)) {
   console.error("Usage: pi-eventloop <work|card> <id> <content>");
   process.exitCode = 1;
 } else {
-  enqueue({ id, kind, content: words.join(" ") });
+  enqueue({ id, kind, source: "cli", content: words.join(" ") });
 }

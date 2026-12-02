@@ -1,6 +1,8 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { appendFileSync, readFileSync } from "node:fs";
+import { inboxEvents } from "./inbox.mjs";
 import { Clock } from "./replay.mjs";
 
 export default function fixture(pi: ExtensionAPI) {
@@ -32,11 +34,14 @@ export default function fixture(pi: ExtensionAPI) {
   pi.registerCommand("replay-tick", {
     description: "Advance the simulated clock and submit fixture events",
     async handler(args) {
-      const { at, events } = JSON.parse(args);
+      const { at, events, inbox } = JSON.parse(args);
       clock.advance(at);
-      for (const { id, content } of events) {
+      const work = inbox
+        ? await inboxEvents(join(getAgentDir(), "gh-notif-seen.txt"), inbox)
+        : events.map(({ id, content }) => ({ kind: "work", id, content: JSON.stringify(content) }));
+      for (const event of work) {
         pi.events.emit("pi-stuff:eventloop:enqueue", {
-          event: { kind: "work", id, content: JSON.stringify(content) },
+          event,
           accept() {},
         });
       }

@@ -85,7 +85,7 @@ test("an accepting event loop takes delivery without also adding a digest or wak
   });
   x.enqueue({ ...job(1, "urgent"), eventId: "bg:one" });
   x.hooks.emit("before_agent_start", { messageType: "user" });
-  assert.deepEqual(received, [{ id: "bg:one", kind: "work", content: "Job 1 finished: output" }]);
+  assert.deepEqual(received, [{ id: "bg:one", source: "bg-bash", kind: "work", content: "Job 1 finished: output" }]);
   assert.equal(x.status, "urgent 0 · digest 0 · steer 0");
   assert.equal(x.sent.length, 0);
   x.hooks.emit("session_shutdown");

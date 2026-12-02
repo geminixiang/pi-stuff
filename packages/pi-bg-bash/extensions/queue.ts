@@ -111,7 +111,7 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
     if (notice.eventId) {
       let accepted = false;
       pi.events?.emit("pi-stuff:eventloop:enqueue", {
-        event: { id: notice.eventId, kind: "work", content: notice.content },
+        event: { id: notice.eventId, source: notice.customType, kind: "work", content: notice.content },
         accept: () => { accepted = true; },
       });
       if (accepted) return;

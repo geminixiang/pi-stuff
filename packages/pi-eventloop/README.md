@@ -4,6 +4,8 @@ The manager processes background events while it is idle instead of waiting for 
 
 The local queue survives reloads and process exits. Unacknowledged work becomes eligible again after a delay without blocking ready events. An interrupted batch is replayed, so actions with external effects must be idempotent by event ID. The journal assumes one manager consumer and retains acknowledged records. The model acknowledges handled IDs explicitly. Acknowledgement records delivery, not the correctness of a decision.
 
+A backlog digest reduces scheduling overhead without discarding the individual entries. Its acknowledgement is scoped to the delivered snapshot so a manager cannot accidentally clear work that arrived during the turn.
+
 The scheduler waits for Pi to settle and leaves the editor alone while a draft exists. It does not preempt an in-flight request. Cards use a widget instead of model context; a headless client does not consume cards. Microtasks use the same durable intake and run as synchronous extension callbacks; tasks that need more time should enqueue normal work so the manager can yield.
 
 This package was tested with Pi 1.7, including its explicit aborted-run signal.

@@ -15,6 +15,7 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pending } from "../../packages/pi-eventloop/extensions/queue.mjs";
+import { inboxMetrics } from "./inbox.mjs";
 import { ticks, check } from "./replay.mjs";
 
 const { values } = parseArgs({
@@ -22,6 +23,7 @@ const { values } = parseArgs({
     model: { type: "string", multiple: true },
     runs: { type: "string", default: "1" },
     suite: { type: "string" },
+    scenario: { type: "string" },
     pi: { type: "string", default: "pi" },
     "provider-extension": { type: "string" },
   },
@@ -47,7 +49,10 @@ const manager = fileURLToPath(
 const fixture = fileURLToPath(new URL("./fixture.ts", import.meta.url));
 const suite = values.suite ? resolve(values.suite) : import.meta.dirname;
 const actionsFile = join(suite, "actions.json");
-const scenarios = JSON.parse(readFileSync(join(suite, "scenarios.json"), "utf8"));
+const scenarios = JSON.parse(readFileSync(join(suite, "scenarios.json"), "utf8")).filter(
+  ({ id }) => !values.scenario || values.scenario === id,
+);
+if (!scenarios.length) throw new Error("No matching replay scenarios");
 const results = [];
 
 async function run(model, scenario, attempt) {
@@ -152,7 +157,9 @@ async function run(model, scenario, attempt) {
     await call("prompt", { message: "/manager on" });
     for (const tick of ticks(scenario.events)) {
       const start = replies.length;
-      await call("prompt", { message: "/replay-tick " + JSON.stringify(tick) });
+      await call("prompt", {
+        message: "/replay-tick " + JSON.stringify({ ...tick, inbox: scenario.inbox }),
+      });
       await waitFor(
         () =>
           pending(queue).length === 0 &&
@@ -177,6 +184,15 @@ async function run(model, scenario, attempt) {
         .split("\n")
         .map((line) => JSON.parse(line))
     : [];
+  if (scenario.inbox) {
+    const delivered = replies.flatMap(({ type, message }) =>
+      type === "message_start" && message?.customType === "manager-eventloop"
+        ? JSON.parse(message.content.split("\n").at(-1))
+        : [],
+    );
+    const turns = replies.filter(({ type }) => type === "agent_start").length;
+    actions.push(inboxMetrics(delivered, turns, scenario.inbox));
+  }
   const checks = check(scenario, actions);
   const pass = !failure && !checks.missing.length && !checks.forbidden.length;
   return { model, scenario: scenario.id, attempt, pass, ...checks, failure, actions, dir };

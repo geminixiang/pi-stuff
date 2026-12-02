@@ -4,4 +4,6 @@ Background jobs keep their registry and logs in Pi's agent directory so reload c
 
 Awaited jobs can wake the Pi session that started them. An explicit manager handles completions and GitHub notices through pi-eventloop; other sessions do not collect GitHub notifications. The collector uses the authenticated `gh` account and respects GitHub's polling interval.
 
+State moves forward only when the agent has no copy yet; existing agent state takes precedence. Imported jobs keep their log references because a running process can still be writing to them. GitHub starts from current work if it has no checkpoint, because unread history is not a reliable inventory of open work.
+
 The risky-command gate covers background launches, not Pi's separate foreground shell tool. Use a reviewed workspace; shell programs can observe their normal process environment and perform external effects.
