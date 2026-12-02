@@ -37,6 +37,7 @@ import {
   statusText,
   waitUntilScript,
 } from "./lib.ts";
+import { registerGitHubInbox } from "./github-inbox.ts";
 import { createQueue, type Level } from "./queue.ts";
 
 const STATUS_KEY = "bg-bash";
@@ -178,6 +179,7 @@ export function createBgBash(options: BgBashOptions = {}) {
     const registryPath = join(stateDir, "jobs.json");
     const logDir = join(stateDir, "logs");
     const enqueue = createQueue(pi, 500);
+    registerGitHubInbox(pi, enqueue);
     let run = 0;
     let runningTurn = false;
     const waiting = new Map<string, number>();

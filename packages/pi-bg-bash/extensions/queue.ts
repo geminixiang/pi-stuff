@@ -19,6 +19,7 @@ type Item = Notice & { at: number };
 
 export function createQueue(pi: ExtensionAPI, batchMs: number) {
   let ctx: ExtensionContext | undefined;
+  let closed = false;
   let items: Item[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let clock: ReturnType<typeof setInterval> | undefined;
@@ -102,6 +103,7 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
   }
 
   function enqueue(notice: Notice) {
+    if (closed) return;
     const level = notice.level === "steer" && !notice.canSteer?.() ? "digest" : notice.level;
     items.push({
       ...notice,
@@ -152,6 +154,7 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
   });
 
   pi.on("session_start", (_event, context) => {
+    closed = false;
     ctx = context;
     update();
   });
@@ -161,6 +164,7 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
     update();
   });
   pi.on("session_shutdown", () => {
+    closed = true;
     clearTimeout(timer);
     clearInterval(clock);
     if (ctx?.hasUI) {
