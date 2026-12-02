@@ -2,6 +2,8 @@
 
 Background jobs let you keep talking to Pi while a command runs. Routine notices wait for your next prompt so a burst of completions does not start a burst of conversations. Run `/queue` to inspect what is waiting without sending it. Jobs and logs survive `/reload`; unsent notices are session-local.
 
+A run that hands its next step off to a background job needs the result as soon as the job ends. Pi resumes the session that started the job so the run can continue without a new user message. Routine monitoring uses the digest so it can surface during the next conversation without starting a run of its own.
+
 ## GitHub notifications
 
 Stop legacy `gh-notif-watch.sh` jobs before reloading the Rex manager. Those jobs do not honor the collector's local seen-file lock. The lock lets only one manager poll per seen file, and a manager can take over when the owner process has exited.
@@ -27,7 +29,7 @@ The manager starts collecting on session start, including after reload. Use `/gh
 | `label`        |            | Short name shown in lists and the footer                                                                                 |
 | `cwd`          | session    | Working directory (relative paths resolve against the session cwd)                                                       |
 | `timeout`      |            | Kill the job after this many seconds                                                                                     |
-| `notify`       | `true`     | Set `false` for a log-only job; check it with `/bg log <id>`                                                              |
+| `notify`       | `true`     | Mute routine notices when you plan to review the output in the job log                                                    |
 | `notify_on`    |            | Regex. Routine matches join the digest; select `notify_level: "urgent"` for a specific alert                             |
 | `idle_warn`    |            | Seconds without new output before one "no output for …" message; re-arms after new output                                |
 | `wait_until`   | `false`    | Run `command` every `interval` seconds until it exits 0 (exit 0) or `max_wait` passes (exit 124)                          |

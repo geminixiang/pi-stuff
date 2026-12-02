@@ -7,5 +7,10 @@ export async function drive(ctx) {
 		max_wait: 20,
 		label: "health",
 	});
-	await ctx.waitForJobDigest(started.details?.id, 25_000);
+	await ctx.endTurn();
+	await ctx.waitFor(
+		() => ctx.trace.notifications.some((note) => note.details?.kind === "exit" && note.details?.id === started.details?.id),
+		25_000,
+		"waiting session to receive the job result",
+	);
 }

@@ -83,6 +83,7 @@ interface Persisted extends JobInfo {
   timeoutAt?: number;
   purpose?: string;
   notifyLevel?: Level;
+  awaited?: boolean;
   notifyOn?: string;
   urgentOn?: string;
   idleWarnSec?: number;
@@ -315,12 +316,16 @@ export function createBgBash(options: BgBashOptions = {}) {
       ticker.unref?.();
     }
 
+    const isAwaited = (job: Persisted) => Boolean(job.waitUntil || job.awaited);
+
     function send(job: Persisted, content: string, details: { summary: string } & Record<string, unknown>) {
       if (disposed) return;
       const startedIn = waiting.get(job.id);
+      const wakeIfIdle = details.kind === "exit" && isAwaited(job);
       if (details.kind === "exit") waiting.delete(job.id);
-      const level = details.urgent === true || (details.ok === false && (job.state !== "killed" || job.failReason))
-        ? "urgent" : job.notifyLevel ?? "digest";
+      const urgent = details.urgent === true ||
+        (details.ok === false && (job.state !== "killed" || job.failReason));
+      const level = wakeIfIdle ? "steer" : urgent ? "urgent" : job.notifyLevel ?? "digest";
       const purpose = job.purpose ?? (details.kind === "exit" ? undefined : job.command.slice(0, 80));
       enqueue({
         customType: MESSAGE_TYPE,
@@ -329,7 +334,9 @@ export function createBgBash(options: BgBashOptions = {}) {
         content: redact(`${content}${purpose ? `\nPurpose: ${purpose}` : ""}`),
         details: { ...details, summary: redact(details.summary) },
         reference: job.logPath,
-        canSteer: () => startedIn !== undefined && startedIn === run && runningTurn && lastCtx?.isIdle() === false,
+        wakeIfIdle,
+        canSteer: () => lastCtx?.isIdle() === false &&
+          (wakeIfIdle || (startedIn === run && runningTurn)),
       });
     }
 
@@ -529,7 +536,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       const pending = r.batch ? batchText(r) : "";
       r.batch = undefined;
       const suppressed = r.suppressed;
-      if (job.notify && !job.notified) notifyDone(job, pending, suppressed);
+      if ((job.notify || isAwaited(job)) && !job.notified) notifyDone(job, pending, suppressed);
       job.notified = true;
       rt.delete(job.id);
       save();
@@ -564,7 +571,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       job.failReason = reason;
       job.endedAt = Date.now();
       job.exitCode = null;
-      if (viaMessage && job.notify && !job.notified) {
+      if (viaMessage && (job.notify || isAwaited(job)) && !job.notified) {
         const head = `Background job ${describeJob(job, Date.now())}`;
         send(job, `${head}\n${sanitize(output).trim() || "(no output)"}`, {
           id: job.id,
@@ -579,7 +586,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       refreshStatus();
     }
 
-    function spawnJob(job: Persisted) {
+    function spawnJob(job: Persisted, viaMessage: boolean) {
       mkdirSync(logDir, { recursive: true });
       try {
         unlinkSync(`${job.logPath}.exit`);
@@ -625,10 +632,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           finish(job);
         });
       } catch (e) {
-        job.state = "failed";
-        job.failReason = String((e as Error).message);
-        job.endedAt = Date.now();
-        job.notified = true;
+        failJob(job, String((e as Error).message), "", viaMessage && isAwaited(job));
       } finally {
         closeSync(fd);
       }
@@ -648,7 +652,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           return out;
         }
       }
-      spawnJob(job);
+      spawnJob(job, viaMessage);
       return undefined;
     }
 
@@ -847,6 +851,15 @@ export function createBgBash(options: BgBashOptions = {}) {
     pi.on("agent_end", async (_e, ctx) => {
       runningTurn = false;
       lastCtx = ctx;
+      let changed = false;
+      for (const id of waiting.keys()) {
+        const job = jobs.get(id);
+        if (job?.state === "running" && job.awaited === undefined && exitCodeFile(job) === undefined) {
+          job.awaited = true;
+          changed = true;
+        }
+      }
+      if (changed) save();
     });
 
     pi.on("session_shutdown", async (e) => {
@@ -1005,7 +1018,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         label: Type.Optional(Type.String({ description: "Short name shown in job lists" })),
         purpose: Type.Optional(Type.String({ description: "Task ID or one-line reason for this job" })),
         notify_level: Type.Optional(Type.Union([Type.Literal("digest"), Type.Literal("urgent"), Type.Literal("steer")], {
-          description: "Digest waits for the next prompt (default); urgent wakes Pi; steer only for a job this run is waiting for. Failures are urgent.",
+          description: "Digest waits for the next prompt; urgent requests a follow-up; steer marks the job as awaited. Ordinary failures are urgent.",
         })),
         cwd: Type.Optional(
           Type.String({ description: "Working directory (defaults to the session cwd)" }),
@@ -1015,7 +1028,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         ),
         notify: Type.Optional(
           Type.Boolean({
-            description: "Queue notifications (default true); false keeps results in the log only",
+            description: "Queue routine notifications (default true); awaited completions always resume the session",
           }),
         ),
         notify_on: Type.Optional(
@@ -1031,6 +1044,9 @@ export function createBgBash(options: BgBashOptions = {}) {
               "Seconds without new output before one 'no output' warning (re-arms on output)",
           }),
         ),
+        awaited: Type.Optional(Type.Boolean({
+          description: "Resume this session when the job ends, including on failure. Defaults to true for wait_until and jobs left running by the agent at the end of its run, except scheduled jobs and jobs with notification settings. Set false for a routine background job. wait_until always resumes the session.",
+        })),
         wait_until: Type.Optional(
           Type.Boolean({
             description:
@@ -1121,6 +1137,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           label: params.label,
           purpose: params.purpose,
           notifyLevel: params.notify_level,
+          awaited: params.awaited ?? (params.notify_level === "steer" ? true : undefined),
           cwd,
           logPath: join(logDir, `${id}.log`),
           startedAt: scheduledAt ?? now,
@@ -1144,7 +1161,11 @@ export function createBgBash(options: BgBashOptions = {}) {
             : undefined,
         };
         jobs.set(id, job);
-        if (job.notifyLevel === "steer" && runningTurn && !ctx.isIdle()) waiting.set(id, run);
+        if (runningTurn && !ctx.isIdle() && (
+          job.notifyLevel === "steer" || (job.awaited === undefined && job.notify &&
+            !job.waitUntil && !job.scheduledAt && !job.notifyOn && !job.urgentOn &&
+            !job.idleWarnSec && !job.notifyLevel)
+        )) waiting.set(id, run);
         save();
         const gated = await gateApproval(job, ctx, signal);
         if (gated) return gated;
