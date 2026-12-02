@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import eventloop, { type Event } from "../extensions/index.ts";
-import { enqueue, pending } from "../extensions/queue.mjs";
+import { ack, defer, enqueue, pending } from "../extensions/queue.mjs";
 
 function harness(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "eventloop-"));
@@ -97,7 +97,7 @@ test("manager gates intake, serves drafts and queued human turns first, and ackn
   h.hooks.emit("agent_settled", { aborted: false });
   assert.deepEqual(
     pending(h.file).map((row) => row.id),
-    ["work-1", "work-2", "work-3", "work-4", "work-5"],
+    ["work-5", "work-1", "work-2", "work-3", "work-4"],
   );
   enqueue(work("work-0"), h.file);
   assert.equal(pending(h.file).length, 5);
@@ -123,6 +123,7 @@ test("aborted runs remain pending, and microtasks yield to older work after the 
     h.post({ kind: "micro", id: `micro-${ran.length}`, content: "next" });
   });
   h.post({ kind: "micro", id: "micro-0", content: "first" });
+  assert.ok(pending(h.file).some((event) => event.id === "micro-0"));
   h.complete(["one"]);
   h.hooks.emit("agent_settled", { aborted: false });
   assert.deepEqual(ran, ["micro-0", "micro-1", "micro-2"]);
@@ -132,6 +133,55 @@ test("aborted runs remain pending, and microtasks yield to older work after the 
   );
   h.tick();
   assert.match(h.messages.at(-1)!, /older/);
+});
+
+test("retry eligibility does not block ready work, and a late ack wins over retry", (t) => {
+  const h = harness(t);
+  h.hooks.emit("session_start", {}, h.ctx);
+  h.events.emit("pi-stuff:rex-role", "manager");
+  h.post(work("retry"));
+  h.tick();
+  h.post(work("ready"));
+  h.hooks.emit("agent_settled", { aborted: true });
+  assert.deepEqual(
+    pending(h.file, Date.now()).map((event) => event.id),
+    ["ready"],
+  );
+  h.tick();
+  assert.match(h.messages.at(-1)!, /ready/);
+  assert.doesNotMatch(h.messages.at(-1)!, /retry/);
+  assert.deepEqual(
+    pending(h.file, Date.now() + 1000).map((event) => event.id),
+    ["ready", "retry"],
+  );
+  ack(["retry"], h.file);
+  defer(["retry"], Date.now(), h.file);
+  assert.deepEqual(
+    pending(h.file).map((event) => event.id),
+    ["ready"],
+  );
+});
+
+test("microtasks accepted during a turn still run after that turn aborts", (t) => {
+  const h = harness(t);
+  h.hooks.emit("session_start", {}, h.ctx);
+  h.events.emit("pi-stuff:rex-role", "manager");
+  h.post(work("interrupted"));
+  h.tick();
+  h.post({ id: "durable", kind: "micro", content: "deferred callback" });
+  h.hooks.emit("agent_settled", { aborted: true });
+  assert.deepEqual(
+    pending(h.file).map((event) => event.id),
+    ["durable", "interrupted"],
+  );
+  const ran: string[] = [];
+  h.events.on("pi-stuff:eventloop:microtask", (event: Event) => ran.push(event.id));
+  h.tick();
+  assert.deepEqual(ran, ["durable"]);
+  assert.deepEqual(
+    pending(h.file).map((event) => event.id),
+    ["interrupted"],
+  );
 });
 
 test("opt-out does not accept notifications", (t) => {

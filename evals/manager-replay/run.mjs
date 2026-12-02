@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,7 +10,11 @@ import { pending } from "../../packages/pi-eventloop/extensions/queue.mjs";
 import { ticks, check } from "./replay.mjs";
 
 const { values } = parseArgs({
-  options: { model: { type: "string", multiple: true }, runs: { type: "string", default: "1" } },
+  options: {
+    model: { type: "string", multiple: true },
+    runs: { type: "string", default: "1" },
+    suite: { type: "string" },
+  },
 });
 const models = values.model ?? ["cliproxyapi/gpt-6.2-sol:low"];
 const repetitions = Number(values.runs);
@@ -23,10 +28,13 @@ const home = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
 const provider =
   process.env.PI_REPLAY_PROVIDER_EXTENSION ??
   join(home, "npm/node_modules/@router-for-me/pi-cliproxyapi-provider/extensions/index.ts");
-const eventsExtension = new URL("../../packages/pi-eventloop/extensions/index.ts", import.meta.url)
-  .pathname;
-const fixture = new URL("./fixture.ts", import.meta.url).pathname;
-const scenarios = JSON.parse(readFileSync(new URL("./scenarios.json", import.meta.url), "utf8"));
+const eventsExtension = fileURLToPath(
+  new URL("../../packages/pi-eventloop/extensions/index.ts", import.meta.url),
+);
+const fixture = fileURLToPath(new URL("./fixture.ts", import.meta.url));
+const suite = values.suite ? resolve(values.suite) : import.meta.dirname;
+const actionsFile = join(suite, "actions.json");
+const scenarios = JSON.parse(readFileSync(join(suite, "scenarios.json"), "utf8"));
 const results = [];
 
 async function run(model, scenario, attempt) {
@@ -64,6 +72,7 @@ async function run(model, scenario, attempt) {
         PI_EVENTLOOP_BATCH: "5",
         PI_EVENTLOOP_DISABLED: "0",
         PI_REPLAY_LOG: log,
+        PI_REPLAY_ACTIONS: actionsFile,
       },
     },
   );
