@@ -4,9 +4,9 @@ Background jobs let you keep talking to Pi while a command runs. Routine notices
 
 ## GitHub notifications
 
-`./scripts/gh-notif-watch.sh --dry-run` checks the authenticated `gh` account without updating seen state. The watcher uses GitHub’s conditional responses and polling interval rather than a fixed schedule. Use `GH_NOTIF_STATE` to keep multiple accounts’ seen files separate; `GH_NOTIF_BOT_PATTERN` and `GH_NOTIF_AGENT_MARKER_PATTERN` let teams match their own bot accounts or drafting markers. Unverifiable mentions stay in the digest.
+Stop any old `gh-notif-watch.sh` job before running `/gh-inbox start` in Pi. The collector is opt-in per session, including after `/reload`. It reuses your authenticated `gh` account and the existing `id|updated_at` seen file. Run it from only one session per seen file.
 
-For a long-running `bash_bg` watcher, match `^GH-NOTIF digest ` with `notify_on` and `^GH-NOTIF urgent ` with `urgent_on`. This keeps ordinary activity quiet without delaying review requests or verified direct mentions until the next prompt.
+The collector sends notices directly to `/queue` instead of asking a shell job to relay them. It follows GitHub’s conditional responses and polling interval. Use `GH_NOTIF_STATE` to separate accounts’ seen files; `GH_NOTIF_BOT_PATTERN` and `GH_NOTIF_AGENT_MARKER_PATTERN` let teams match their own bot accounts or drafting markers. Unverifiable mentions stay in the digest.
 
 ## Tools
 
