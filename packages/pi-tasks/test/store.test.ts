@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -56,30 +56,30 @@ test("projectRoot returns a non-Git cwd without writing to stderr", (t) => {
   assert.equal(result.stderr, "");
 });
 
-test("database lives in the project .pi and is git-ignored", () => {
+test("same project shares its agent-local database without touching the repo", (t) => {
   const repo = tmp();
+  const agent = tmp();
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = agent;
+  t.after(() => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+    rmSync(agent, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  });
   execFileSync("git", ["init", "-q"], { cwd: repo });
   const sub = join(repo, "a");
   execFileSync("mkdir", [sub]);
-  delete process.env.PI_TASKS_DB;
   const path = dbPath(sub);
-  assert.equal(
-    path,
-    join(
-      execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: repo, encoding: "utf8" }).trim(),
-      ".pi",
-      "tasks.db",
-    ),
-  );
-  assert.equal(readFileSync(join(repo, ".pi", ".gitignore"), "utf8"), "tasks.db*\n");
-  new TaskStore(path).add({ title: "x" });
+  assert.equal(path, dbPath(repo));
+  assert.equal(dirname(path), join(agent, "tasks"));
+  const store = new TaskStore(path);
+  store.add({ title: "x" });
+  store.close();
   assert.ok(existsSync(path));
   assert.equal(
-    execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], {
-      cwd: repo,
-      encoding: "utf8",
-    }).trim(),
-    "?? .pi/.gitignore",
+    execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" }).trim(),
+    "",
   );
 });
 

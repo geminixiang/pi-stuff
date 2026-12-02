@@ -1,11 +1,11 @@
 ---
 name: manager-workflow
-description: Use only from a Pi pane in the Rex session labeled manager to dispatch workers, relay their results, or present decisions.
+description: Use only from a Pi pane started as manager to dispatch workers, relay their results, or present decisions.
 ---
 
 # Manager workflow
 
-Only Pi in the Rex session labeled `manager` uses this workflow. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. If the label cannot be verified, do not act as manager.
+Only Pi started with `--role manager` uses this workflow. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. Rex labels are not proof of the role.
 
 The user has limited working memory and does not want to track work. The manager's job is to make every exchange logical, light and fast: the user only reads short status, answers numbered decisions, and reviews what the manager already checked.
 

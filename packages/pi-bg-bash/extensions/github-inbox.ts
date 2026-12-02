@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -90,16 +90,11 @@ function pollInterval(headers: Map<string, string>) {
   return Number.isSafeInteger(value) && value > 0 && value <= 2_147_483 ? value : fallbackInterval;
 }
 
-const seenPath = (env: NodeJS.ProcessEnv) =>
-  env.GH_NOTIF_STATE || join(homedir(), ".pi", "gh-notif-seen.txt");
+const seenPath = () => join(getAgentDir(), "gh-notif-seen.txt");
 
-export function createGitHubInbox(env: NodeJS.ProcessEnv = process.env, get: Request = request) {
-  const state = seenPath(env);
-  const bot = new RegExp(env.GH_NOTIF_BOT_PATTERN || "\\[bot\\]$", "i");
-  const agent = new RegExp(
-    env.GH_NOTIF_AGENT_MARKER_PATTERN || "agent[- ]drafted|generated with |follow[- ]?up reminder",
-    "i",
-  );
+export function createGitHubInbox(state = seenPath(), get: Request = request) {
+  const bot = /\[bot\]$/i;
+  const agent = /agent[- ]drafted|generated with |follow[- ]?up reminder/i;
   let login: string | undefined;
   let modified: string | undefined;
 
@@ -226,10 +221,8 @@ export function createGitHubInbox(env: NodeJS.ProcessEnv = process.env, get: Req
 }
 
 export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof createQueue>) {
-  const enabled = process.env.PI_GH_INBOX_ENABLED !== "0";
   let context: ExtensionContext | undefined;
   let manager = false;
-  let paused = false;
   let collecting = false;
   let running: { controller: AbortController; done: Promise<void> } | undefined;
 
@@ -241,10 +234,10 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
 
   function start() {
     const ctx = context;
-    if (!ctx || !manager || !enabled || paused || running) return;
+    if (!ctx || !manager || running) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const state = seenPath(process.env);
+    const state = seenPath();
     const done = (async () => {
       let release: Awaited<ReturnType<typeof lockGitHubInbox>>;
       while (!signal.aborted) {
@@ -300,7 +293,7 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
     running = { controller, done };
   }
 
-  pi.events?.on("pi-stuff:rex-role", (role) => {
+  pi.events?.on("pi-stuff:role", (role) => {
     manager = role === "manager";
     if (manager) start();
     else return stop();
@@ -311,45 +304,17 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
   });
   pi.on("session_shutdown", async () => {
     context = undefined;
-    manager = paused = false;
+    manager = false;
     await stop();
   });
   pi.registerCommand("gh-inbox", {
-    description: "Check, pause, or resume manager GitHub notifications",
-    async handler(args, ctx) {
-      const action = args.trim() || "status";
-      if (!manager) {
-        if (ctx.hasUI)
-          ctx.ui.notify(
-            "GitHub notifications are only available in the Rex manager session. Use gh CLI to look up GitHub information here.",
-            "info",
-          );
-        return;
-      }
-      if (!enabled) {
-        if (ctx.hasUI) ctx.ui.notify("GitHub inbox is disabled by PI_GH_INBOX_ENABLED=0.", "info");
-        return;
-      }
-      if (action === "stop") {
-        paused = true;
-        await stop();
-      } else if (action === "start") {
-        paused = false;
-        start();
-      }
-      if (ctx.hasUI) {
-        const status = collecting
-          ? "running"
-          : running
-            ? "waiting for the seen-file lock"
-            : "stopped";
-        ctx.ui.notify(
-          ["start", "stop", "status"].includes(action)
-            ? `GitHub inbox ${status} in this session.`
-            : "Usage: /gh-inbox [start|stop|status]",
-          "info",
-        );
-      }
+    description: "Show the manager GitHub inbox status",
+    async handler(_args, ctx) {
+      if (!ctx.hasUI) return;
+      const status = collecting ? "running" : running ? "waiting for the seen-file lock" : "stopped";
+      ctx.ui.notify(manager
+        ? `GitHub inbox ${status} in this session.`
+        : "GitHub notifications are only available in a manager session. Use gh CLI here.", "info");
     },
   });
 }

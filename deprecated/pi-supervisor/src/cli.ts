@@ -6,9 +6,9 @@ import { TaskClient, TaskDaemon, probe } from "./daemon.ts";
 import type { TaskRecord, TaskSpec } from "@geminixiang/pi-task-protocol";
 
 export function defaultPaths(): { socket: string; data: string } {
-  const base = process.env.PI_TASKD_HOME ?? join(homedir(), ".pi", "taskd");
+  const base = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "taskd");
   return {
-    socket: process.env.PI_TASKD_SOCKET ?? join(base, "taskd.sock"),
+    socket: join(base, "taskd.sock"),
     data: join(base, "data"),
   };
 }

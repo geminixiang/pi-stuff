@@ -130,13 +130,6 @@ func checkSchema() error {
 	return nil
 }
 
-func getenv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
 func asDateParam(v string) (string, error) {
 	var b strings.Builder
 	for _, r := range v {
@@ -242,7 +235,7 @@ func encode(params url.Values) string {
 }
 
 func httpGet(path string, params url.Values) (map[string]any, string, error) {
-	base := strings.TrimRight(getenv("TIPO_OPDATA_BASE", defaultBase), "/")
+	base := strings.TrimRight(defaultBase, "/")
 	full := base + "/" + path + "?" + encode(params)
 	client := &http.Client{Timeout: 60 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, full, nil)
@@ -272,7 +265,7 @@ func httpGet(path string, params url.Values) (map[string]any, string, error) {
 func endpointParams(q query, applclass int, annuity bool) url.Values {
 	p := url.Values{}
 	p.Set("format", "json")
-	p.Set("tk", getenv("TIPO_OPDATA_TK", defaultTK))
+	p.Set("tk", defaultTK)
 	p.Set("applclass", strconv.Itoa(applclass))
 	p.Set("top", q["top"])
 	p.Set("skip", q["skip"])

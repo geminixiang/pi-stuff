@@ -102,7 +102,7 @@ After each `write` or `edit`, the **`tool_result` hook** runs `npm run fmt`. The
 
 > Commit and push this.
 
-The **`tool_call` hook** runs `guard-push.mjs` before the command executes. It inspects `PI_HOOK_INPUT`, sees a push, compares the recorded evidence with git, and exits non-zero. The call never runs:
+The **`tool_call` hook** runs `guard-push.mjs` before the command executes. It inspects the JSON tool input on stdin, sees a push, compares the recorded evidence with git, and exits non-zero. The call never runs:
 
 ```
 guard-push denied this call: 3 uncommitted change(s) since verification passed — run /verify run
@@ -187,6 +187,6 @@ The guard script can be exercised without Pi:
 
 ```sh
 # denied while unverified, and silent for anything that is not a push
-PI_HOOK_INPUT='{"command":"git push"}' PI_HOOK_CWD="$PWD" node examples/full-workflow/guard-push.mjs; echo "exit=$?"
-PI_HOOK_INPUT='{"command":"ls"}'       PI_HOOK_CWD="$PWD" node examples/full-workflow/guard-push.mjs; echo "exit=$?"
+printf '%s\n' '{"toolInput":{"command":"git push"}}' | node examples/full-workflow/guard-push.mjs; echo "exit=$?"
+printf '%s\n' '{"toolInput":{"command":"git push"}}' | node examples/full-workflow/guard-push.mjs; echo "exit=$?"
 ```

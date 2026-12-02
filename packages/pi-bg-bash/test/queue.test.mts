@@ -91,24 +91,14 @@ test("an accepting event loop takes delivery without also adding a digest or wak
   x.hooks.emit("session_shutdown");
 });
 
-test("workers and jobs share one digest and preview; only a user turn drains it", async () => {
+test("routine job completions share one digest and preview; only a user turn drains it", async () => {
   const x = harness();
   for (let n = 1; n < 7; n++) x.enqueue(job(n));
-  let accepted = false;
-  x.events.emit("pi-stuff:worker-notice", {
-    content: "Worker 10 docs: done · task 5 · ready · report=report.md",
-    details: { path: "report.md" },
-    level: "digest",
-    accept: () => {
-      accepted = true;
-    },
-  });
-  assert.ok(accepted);
-  assert.equal(x.status, "urgent 0 · digest 7 · steer 0");
+  assert.equal(x.status, "urgent 0 · digest 6 · steer 0");
   assert.equal(x.preview?.length, 5);
   assert.match(x.preview?.[0] ?? "", /^<dim>digest · Job 1 finished · \d+s waiting$/);
   await x.showQueue();
-  assert.match(x.shown[0], /Worker 10 docs: done · task 5 · ready/);
+  assert.match(x.shown[0], /Job 6 finished/);
   x.hooks.emit("before_agent_start", { messageType: "custom" });
   assert.equal(x.sent.length, 0);
   x.hooks.emit("before_agent_start", { messageType: "user" });
@@ -116,7 +106,7 @@ test("workers and jobs share one digest and preview; only a user turn drains it"
   assert.deepEqual(x.sent[0].options, { deliverAs: "nextTurn" });
   assert.match(
     x.sent[0].message.content,
-    /digest notifications \(7\).*Job 6 finished.*Worker 10.*report\.md/s,
+    /digest notifications \(6\).*Job 6 finished/s,
   );
   assert.equal(x.preview, undefined);
   assert.equal(x.status, "urgent 0 · digest 0 · steer 0");

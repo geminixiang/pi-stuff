@@ -11,9 +11,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import {
@@ -28,7 +27,6 @@ import {
   isOk,
   type JobInfo,
   type JobState,
-  parseApprovalMode,
   parseAt,
   readTail,
   riskyCommand,
@@ -176,7 +174,7 @@ function runCapture(
 export function createBgBash(options: BgBashOptions = {}) {
   return function (pi: ExtensionAPI) {
     const stateDir =
-      options.stateDir ?? process.env.PI_BG_BASH_DIR ?? join(homedir(), ".pi", "bg-bash");
+      options.stateDir ?? join(getAgentDir(), "bg-bash");
     const registryPath = join(stateDir, "jobs.json");
     const logDir = join(stateDir, "logs");
     const enqueue = createQueue(pi, 500);
@@ -193,29 +191,8 @@ export function createBgBash(options: BgBashOptions = {}) {
     const batchMs = options.batchMs ?? 5000;
     const minGapMs = options.minGapMs ?? 30_000;
     const maxPerHour = options.maxNotifyPerHour ?? 20;
-    const approvalTimeoutMs = () => {
-      if (options.approvalTimeoutMs !== undefined) return options.approvalTimeoutMs;
-      const fromEnv = Number(process.env.PI_BG_BASH_APPROVAL_TIMEOUT_MS);
-      return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 60_000;
-    };
-    const approvalMode = (): ApprovalMode => {
-      if (options.approval) return options.approval;
-      const fromEnv = parseApprovalMode(process.env.PI_BG_BASH_APPROVAL);
-      if (fromEnv) return fromEnv;
-      const dir = process.env.PI_CODING_AGENT_DIR;
-      if (dir) {
-        try {
-          const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")) as {
-            bashBgApproval?: unknown;
-          };
-          const fromSettings = parseApprovalMode(settings.bashBgApproval);
-          if (fromSettings) return fromSettings;
-        } catch {
-          // Missing or unreadable settings keep the default.
-        }
-      }
-      return "risky";
-    };
+    const approvalTimeoutMs = () => options.approvalTimeoutMs ?? 60_000;
+    const approvalMode = (): ApprovalMode => options.approval ?? "risky";
     const owner = process.pid;
     let session: string | undefined;
 
@@ -594,25 +571,23 @@ export function createBgBash(options: BgBashOptions = {}) {
       } catch {}
       const fd = openSync(job.logPath, "a");
       const env = buildEnv(process.env, job.env);
-      env.PI_BG_EXIT = `${job.logPath}.exit`;
-      if (job.waitUntil) {
-        env.PI_BG_CMD = waitUntilScript(job.waitUntil.interval, job.waitUntil.maxWait);
-        env.PI_BG_WAIT_CMD = job.command;
-      } else env.PI_BG_CMD = job.command;
-      // Record the exit code, or the name of a signal that hit the wrapper (SIGKILL cannot be trapped).
+      const command = job.waitUntil
+        ? waitUntilScript(job.waitUntil.interval, job.waitUntil.maxWait)
+        : job.command;
       const wrapper = [
-        'done_() { printf "%s" "$1" > "$PI_BG_EXIT.tmp" && mv "$PI_BG_EXIT.tmp" "$PI_BG_EXIT"; }',
+        'exit_file=$1; shift',
+        'done_() { printf "%s" "$1" > "$exit_file.tmp" && mv "$exit_file.tmp" "$exit_file"; }',
         ...["INT", "TERM", "HUP", "QUIT", "PIPE", "USR1", "USR2"].map(
           (s) => `trap 'done_ SIG${s}; trap - ${s}; kill -${s} $$' ${s}`,
         ),
-        'bash -c "$PI_BG_CMD"; rc=$?; done_ "$rc"; exit $rc',
+        'bash -c "$@"; rc=$?; done_ "$rc"; exit $rc',
       ].join("\n");
       job.startedAt = Date.now();
       job.state = "running";
       if (job.timeoutSec && job.timeoutSec > 0)
         job.timeoutAt = job.startedAt + job.timeoutSec * 1000;
       try {
-        const child = spawn("bash", ["-c", wrapper], {
+        const child = spawn("bash", ["-c", wrapper, "bash", `${job.logPath}.exit`, command, ...(job.waitUntil ? ["bash", job.command] : [])], {
           cwd: job.cwd,
           detached: true,
           stdio: ["ignore", fd, fd],

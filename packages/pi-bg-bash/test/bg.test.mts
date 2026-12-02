@@ -6,7 +6,7 @@ import { join } from "node:path";
 import ext, { createBgBash, type BgBashOptions } from "../extensions/index.ts";
 import { formatDuration, readTail, statusText, tailText } from "../extensions/lib.ts";
 
-process.env.PI_BG_BASH_DIR = mkdtempSync(join(tmpdir(), "bgstate-"));
+process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "bgstate-"));
 
 const freshDir = () => mkdtempSync(join(tmpdir(), "bgstate-"));
 

@@ -1,5 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { delimiter, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import {
@@ -23,7 +23,7 @@ import {
   type Reply,
   type Report,
 } from "./replies.ts";
-import { launchCommand, lineWorker } from "./worker.ts";
+import { launchCommand, lineWorker, workerJournal } from "./worker.ts";
 
 export type Worker = Omit<Tab, "windowId"> & { state: string };
 export interface Notice {
@@ -63,14 +63,14 @@ export class Manager {
   constructor(
     readonly rex: Rex,
     readonly owner: string,
-    private readonly env = process.env,
+    private readonly agentDir = getAgentDir(),
   ) {
     if (!blockPattern.test(owner)) throw new Error("A full Rex manager pane ID is required");
-    this.root = resolve(env.PI_MANAGER_DATA_DIR || join(homedir(), ".pi", "manager"), id(owner));
+    this.root = resolve(agentDir, "manager", id(owner));
   }
 
   journal(tab: Tab) {
-    return join(this.root, "replies", id(tab.blockId));
+    return workerJournal(this.agentDir, tab.blockId);
   }
   reports(tab: Tab) {
     return join(this.root, "reports", id(tab.blockId));
@@ -114,8 +114,8 @@ export class Manager {
     if (!(await stat(cwd)).isDirectory()) throw new Error("Worker cwd must be a directory");
     if ((await this.tabs()).some((tab) => tab.n === args.n))
       throw new Error(`Tab ${args.n} already exists`);
-    const command = launchCommand(args.kind, cwd, join(this.root, "replies"), this.env);
-    const path = this.env.PATH?.split(delimiter).filter(Boolean) ?? [];
+    const command = launchCommand(args.kind, cwd, this.agentDir);
+    const path = process.env.PATH?.split(delimiter).filter(Boolean) ?? [];
     const windowLabel = this.windowLabel(args.n, args.label);
     const blockId = await this.rex.create(
       windowLabel,

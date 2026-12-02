@@ -4,11 +4,11 @@ Public patent-rights APIs. Docs: https://cloud.tipo.gov.tw/S220/opdata/api/file/
 
 Query fields and result shape: [schema.json](schema.json). Prefer `scripts/lookup.sh --query '{...}'` over hand-rolled curl.
 
-Token (`tk`) is the public key on data.gov.tw [30126](https://data.gov.tw/dataset/30126) (發明), [30125](https://data.gov.tw/dataset/30125) (新型), [30127](https://data.gov.tw/dataset/30127) (設計). Override with `TIPO_OPDATA_TK` if a request returns only sample data.
+Token (`tk`) is the public key on data.gov.tw [30126](https://data.gov.tw/dataset/30126) (發明), [30125](https://data.gov.tw/dataset/30125) (新型), [30127](https://data.gov.tw/dataset/30127) (設計).
 
 ```
 BASE=https://cloud.tipo.gov.tw/S220/opdataapi/api
-TK=${TIPO_OPDATA_TK:-43b47d07-4795-45d9-819a-9c71c72e4105}
+TK=43b47d07-4795-45d9-819a-9c71c72e4105
 ```
 
 ## Combine filters

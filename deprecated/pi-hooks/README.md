@@ -43,7 +43,7 @@ Supported events: `session_start`, `session_shutdown`, `tool_call`, `tool_result
 
 ## Why a hook cannot be a shell string
 
-A hook fires with agent-controlled values in scope — the tool name, and the tool's input. Those reach the command through the environment (`PI_HOOK_TOOL`, `PI_HOOK_INPUT` as JSON, `PI_HOOK_CWD`, `PI_HOOK_SESSION`) and never through its argument vector, and no shell is invoked. A path chosen by the model cannot become a command that way.
+Hooks receive JSON context on stdin, not in arguments or inherited environment. The launcher does not invoke a shell.
 
 ## Trust
 

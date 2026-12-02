@@ -40,9 +40,4 @@ The script uses the current Pi session's `PI_PROVIDER` and `PI_MODEL` by default
 
 For configured providers, the script reads the provider's base URL, model, and API-key reference from `models.json`. For direct providers, it reuses credentials in Pi's `auth.json`. It prefers `@earendil-works/pi-ai` but retains compatibility with legacy `@mariozechner/pi-ai` installations.
 
-If automatic module discovery fails, set:
-
-- `PI_AI_MODULE_PATH` to pi-ai's `dist/index.js`
-- `PI_AI_OAUTH_MODULE_PATH` to pi-ai's `dist/oauth.js`
-
 Present the returned research summary to the user. Preserve full canonical URLs and explicitly note disagreements between sources.

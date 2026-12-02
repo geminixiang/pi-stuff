@@ -43,8 +43,8 @@ const text = (value: unknown) => ({
 });
 
 function defaultClient(): SupervisorTaskClient {
-  const base = process.env.PI_TASKD_HOME ?? join(homedir(), ".pi", "taskd");
-  return new TaskClient(process.env.PI_TASKD_SOCKET ?? join(base, "taskd.sock"));
+  const base = join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "taskd");
+  return new TaskClient(join(base, "taskd.sock"));
 }
 
 async function trustedRoot(ctx: ExtensionContext): Promise<string> {

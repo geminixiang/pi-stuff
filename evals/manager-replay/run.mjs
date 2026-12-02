@@ -1,5 +1,13 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +22,8 @@ const { values } = parseArgs({
     model: { type: "string", multiple: true },
     runs: { type: "string", default: "1" },
     suite: { type: "string" },
+    pi: { type: "string", default: "pi" },
+    "provider-extension": { type: "string" },
   },
 });
 const models = values.model ?? ["cliproxyapi/gpt-6.2-sol:low"];
@@ -26,10 +36,13 @@ if (
   throw new Error("Use --model cliproxyapi/MODEL --runs N");
 const home = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
 const provider =
-  process.env.PI_REPLAY_PROVIDER_EXTENSION ??
+  (values["provider-extension"] && resolve(values["provider-extension"])) ||
   join(home, "npm/node_modules/@router-for-me/pi-cliproxyapi-provider/extensions/index.ts");
 const eventsExtension = fileURLToPath(
   new URL("../../packages/pi-eventloop/extensions/index.ts", import.meta.url),
+);
+const manager = fileURLToPath(
+  new URL("../../packages/pi-manager/extensions/index.ts", import.meta.url),
 );
 const fixture = fileURLToPath(new URL("./fixture.ts", import.meta.url));
 const suite = values.suite ? resolve(values.suite) : import.meta.dirname;
@@ -39,10 +52,28 @@ const results = [];
 
 async function run(model, scenario, attempt) {
   const dir = mkdtempSync(join(tmpdir(), "manager-replay-"));
-  const queue = join(dir, "queue.jsonl");
+  const agentDir = join(dir, "agent");
+  mkdirSync(agentDir, { mode: 0o700 });
+  const credentials = [];
+  const authPath = join(home, "auth.json");
+  const configPath = join(home, "cliproxyapi.json");
+  if (existsSync(authPath)) {
+    const { cliproxyapi } = JSON.parse(readFileSync(authPath, "utf8"));
+    if (cliproxyapi) {
+      const auth = join(agentDir, "auth.json");
+      writeFileSync(auth, JSON.stringify({ cliproxyapi }), { mode: 0o600 });
+      credentials.push(auth);
+    }
+  }
+  if (existsSync(configPath)) {
+    const config = join(agentDir, "cliproxyapi.json");
+    copyFileSync(configPath, config);
+    credentials.push(config);
+  }
+  const queue = join(agentDir, "eventloop.jsonl");
   const log = join(dir, "actions.jsonl");
   const child = spawn(
-    process.env.PI_REPLAY_PI ?? "pi",
+    values.pi,
     [
       "--mode",
       "rpc",
@@ -53,6 +84,14 @@ async function run(model, scenario, attempt) {
       "--no-skills",
       "--no-context-files",
       "--no-approve",
+      "--agent-dir",
+      agentDir,
+      "--role",
+      "manager",
+      "--replay-actions",
+      actionsFile,
+      "--replay-log",
+      log,
       "--model",
       model,
       "--session",
@@ -62,17 +101,15 @@ async function run(model, scenario, attempt) {
       "-e",
       eventsExtension,
       "-e",
+      manager,
+      "-e",
       fixture,
     ],
     {
       cwd: dir,
       env: {
         ...process.env,
-        PI_EVENTLOOP_QUEUE: queue,
-        PI_EVENTLOOP_BATCH: "5",
-        PI_EVENTLOOP_DISABLED: "0",
-        PI_REPLAY_LOG: log,
-        PI_REPLAY_ACTIONS: actionsFile,
+        REX_BLOCK: undefined,
       },
     },
   );
@@ -133,6 +170,7 @@ async function run(model, scenario, attempt) {
     ]);
     writeFileSync(join(dir, "rpc.jsonl"), replies.map((row) => JSON.stringify(row)).join("\n"));
     writeFileSync(join(dir, "stderr.log"), failures.join(""));
+    for (const file of credentials) rmSync(file, { force: true });
   }
   const actions = existsSync(log)
     ? readFileSync(log, "utf8")

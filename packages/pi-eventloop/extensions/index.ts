@@ -6,10 +6,9 @@ export type Event = { id: string; kind: "work" | "card" | "micro"; content: stri
 type Submission = { event: Event; accept: () => void };
 
 export default function eventloop(pi: ExtensionAPI) {
-  if (process.env.PI_EVENTLOOP_DISABLED === "1") return;
   const file = queuePath();
-  const batch = Number(process.env.PI_EVENTLOOP_BATCH ?? 5);
-  const cap = Number(process.env.PI_EVENTLOOP_MICRO_LIMIT ?? 3);
+  const batch = 5;
+  const cap = 3;
   const poll = 100;
   let manager = false;
   let ctx: ExtensionContext | undefined;
@@ -87,7 +86,7 @@ export default function eventloop(pi: ExtensionAPI) {
     timer.unref();
   }
 
-  pi.events.on("pi-stuff:rex-role", (role) => {
+  pi.events.on("pi-stuff:role", (role) => {
     if (manager || role !== "manager") return;
     manager = true;
     pi.registerTool({

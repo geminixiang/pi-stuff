@@ -30,11 +30,13 @@ Lower is better for rework_rate, dispatch_to_done, close_lag, stale_running.
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import statistics
+import subprocess
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,10 +51,19 @@ def parse_ts(s: str) -> datetime:
     return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+def project_task_db() -> Path:
+    try:
+        root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        root = str(Path.cwd())
+    key = hashlib.sha256(root.encode()).hexdigest()
+    return Path(os.environ.get("PI_CODING_AGENT_DIR", Path.home() / ".pi" / "agent")) / "tasks" / (key + ".db")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("session", type=Path)
-    ap.add_argument("--tasks-db", type=Path, default=Path(os.environ.get("PI_TASKS_DB", ".pi/tasks.db")))
+    ap.add_argument("--tasks-db", type=Path, default=project_task_db())
     ap.add_argument("--watch-logs", default=str(Path.home() / ".pi/bg-bash/logs/*.log"))
     ap.add_argument("--since", default="2026-11-10")
     ap.add_argument("--until")
