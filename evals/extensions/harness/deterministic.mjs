@@ -24,6 +24,7 @@ export async function createHost({ workspace, trace, headless, sessionId, bgDir,
 		callTool: (name, args) => current.callTool(name, args),
 		shutdown: (reason) => current.shutdown(reason),
 		endTurn: () => current.endTurn(),
+		userTurn: () => current.userTurn(),
 		probeRenderer: () => current.probeRenderer(),
 		async reload() {
 			const running = readJobs(bgDir).jobs.filter((job) => job.state === "running" && job.pid);
@@ -78,6 +79,10 @@ export async function runDeterministic(task) {
 		boot: () => host.boot(),
 		endTurn: () => host.endTurn(),
 		waitFor: (pred, timeoutMs, label) => waitFor(pred, timeoutMs, label, clock),
+		async waitForJobDigest(id, timeoutMs) {
+			await waitFor(() => readJobs(paths.bgDir).jobs.some((job) => job.id === id && job.endedAt && job.notified), timeoutMs, `${id} completion`, clock);
+			await host.userTurn();
+		},
 	};
 	try {
 		host = await createHost({

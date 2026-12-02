@@ -44,7 +44,15 @@ export default async function (pi: ExtensionAPI) {
     process.env.PI_MANAGER_REX || "rex",
   );
   const label = await rex.sessionLabel(owner).catch(() => undefined);
-  if (label !== (process.env.PI_MANAGER_SESSION_LABEL || "manager")) return;
+  if (label !== "manager") {
+    if (label)
+      pi.on("before_agent_start", (event) => {
+        event.systemPromptOptions.promptGuidelines.push(
+          "You are a worker, not a manager. Work on the assigned task and report to your manager. Do not load manager-workflow, start manager watchers or auto-approvers, or dispatch workers.",
+        );
+      });
+    return;
+  }
   const manager = new Manager(rex, owner);
   let active: { controller: AbortController; done: Promise<void> } | undefined;
   let pending = Promise.resolve();
@@ -57,34 +65,66 @@ export default async function (pi: ExtensionAPI) {
     return next;
   }
 
-  function notify(ctx: ExtensionContext, notice: Notice) {
+  const urgentDone = process.env.PI_MANAGER_DONE_LEVEL === "urgent";
+  const standaloneDigest: string[] = [];
+
+  pi.on("before_agent_start", (event) => {
+    if (("messageType" in event && event.messageType !== "user") || standaloneDigest.length === 0)
+      return;
+    const lines = standaloneDigest.splice(0).map((line) => `- ${line}`);
+    pi.sendMessage(
+      { customType: noticeKey, content: lines.join("\n"), display: true },
+      { deliverAs: "nextTurn" },
+    );
+  });
+
+  function notify(notice: Notice) {
     const { worker, report, reminder, state, kind, reason, checkpoint } = notice;
     const blocked =
       state === "blocked" && (kind === "permission" || kind === "auth" || kind === "question")
         ? ` (${kind})`
         : "";
-    const line = `Worker ${worker.n} ${worker.label}: ${reminder ? "still " : ""}${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""} · report=${report.path} (${report.source})`;
+    const urgent = state === "blocked" || state === "error";
+    const summary = (
+      urgent && reason
+        ? reason
+        : report.text.split("\n").find((line) => line.trim() && !line.startsWith("#"))
+    )
+      ?.trim()
+      .replace(/\s+/g, " ")
+      .slice(0, 160);
+    const content = `Worker ${worker.n} ${worker.label}: ${reminder ? "still " : ""}${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · report=${report.path} (${report.source})`;
+    const details = {
+      worker,
+      state,
+      kind,
+      reason,
+      reminder,
+      path: report.path,
+      source: report.source,
+    };
+    const level = urgent || urgentDone ? "urgent" : "digest";
     pi.appendEntry(checkpointKey, checkpoint);
-    pi.sendMessage(
-      {
-        customType: noticeKey,
-        content: line,
-        display: true,
-        details: {
-          worker,
-          state,
-          kind,
-          reason,
-          reminder,
-          path: report.path,
-          source: report.source,
-        },
+    let accepted = false;
+    pi.events?.emit("pi-stuff:worker-notice", {
+      content,
+      details,
+      level,
+      accept: () => {
+        accepted = true;
       },
-      ctx.isIdle() ? { triggerTurn: true } : { triggerTurn: true, deliverAs: "followUp" },
-    );
+    });
+    if (accepted) return;
+    if (level === "digest") standaloneDigest.push(content);
+    else
+      pi.sendMessage(
+        { customType: noticeKey, content, display: true, details },
+        { deliverAs: "followUp", triggerTurn: true },
+      );
   }
 
   pi.on("session_start", async (_event, ctx) => {
+    pi.events?.emit("pi-stuff:rex-role", "manager");
     active?.controller.abort();
     await active?.done;
     const controller = new AbortController();
@@ -94,7 +134,7 @@ export default async function (pi: ExtensionAPI) {
       (notice) => {
         if (!controller.signal.aborted) {
           lastWarning = undefined;
-          notify(ctx, notice);
+          notify(notice);
         }
       },
       (error) => {

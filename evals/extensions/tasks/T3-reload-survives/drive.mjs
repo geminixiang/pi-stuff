@@ -5,15 +5,7 @@ export async function drive(ctx) {
 	});
 	await ctx.clock.sleep(400);
 	await ctx.reload();
-	await ctx.waitFor(
-		() => ctx.trace.notifications.some((note) => note.details?.kind === "exit" && note.details?.id === "bg1"),
-		20_000,
-		"logger exit notification",
-	);
+	await ctx.waitForJobDigest("bg1", 20_000);
 	await ctx.callTool("bash_bg", { command: "true", label: "next" });
-	await ctx.waitFor(
-		() => ctx.trace.notifications.some((note) => note.details?.kind === "exit" && note.details?.id === "bg2"),
-		8_000,
-		"continued id exit",
-	);
+	await ctx.waitForJobDigest("bg2", 8_000);
 }

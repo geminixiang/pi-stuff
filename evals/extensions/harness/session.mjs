@@ -268,6 +268,9 @@ export async function openSession({ workspace, trace, headless, sessionId, exten
 				if (!state.turn) state.idle = true;
 			}
 		},
+		async userTurn() {
+			await emit("before_agent_start", { messageType: "user" });
+		},
 		async endTurn() {
 			state.turn = false;
 			state.idle = true;

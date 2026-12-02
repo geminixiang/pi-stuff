@@ -1,6 +1,7 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { SessionManager, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { dbPath, STATUSES, TaskStore, type Task } from "./store.ts";
+import { openBoard } from "./board.ts";
+import { dbPath, STATUSES, taskDbPath, TaskStore, type Task } from "./store.ts";
 
 const statusSchema = Type.Union(STATUSES.map((status) => Type.Literal(status)));
 const optional = (description: string) => Type.Optional(Type.String({ description }));
@@ -120,8 +121,13 @@ export default function piTasks(pi: ExtensionAPI): void {
     },
   });
 
+  let isManager = false;
+  pi.events.on("pi-stuff:rex-role", (role) => {
+    isManager = role === "manager";
+  });
   let lastAttention = { key: "", at: 0 };
   pi.on("before_agent_start", async (_event, ctx) => {
+    if (!isManager) return;
     let found;
     try {
       found = open(ctx.cwd).attention();
@@ -137,7 +143,44 @@ export default function piTasks(pi: ExtensionAPI): void {
     return { message: { customType: "pi-tasks-attention", content, display: true } };
   });
 
+  let board: Awaited<ReturnType<typeof openBoard>> | undefined;
+  const boardPaths: string[] = [];
+  let scan: AbortController | undefined;
+  pi.registerCommand("task-board", {
+    description: "Show the URL of the read-only task board across local Pi projects",
+    async handler(_args, ctx) {
+      scan?.abort();
+      const controller = new AbortController();
+      scan = controller;
+      const sessions = await SessionManager.listAll(undefined, controller.signal).catch((error) => {
+        if (controller.signal.aborted) return [];
+        throw error;
+      });
+      if (controller.signal.aborted) return;
+      const projects = new Set([
+        ctx.cwd,
+        ...sessions.map((session) => session.cwd).filter(Boolean),
+      ]);
+      const paths = [...projects].map(taskDbPath);
+      if (process.env.PI_TASKS_DB) paths.push(process.env.PI_TASKS_DB);
+      boardPaths.splice(0, boardPaths.length, ...paths);
+      if (!board) {
+        const next = await openBoard(boardPaths);
+        if (controller.signal.aborted) {
+          next.close();
+          return;
+        }
+        board = next;
+      }
+      if (ctx.hasUI) ctx.ui.notify(board.url, "info");
+    },
+  });
+
   pi.on("session_shutdown", () => {
+    isManager = false;
+    scan?.abort();
+    board?.close();
+    board = undefined;
     store?.close();
     store = undefined;
   });

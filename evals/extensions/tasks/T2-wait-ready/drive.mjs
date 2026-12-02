@@ -7,10 +7,5 @@ export async function drive(ctx) {
 		max_wait: 20,
 		label: "health",
 	});
-	const id = started.details?.id;
-	await ctx.waitFor(
-		() => ctx.trace.notifications.some((note) => note.details?.kind === "exit" && note.details?.id === id),
-		25_000,
-		"health exit notification",
-	);
+	await ctx.waitForJobDigest(started.details?.id, 25_000);
 }
