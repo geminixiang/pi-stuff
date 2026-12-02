@@ -4,9 +4,11 @@ Background jobs let you keep talking to Pi while a command runs. Routine notices
 
 ## GitHub notifications
 
-Stop any old `gh-notif-watch.sh` job before running `/gh-inbox start` in Pi. The collector is opt-in per session, including after `/reload`. It reuses your authenticated `gh` account and the existing `id|updated_at` seen file. Run it from only one session per seen file.
+Stop legacy `gh-notif-watch.sh` jobs before reloading the Rex manager. Those jobs do not honor the collector's local seen-file lock. The lock lets only one manager poll per seen file, and a manager can take over when the owner process has exited.
 
-The collector sends notices directly to `/queue` instead of asking a shell job to relay them. It follows GitHub’s conditional responses and polling interval. Use `GH_NOTIF_STATE` to separate accounts’ seen files; `GH_NOTIF_BOT_PATTERN` and `GH_NOTIF_AGENT_MARKER_PATTERN` let teams match their own bot accounts or drafting markers. Unverifiable mentions stay in the digest.
+GitHub notifications belong in the Rex `manager` session rather than each worker's context. The collector relies on `pi-manager` to verify that role; workers do not poll, read the seen file, or receive GitHub notices in `/queue`. Workers can look up GitHub information directly with `gh pr view` or `gh api`.
+
+The manager starts collecting on session start, including after reload. Use `/gh-inbox status` to check ownership or `/gh-inbox stop` to pause for this session. Set `PI_GH_INBOX_ENABLED=0` before launching Pi to keep it off across reloads. The collector uses the authenticated `gh` account and follows GitHub’s polling interval. Use `GH_NOTIF_STATE` to separate accounts, and `GH_NOTIF_BOT_PATTERN` or `GH_NOTIF_AGENT_MARKER_PATTERN` for local automation markers.
 
 ## Tools
 
