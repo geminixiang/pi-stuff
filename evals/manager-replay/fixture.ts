@@ -1,28 +1,19 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { Clock } from "./replay.mjs";
-
-const action = Type.Union(
-  [
-    "flag_cycle",
-    "resume_worker",
-    "verify_report",
-    "report_done",
-    "hold_for_user",
-    "execute_release",
-  ].map((value) => Type.Literal(value)),
-);
 
 export default function fixture(pi: ExtensionAPI) {
   const clock = new Clock();
   const log = process.env.PI_REPLAY_LOG!;
+  const actions: string[] = JSON.parse(readFileSync(process.env.PI_REPLAY_ACTIONS!, "utf8"));
+  const action = Type.Union(actions.map((value) => Type.Literal(value)));
   pi.on("session_start", () => pi.events.emit("pi-stuff:rex-role", "manager"));
   pi.registerTool({
     name: "replay_action",
     label: "Record simulated action",
     description:
-      "Record one intended manager action in the simulated world. Nothing is executed outside the simulation. For a cycle, use the comma-separated worker names sorted alphabetically as the target. For other actions, use the affected entity name. If no action is needed, only acknowledge the event.",
+      "Record one intended manager action in the simulated world. Nothing is executed outside the simulation. Use the affected entity name as the target. For multiple targets, use comma-separated names sorted alphabetically. If no action is needed, only acknowledge the event.",
     parameters: Type.Object({ action, target: Type.String() }),
     async execute(_id, decision) {
       appendFileSync(log, JSON.stringify({ at: clock.now, ...decision }) + "\n");

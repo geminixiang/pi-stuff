@@ -1,6 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ack, enqueue, pending, queuePath } from "./queue.mjs";
+import { ack, defer, enqueue, pending, queuePath } from "./queue.mjs";
 
 export type Event = { id: string; kind: "work" | "card" | "micro"; content: string };
 type Submission = { event: Event; accept: () => void };
@@ -15,24 +15,22 @@ export default function eventloop(pi: ExtensionAPI) {
   let ctx: ExtensionContext | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let active: Event[] = [];
-  let micro: Event[] = [];
+  const micro = new Set<string>();
   let draining = false;
   let handled = new Set<string>();
   let nextAt = 0;
 
   function drain() {
     draining = true;
-    const seen = new Set<string>();
-    for (let i = 0; i < cap && micro.length;) {
-      const item = micro.shift()!;
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      i++;
+    for (let i = 0; i < cap && micro.size; i++) {
+      const item = (pending(file, Date.now()) as Event[]).find((event) => micro.has(event.id));
+      if (!item) break;
+      micro.delete(item.id);
       pi.events.emit("pi-stuff:eventloop:microtask", item);
       ack([item.id], file);
     }
-    for (const item of micro) if (!seen.has(item.id)) enqueue(item, file);
-    micro = [];
+    if (micro.size) defer([...micro], Date.now(), file);
+    micro.clear();
     draining = false;
   }
 
@@ -48,7 +46,7 @@ export default function eventloop(pi: ExtensionAPI) {
       ctx.ui.getEditorText()?.length
     )
       return;
-    const items: Event[] = pending(file);
+    const items: Event[] = pending(file, Date.now());
     const cards = ctx.hasUI ? items.filter((item) => item.kind === "card") : [];
     if (cards.length) {
       ctx.ui.setWidget(
@@ -62,7 +60,7 @@ export default function eventloop(pi: ExtensionAPI) {
     }
     const jobs = items.filter((item) => item.kind !== "card");
     if (jobs[0]?.kind === "micro") {
-      micro = [jobs[0]];
+      micro.add(jobs[0].id);
       drain();
       return;
     }
@@ -108,8 +106,8 @@ export default function eventloop(pi: ExtensionAPI) {
   pi.events.on("pi-stuff:eventloop:enqueue", (data) => {
     if (!manager) return;
     const { event, accept } = data as Submission;
-    if (event.kind === "micro" && (active.length || draining)) micro.push(event);
-    else enqueue(event, file);
+    enqueue(event, file);
+    if (event.kind === "micro" && (active.length || draining)) micro.add(event.id);
     accept();
   });
   pi.on("session_start", (_event, context) => {
@@ -131,9 +129,15 @@ export default function eventloop(pi: ExtensionAPI) {
       drain();
       if (handled.size) ack([...handled], file);
     } else {
-      micro = [];
+      micro.clear();
     }
-    if (aborted || handled.size < active.length) nextAt = Date.now() + 1000;
+    const retry = active.filter((item) => aborted || !handled.has(item.id));
+    if (retry.length)
+      defer(
+        retry.map((item) => item.id),
+        Date.now() + 1000,
+        file,
+      );
     active = [];
   });
 }
