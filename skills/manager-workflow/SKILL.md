@@ -1,9 +1,11 @@
 ---
 name: manager-workflow
-description: Use when acting as the manager pi that dispatches work to agents in other Rex tabs — reporting status or a tree, presenting decisions to the user, reviewing an agent's result before relaying it, or closing a task.
+description: Use only from a Pi pane in the Rex session labeled manager to dispatch workers, relay their results, or present decisions.
 ---
 
 # Manager workflow
+
+Only Pi in the Rex session labeled `manager` uses this workflow. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. If the label cannot be verified, do not act as manager.
 
 The user has limited working memory and does not want to track work. The manager's job is to make every exchange logical, light and fast: the user only reads short status, answers numbered decisions, and reviews what the manager already checked.
 
@@ -44,7 +46,7 @@ pi-tasks enforces part of this: setting a task `running` parks the same tab's ot
 
 - Use the user's language throughout, including worker reports you relay and short messages. Technical terms, commands, and filenames may stay as written. Check the language of the whole reply before sending.
 - The user usually reads only the latest reply. Keep routine progress (worker updates, running CI, or completed approved actions) to one or two lines before the closing list, or fold it into the next reply.
-- End every reply with the complete current “Waiting for your decision” list, in the user's language. Give each pending item one line and a link, mark newly added items “New,” and say “None” when the list is empty.
+- End every reply with the first item from “Waiting for your decision,” in the user's language, with a link and “New” if newly added. Say “還有 N 件排隊” for the remaining count without listing those items; say “目前沒有要你決定的事” when the queue is empty.
 
 For substantive updates, lead with what happened or what the user must do. Explain the purpose, reason, risk, and concrete next step before the decision list. Explain technical terms in plain language on first use. Keep unrequested evidence in the task note.
 
@@ -54,11 +56,10 @@ To explain a code problem, state the goal, walk through one concrete example end
 
 Every decision's 背景 cites the history it rests on (comment or PR links from intake). A decision without that history is not ready to show.
 
-The user reads slowly and switches context rarely. He answers one or two items per message; anything he did not answer means **not read yet**, never "no" or "skip".
+Keep one decision in front of the user at a time. Anything unanswered stays queued; silence never means "no" or "skip".
 
 - Each decision is a `needs_input` task whose note starts with `D<n>`; the queue is `task_list needs_input`, ordered by what blocks work or has a deadline first. Ids stay stable until answered.
-- Expand **at most two** decisions per message at the top; the closing list still includes every pending decision.
-- Each expanded decision must stand alone without scrolling back:
+- Only the first decision is shown. If it needs explanation, explain that same decision, not a second one. It must stand alone without scrolling back:
 
   ```
   D3｜<問題，一句>
@@ -67,7 +68,7 @@ The user reads slowly and switches context rarely. He answers one or two items p
   建議：A，因為 …
   不回的話：維持現狀（不會自己做）
   ```
-- When the user answers some, record them (step 5) and expand the next unanswered ones in a later reply. If the user asks about one decision, address that question before the closing list; the decision stays open.
+- Record an answer (step 5) before moving to the next item. If the user asks about a queued decision, show only that item for this reply; it stays open until answered.
 - Never act on a default unless he said so for that item or the change is read-only.
 - Only ask what needs his judgment. Small, reversible, in-scope choices (scope of a cleanup already approved, wording of a status note) the manager decides, records, and mentions in one line.
 - When the user is done for the day, stop expanding decisions and set due times for the next morning. Keep the closing list.

@@ -20,7 +20,13 @@ function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
   const status: Record<string, string | undefined> = {};
   const st = { idle: true };
   const pi: any = {
-    on: (n: string, f: Function) => (h[n] = f),
+    on: (n: string, f: Function) => {
+      const prior = h[n];
+      h[n] = (...args: unknown[]) => {
+        prior?.(...args);
+        return f(...args);
+      };
+    },
     registerTool: (t: any) => (tools[t.name] = t),
     registerCommand: (n: string, c: any) => (cmds[n] = c),
     sendMessage: (msg: any, opts: any) => sent.push({ msg, opts }),
@@ -42,10 +48,11 @@ function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
   return { h, tools, cmds, renderers, sent, notes, status, st, ctx, stateDir };
 }
 
-const waitFor = async (cond: () => boolean, ms = 5000) => {
+const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean, ms = 5000) => {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error("timeout");
+    await x.h.before_agent_start({ messageType: "user" }, x.ctx);
     await new Promise((r) => setTimeout(r, 20));
   }
 };
@@ -64,21 +71,21 @@ test("bash_bg returns immediately and notifies with exit code and output", async
   assert.ok(Date.now() - started < 200);
   assert.match(r.content[0].text, /Started bg1/);
   assert.match(x.status["bg-bash"]!, /^Background: running: bg1 demo \(\d+s uptime\) \| \/bg$/);
-  await waitFor(() => x.sent.length === 1);
+  await waitFor(x, () => x.sent.length === 1);
   const { msg, opts } = x.sent[0];
   assert.equal(msg.customType, "bg-bash");
   assert.match(msg.content, /bg1 \[exit 3 after/);
   assert.match(msg.content, /hello\ndone/);
-  assert.deepEqual(opts, { triggerTurn: true });
+  assert.deepEqual(opts, { triggerTurn: true, deliverAs: "followUp" });
   assert.equal(x.status["bg-bash"], undefined);
 });
 
-test("notification is queued as follow-up while the agent is busy", async () => {
+test("failure is queued as follow-up while the agent is busy", async () => {
   const x = harness();
   await x.h.session_start({}, x.ctx);
   x.st.idle = false;
-  await run(x.tools.bash_bg, { command: "true" }, x.ctx);
-  await waitFor(() => x.sent.length === 1);
+  await run(x.tools.bash_bg, { command: "exit 7" }, x.ctx);
+  await waitFor(x, () => x.sent.length === 1);
   assert.deepEqual(x.sent[0].opts, { triggerTurn: true, deliverAs: "followUp" });
 });
 
@@ -93,7 +100,7 @@ test("bash_bg_output lists and tails; kill stops the process group", async () =>
   assert.match(out.content[0].text, /start/);
   const k = await run(x.tools.bash_bg_kill, { id: "bg1" }, x.ctx);
   assert.match(k.content[0].text, /Stopping bg1/);
-  await waitFor(() => x.sent.length === 1);
+  await waitFor(x, () => x.sent.length === 1);
   assert.match(x.sent[0].msg.content, /bg1 \[killed after/);
 });
 
@@ -101,7 +108,7 @@ test("timeout kills the job", async () => {
   const x = harness();
   await x.h.session_start({}, x.ctx);
   await run(x.tools.bash_bg, { command: "sleep 30", timeout: 0.3 }, x.ctx);
-  await waitFor(() => x.sent.length === 1);
+  await waitFor(x, () => x.sent.length === 1);
   assert.match(x.sent[0].msg.content, /killed/);
 });
 
@@ -200,7 +207,8 @@ test("registers a message renderer that collapses by default", () => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const kinds = (x: { sent: { msg: any }[] }, kind: string) =>
-  x.sent.filter((s) => s.msg.details?.kind === kind);
+  x.sent.flatMap((s) => (s.msg.details?.items ?? [s.msg]).map((msg: any) => ({ ...s, msg })))
+    .filter((s) => s.msg.details?.kind === kind);
 
 test("notify_on batches matches with context while the job keeps running", async () => {
   const x = harness({ batchMs: 300, minGapMs: 0 });
@@ -215,16 +223,16 @@ test("notify_on batches matches with context while the job keeps running", async
     x.ctx,
   );
   assert.match(r.content[0].text, /notify_on/);
-  await waitFor(() => kinds(x, "match").length === 1);
+  await waitFor(x, () => kinds(x, "match").length === 1);
   await sleep(400);
   assert.equal(x.sent.length, 1);
   const m = x.sent[0].msg.content;
   assert.match(m, /2 lines matched notify_on/);
   assert.match(m, /> EVENT one\n {2}ctx1\n {2}ctx2\n> EVENT two\n {2}after/);
-  assert.doesNotMatch(m, /noise/);
+  assert.doesNotMatch(m, /^\s*noise$/m);
   assert.match((await run(x.tools.bash_bg_output, {}, x.ctx)).content[0].text, /running/);
   await run(x.tools.bash_bg_kill, { id: "bg1" }, x.ctx);
-  await waitFor(() => kinds(x, "exit").length === 1);
+  await waitFor(x, () => kinds(x, "exit").length === 1);
 });
 
 test("notify_on is rate limited and reports suppressed matches at exit", async () => {
@@ -235,7 +243,7 @@ test("notify_on is rate limited and reports suppressed matches at exit", async (
     { command: "for i in $(seq 1 12); do echo EVENT $i; sleep 0.15; done", notify_on: "EVENT" },
     x.ctx,
   );
-  await waitFor(() => kinds(x, "exit").length === 1, 8000);
+  await waitFor(x, () => kinds(x, "exit").length === 1, 8000);
   assert.equal(kinds(x, "match").length, 2);
   assert.match(kinds(x, "exit")[0].msg.content, /matches suppressed by rate limit/);
 });
@@ -248,7 +256,7 @@ test("notify_on respects the minimum gap between messages", async () => {
     { command: "echo EVENT a; sleep 0.5; echo EVENT b; sleep 0.5", notify_on: "EVENT" },
     x.ctx,
   );
-  await waitFor(() => kinds(x, "exit").length === 1, 5000);
+  await waitFor(x, () => kinds(x, "exit").length === 1, 5000);
   assert.equal(kinds(x, "match").length, 1);
   assert.match(kinds(x, "exit")[0].msg.content, /Unreported notify_on matches:\n> EVENT b/);
 });
@@ -261,7 +269,7 @@ test("idle_warn fires once per quiet period and re-arms after output", async () 
     { command: "echo a; sleep 1.2; echo b; sleep 1.2; echo c", idle_warn: 0.6 },
     x.ctx,
   );
-  await waitFor(() => kinds(x, "exit").length === 1, 8000);
+  await waitFor(x, () => kinds(x, "exit").length === 1, 8000);
   const idle = kinds(x, "idle");
   assert.equal(idle.length, 2);
   assert.match(idle[0].msg.content, /no output for \ds — still running/);
@@ -279,7 +287,7 @@ test("wait_until succeeds once the check passes and logs each attempt", async ()
     x.ctx,
   );
   setTimeout(() => writeFileSync(flag, ""), 1300);
-  await waitFor(() => kinds(x, "exit").length === 1, 8000);
+  await waitFor(x, () => kinds(x, "exit").length === 1, 8000);
   const m = kinds(x, "exit")[0];
   assert.equal(m.msg.details.exitCode, 0);
   assert.match(m.msg.content, /\d{4}-\d\d-\d\dT\S+ attempt 1 exit 1 \n/);
@@ -295,7 +303,7 @@ test("wait_until gives up after max_wait with a non-zero exit", async () => {
     { command: "echo not yet; false", wait_until: true, interval: 1, max_wait: 1 },
     x.ctx,
   );
-  await waitFor(() => kinds(x, "exit").length === 1, 8000);
+  await waitFor(x, () => kinds(x, "exit").length === 1, 8000);
   const m = kinds(x, "exit")[0];
   assert.equal(m.msg.details.exitCode, 124);
   assert.equal(m.msg.details.ok, false);
@@ -328,7 +336,7 @@ test("scheduled jobs are listed, start later, and can be cancelled", async () =>
   const list = (await run(x.tools.bash_bg_output, {}, x.ctx)).content[0].text;
   assert.match(list, /bg1 \[scheduled \d{4}-/);
   assert.match((await run(x.tools.bash_bg_kill, { id: "bg2" }, x.ctx)).content[0].text, /bg2/);
-  await waitFor(() => kinds(x, "exit").length === 1, 5000);
+  await waitFor(x, () => kinds(x, "exit").length === 1, 5000);
   assert.match(kinds(x, "exit")[0].msg.content, /bg1 \[exit 0.*\n[\s\S]*late/);
   assert.match((await run(x.tools.bash_bg_output, {}, x.ctx)).content[0].text, /bg2 \[killed/);
   assert.equal(x.sent.length, 1);
@@ -346,7 +354,7 @@ test("env defaults disable colour/pagers and can be overridden", async () => {
     },
     x.ctx,
   );
-  await waitFor(() => kinds(x, "exit").length === 1);
+  await waitFor(x, () => kinds(x, "exit").length === 1);
   assert.match(kinds(x, "exit")[0].msg.content, /1\|xterm\|cat\|cat\|cat\|1\|1\|bar/);
 });
 
@@ -356,7 +364,7 @@ test("ANSI escapes are stripped from notifications and output", async () => {
   const x = harness();
   await x.h.session_start({}, x.ctx);
   await run(x.tools.bash_bg, { command: "printf '\\033[1mgenv-studio-001\\033[0m\\n'" }, x.ctx);
-  await waitFor(() => kinds(x, "exit").length === 1);
+  await waitFor(x, () => kinds(x, "exit").length === 1);
   const m = kinds(x, "exit")[0].msg.content;
   assert.match(m, /\ngenv-studio-001$/);
   assert.doesNotMatch(m, /\x1b/);
@@ -374,7 +382,7 @@ test("built-in auth failure patterns kill the job and say why", async () => {
     { command: "echo 'ERROR: (gcloud.run) Reauthentication failed.'; sleep 30" },
     x.ctx,
   );
-  await waitFor(() => kinds(x, "exit").length === 1);
+  await waitFor(x, () => kinds(x, "exit").length === 1);
   const m = kinds(x, "exit")[0].msg;
   assert.equal(m.details.state, "killed");
   assert.match(
@@ -401,7 +409,7 @@ test("each built-in fail pattern matches; fail_on adds and '' disables", async (
     { command: "echo 'HTTP 401: Bad credentials'; exit 0", fail_on: "" },
     x.ctx,
   );
-  await waitFor(() => kinds(x, "exit").length === 2);
+  await waitFor(x, () => kinds(x, "exit").length === 2);
   const byId = (id: string) => kinds(x, "exit").find((s) => s.msg.details.id === id)!.msg;
   assert.match(byId("bg1").content, /matched fail pattern \/QUOTA\/: QUOTA EXCEEDED/);
   assert.equal(byId("bg2").details.state, "exited");
@@ -432,7 +440,7 @@ test("preflight failure prevents the start and reports its output", async () => 
     { command: "echo go", preflight: "echo nope; false", at: "+1s" },
     x.ctx,
   );
-  await waitFor(() => x.sent.some((s) => s.msg.details.id === "bg3"), 5000);
+  await waitFor(x, () => x.sent.some((s) => s.msg.details.id === "bg3"), 5000);
   const m = x.sent.find((s) => s.msg.details.id === "bg3")!.msg;
   assert.match(m.content, /bg3 \[failed: preflight failed \(exit 1\)\][\s\S]*\nnope/);
 });
@@ -526,7 +534,7 @@ test("redact masks each secret type and keeps a short prefix", async () => {
   const x = harness();
   await x.h.session_start({}, x.ctx);
   await run(x.tools.bash_bg, { command: "echo token=ghp_abcdefghijklmnopqrstuvwxyz0123" }, x.ctx);
-  await waitFor(() => kinds(x, "exit").length === 1);
+  await waitFor(x, () => kinds(x, "exit").length === 1);
   const m = kinds(x, "exit")[0].msg.content;
   assert.match(m, /token=ghp_abcd\*\*\*/);
   const out = (await run(x.tools.bash_bg_output, { id: "bg1" }, x.ctx)).content[0].text;
@@ -539,7 +547,7 @@ test("ok_codes turns an expected non-zero exit into success styling", async () =
   await x.h.session_start({}, x.ctx);
   await run(x.tools.bash_bg, { command: "exit 2", ok_codes: [0, 2] }, x.ctx);
   await run(x.tools.bash_bg, { command: "exit 1", ok_codes: [0, 2] }, x.ctx);
-  await waitFor(() => kinds(x, "exit").length === 2);
+  await waitFor(x, () => kinds(x, "exit").length === 2);
   const byId = (id: string) => kinds(x, "exit").find((s) => s.msg.details.id === id)!.msg;
   assert.equal(byId("bg1").details.ok, true);
   assert.match(byId("bg1").content, /exit 2 \(ok\) after/);
@@ -575,13 +583,13 @@ test("jobs survive reload, re-attach, notify once, and ids keep counting", async
   process.kill(pid, 0);
   const b = harness({ stateDir: dir, batchMs: 100, minGapMs: 0 });
   await b.h.session_start({}, b.ctx);
-  await waitFor(() => kinds(b, "exit").some((s) => s.msg.details.id === "bg2"));
+  await waitFor(b, () => kinds(b, "exit").some((s) => s.msg.details.id === "bg2"));
   assert.match(kinds(b, "exit").find((s) => s.msg.details.id === "bg2")!.msg.content, /exit 5/);
   assert.match(b.status["bg-bash"]!, /survivor/);
   const started = await run(b.tools.bash_bg, { command: "true" }, b.ctx);
   assert.match(started.content[0].text, /Started bg4/);
-  await waitFor(() => kinds(b, "exit").some((s) => s.msg.details.id === "bg1"), 6000);
-  await waitFor(() => kinds(b, "exit").some((s) => s.msg.details.id === "bg3"), 6000);
+  await waitFor(b, () => kinds(b, "exit").some((s) => s.msg.details.id === "bg1"), 6000);
+  await waitFor(b, () => kinds(b, "exit").some((s) => s.msg.details.id === "bg3"), 6000);
   assert.match(kinds(b, "match")[0].msg.content, /> EVENT two/);
   assert.match(
     kinds(b, "exit").find((s) => s.msg.details.id === "bg1")!.msg.content,
@@ -617,7 +625,7 @@ test("quit kills jobs and kill reaches the whole process group after reload", as
   await b.h.session_start({}, b.ctx);
   const pid = JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs[0].pid;
   await run(b.tools.bash_bg_kill, { id: "bg1" }, b.ctx);
-  await waitFor(() => kinds(b, "exit").length === 1);
+  await waitFor(b, () => kinds(b, "exit").length === 1);
   assert.equal(kinds(b, "exit")[0].msg.details.state, "killed");
   await sleep(100);
   assert.throws(() => process.kill(-pid, 0));
@@ -683,7 +691,7 @@ test("an external signal is recorded instead of 'lost (no exit code)'", async ()
   await sleep(300);
   const pid = JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0].pid;
   process.kill(-pid, "SIGINT");
-  await waitFor(() => kinds(x, "exit").length === 1);
+  await waitFor(x, () => kinds(x, "exit").length === 1);
   const m = kinds(x, "exit")[0].msg;
   assert.equal(m.details.state, "killed");
   assert.match(m.content, /SIGINT/);
@@ -718,7 +726,7 @@ test("yield_ms returns partial output for a slow job and notifies on exit", asyn
   assert.match(r.content[0].text, /continues in the background/);
   assert.match(r.content[0].text, /early/);
   assert.equal(r.details.state, "running");
-  await waitFor(() => kinds(x, "exit").length === 1, 5000);
+  await waitFor(x, () => kinds(x, "exit").length === 1, 5000);
   assert.match(kinds(x, "exit")[0].msg.content, /early\ndone/);
 });
 

@@ -41,14 +41,19 @@ export function projectRoot(cwd: string): string {
   }
 }
 
+export function taskDbPath(cwd: string): string {
+  return join(projectRoot(cwd), ".pi", "tasks.db");
+}
+
 /** `<project>/.pi/tasks.db`, keeping the database out of git via `.pi/.gitignore`. */
 export function dbPath(cwd: string): string {
   if (process.env.PI_TASKS_DB) return process.env.PI_TASKS_DB;
-  const dir = join(projectRoot(cwd), ".pi");
+  const path = taskDbPath(cwd);
+  const dir = dirname(path);
   mkdirSync(dir, { recursive: true });
   const ignore = join(dir, ".gitignore");
   if (!existsSync(ignore)) writeFileSync(ignore, "tasks.db*\n");
-  return join(dir, "tasks.db");
+  return path;
 }
 
 export class TaskStore {

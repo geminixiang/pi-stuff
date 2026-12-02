@@ -37,6 +37,7 @@ import {
   statusText,
   waitUntilScript,
 } from "./lib.ts";
+import { createQueue, type Level } from "./queue.ts";
 
 const STATUS_KEY = "bg-bash";
 const MESSAGE_TYPE = "bg-bash";
@@ -79,7 +80,10 @@ interface Persisted extends JobInfo {
   env?: Record<string, string>;
   timeoutSec?: number;
   timeoutAt?: number;
+  purpose?: string;
+  notifyLevel?: Level;
   notifyOn?: string;
+  urgentOn?: string;
   idleWarnSec?: number;
   failOn?: string;
   builtinFail: boolean;
@@ -112,6 +116,7 @@ interface Runtime {
   suppressed: number;
   starting?: boolean;
   notifyRe?: RegExp;
+  urgentRe?: RegExp;
   failRe?: RegExp;
 }
 
@@ -172,6 +177,15 @@ export function createBgBash(options: BgBashOptions = {}) {
       options.stateDir ?? process.env.PI_BG_BASH_DIR ?? join(homedir(), ".pi", "bg-bash");
     const registryPath = join(stateDir, "jobs.json");
     const logDir = join(stateDir, "logs");
+    const enqueue = createQueue(pi, 500);
+    let run = 0;
+    let runningTurn = false;
+    const waiting = new Map<string, number>();
+    pi.on("agent_start", () => {
+      run++;
+      runningTurn = true;
+      waiting.clear();
+    });
     const tickMs = options.tickMs ?? 500;
     const batchMs = options.batchMs ?? 5000;
     const minGapMs = options.minGapMs ?? 30_000;
@@ -299,15 +313,22 @@ export function createBgBash(options: BgBashOptions = {}) {
       ticker.unref?.();
     }
 
-    function send(content: string, details: Record<string, unknown>) {
+    function send(job: Persisted, content: string, details: { summary: string } & Record<string, unknown>) {
       if (disposed) return;
-      const busy = lastCtx ? !lastCtx.isIdle() : false;
-      try {
-        pi.sendMessage(
-          { customType: MESSAGE_TYPE, content: redact(content), display: true, details },
-          busy ? { triggerTurn: true, deliverAs: "followUp" } : { triggerTurn: true },
-        );
-      } catch {}
+      const startedIn = waiting.get(job.id);
+      if (details.kind === "exit") waiting.delete(job.id);
+      const level = details.urgent === true || (details.ok === false && (job.state !== "killed" || job.failReason))
+        ? "urgent" : job.notifyLevel ?? "digest";
+      const purpose = job.purpose ?? (details.kind === "exit" ? undefined : job.command.slice(0, 80));
+      enqueue({
+        customType: MESSAGE_TYPE,
+        level,
+        summary: redact(`${details.summary}${purpose ? ` · ${purpose}` : ""}`),
+        content: redact(`${content}${purpose ? `\nPurpose: ${purpose}` : ""}`),
+        details: { ...details, summary: redact(details.summary) },
+        reference: job.logPath,
+        canSteer: () => startedIn !== undefined && startedIn === run && runningTurn && lastCtx?.isIdle() === false,
+      });
     }
 
     function signalGroup(job: Persisted, sig: NodeJS.Signals) {
@@ -362,6 +383,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         };
         try {
           r.notifyRe = compile(job.notifyOn);
+          r.urgentRe = compile(job.urgentOn);
         } catch {}
         try {
           r.failRe = compile(job.failOn);
@@ -384,6 +406,12 @@ export function createBgBash(options: BgBashOptions = {}) {
             `matched fail pattern${builtin ? ` (${builtin.name})` : ` /${job.failOn}/`}: ${line.trim().slice(0, 200)}`,
           );
         }
+      }
+      const urgent = job.notify && r.urgentRe?.test(line);
+      if (urgent) {
+        const summary = `Background job ${job.id}${job.label ? ` (${job.label})` : ""}: ${line.trim().slice(0, 200)}`;
+        send(job, `${summary}\nlog: ${job.logPath}`, { id: job.id, kind: "match", summary, urgent });
+        return;
       }
       const matched = !!r.notifyRe && r.notifyRe.test(line);
       if (matched && !r.batch)
@@ -457,11 +485,11 @@ export function createBgBash(options: BgBashOptions = {}) {
       r.batch = undefined;
       if (!job.notify) return;
       const head = `Background job ${job.id}${job.label ? ` (${job.label})` : ""}: ${count} line${count === 1 ? "" : "s"} matched notify_on /${job.notifyOn}/ — still running`;
-      send(`${head}\nlog: ${job.logPath}\n${text}`, {
+      send(job, `${head}\nlog: ${job.logPath}\n${text}`, {
         id: job.id,
         kind: "match",
         state: job.state,
-        summary: head,
+        summary: `${head} · ${b.lines[b.matches[0]] ?? ""}`,
       });
     }
 
@@ -519,7 +547,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           ? `\n${tail.truncated ? `(last ${NOTIFY_LINES} lines)\n` : ""}${tail.text}`
           : "\n(no output)",
       ].join("\n");
-      send(body, {
+      send(job, body, {
         id: job.id,
         kind: "exit",
         exitCode: job.exitCode,
@@ -536,7 +564,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       job.exitCode = null;
       if (viaMessage && job.notify && !job.notified) {
         const head = `Background job ${describeJob(job, Date.now())}`;
-        send(`${head}\n${sanitize(output).trim() || "(no output)"}`, {
+        send(job, `${head}\n${sanitize(output).trim() || "(no output)"}`, {
           id: job.id,
           kind: "exit",
           state: job.state,
@@ -654,6 +682,7 @@ export function createBgBash(options: BgBashOptions = {}) {
             const tail = readTail(job.logPath, IDLE_LINES, NOTIFY_BYTES);
             const head = `Background job ${job.id}${job.label ? ` (${job.label})` : ""}: no output for ${quiet} — still running ${formatDuration(now - job.startedAt)}`;
             send(
+              job,
               `${head}\nlog: ${job.logPath}\n${tail.text ? `last lines:\n${tail.text}` : "(no output yet)"}`,
               { id: job.id, kind: "idle", state: job.state, summary: head },
             );
@@ -814,6 +843,7 @@ export function createBgBash(options: BgBashOptions = {}) {
     });
 
     pi.on("agent_end", async (_e, ctx) => {
+      runningTurn = false;
       lastCtx = ctx;
     });
 
@@ -956,7 +986,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       name: "bash_bg",
       label: "Background bash",
       description:
-        "Start a shell command in the background and return immediately with a job id. Use for anything that may take longer than about 30 seconds (builds, deploys, waiting/polling, large queries, sleeps). Output goes to a log file; you get a message when it exits, so end your turn instead of polling. Jobs survive /reload. Options: notify_on (regex) wakes you on matching lines while it keeps running — use for long-lived watchers instead of restarting a script per event; idle_warn warns when output stalls; wait_until re-runs command every interval seconds until it exits 0 (use instead of hand-written polling loops); at delays the start; ok_codes marks expected non-zero exits as success; preflight checks (e.g. auth) before starting; fail_on adds kill patterns (gcloud/gh auth errors are built in). Colors and pagers are disabled by default; use env to override. yield_ms waits up to that many ms: if the command exits by then you get its exit code and output directly (no later message); otherwise it keeps running in the background as usual. Risky commands (rm -rf outside the system temp dir, git push --force, git reset --hard, dd, mkfs, chmod -R) wait for approval before anything runs; denying or timing out runs nothing.",
+        "Start a shell command in the background and return immediately with a job id. Use for anything that may take longer than about 30 seconds (builds, deploys, waiting/polling, large queries, sleeps). Output goes to a log file; routine results are included on the next user turn. Jobs survive /reload. Options: notify_on (regex) reports matching lines while it keeps running — use for long-lived watchers instead of restarting a script per event; idle_warn warns when output stalls; wait_until re-runs command every interval seconds until it exits 0 (use instead of hand-written polling loops); at delays the start; ok_codes marks expected non-zero exits as success; preflight checks (e.g. auth) before starting; fail_on adds kill patterns (gcloud/gh auth errors are built in). Colors and pagers are disabled by default; use env to override. yield_ms waits up to that many ms: if the command exits by then you get its exit code and output directly (no later message); otherwise it keeps running in the background as usual. Risky commands (rm -rf outside the system temp dir, git push --force, git reset --hard, dd, mkfs, chmod -R) wait for approval before anything runs; denying or timing out runs nothing.",
       promptSnippet:
         "bash_bg: run a long shell command in the background; you are notified when it exits (or on notify_on matches)",
       promptGuidelines: [
@@ -971,6 +1001,10 @@ export function createBgBash(options: BgBashOptions = {}) {
           description: "Shell command, run with bash -c (with wait_until: the check to repeat)",
         }),
         label: Type.Optional(Type.String({ description: "Short name shown in job lists" })),
+        purpose: Type.Optional(Type.String({ description: "Task ID or one-line reason for this job" })),
+        notify_level: Type.Optional(Type.Union([Type.Literal("digest"), Type.Literal("urgent"), Type.Literal("steer")], {
+          description: "Digest waits for the next prompt (default); urgent wakes Pi; steer only for a job this run is waiting for. Failures are urgent.",
+        })),
         cwd: Type.Optional(
           Type.String({ description: "Working directory (defaults to the session cwd)" }),
         ),
@@ -979,15 +1013,16 @@ export function createBgBash(options: BgBashOptions = {}) {
         ),
         notify: Type.Optional(
           Type.Boolean({
-            description: "Post the result and wake the agent when the job exits (default true)",
+            description: "Queue notifications (default true); false keeps results in the log only",
           }),
         ),
         notify_on: Type.Optional(
           Type.String({
             description:
-              "Regex; matching output lines wake you while the job keeps running (batched ~5s, rate-limited)",
+              "Regex; report matching output while the job runs. Set notify_level to urgent for explicit alerts.",
           }),
         ),
+        urgent_on: Type.Optional(Type.String({ description: "Regex for explicit alerts that wake Pi, separate from routine notify_on lines" })),
         idle_warn: Type.Optional(
           Type.Number({
             description:
@@ -1064,6 +1099,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         const scheduledAt = params.at ? parseAt(params.at, now) : undefined;
         for (const [name, src] of [
           ["notify_on", params.notify_on],
+          ["urgent_on", params.urgent_on],
           ["fail_on", params.fail_on],
         ] as const) {
           try {
@@ -1081,6 +1117,8 @@ export function createBgBash(options: BgBashOptions = {}) {
           session,
           command: params.command,
           label: params.label,
+          purpose: params.purpose,
+          notifyLevel: params.notify_level,
           cwd,
           logPath: join(logDir, `${id}.log`),
           startedAt: scheduledAt ?? now,
@@ -1091,6 +1129,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           env: params.env,
           timeoutSec: params.timeout,
           notifyOn: params.notify_on || undefined,
+          urgentOn: params.urgent_on || undefined,
           idleWarnSec: params.idle_warn,
           failOn: params.fail_on || undefined,
           builtinFail: params.builtin_fail !== false && params.fail_on !== "",
@@ -1103,6 +1142,7 @@ export function createBgBash(options: BgBashOptions = {}) {
             : undefined,
         };
         jobs.set(id, job);
+        if (job.notifyLevel === "steer" && runningTurn && !ctx.isIdle()) waiting.set(id, run);
         save();
         const gated = await gateApproval(job, ctx, signal);
         if (gated) return gated;

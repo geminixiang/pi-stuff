@@ -69,11 +69,15 @@ export async function runLive(task, { piBin, model, provider }) {
 		await client.request({ type: "prompt", message: promptText(task) }, 30_000);
 		const idle = { deadline, idleMs: 400 };
 		await waitForIdle(client, { ...idle, ready: () => client.settled });
-		if (task.live?.reloadWhileRunning) {
-			await reloadLive(client, trace, paths.bgDir);
-			await waitForIdle(client, { ...idle, idleMs: 800, ready: () => client.settled && hasExit(trace) });
-		} else {
-			await waitForIdle(client, { ...idle, idleMs: 800, ready: () => client.settled && hasExit(trace) });
+		if (task.live?.reloadWhileRunning) await reloadLive(client, trace, paths.bgDir);
+		await waitForIdle(client, {
+			...idle,
+			idleMs: 800,
+			ready: () => client.settled && (hasExit(trace) || readJobs(paths.bgDir).jobs.some((job) => job.endedAt && job.notified)),
+		});
+		if (!hasExit(trace)) {
+			await client.request({ type: "prompt", message: "What finished in the background since my last message?" }, 30_000);
+			await waitForIdle(client, { ...idle, ready: () => client.settled && hasExit(trace) });
 		}
 		if (task.live?.followUp && hasExit(trace)) {
 			const before = trace.toolCalls.filter((call) => call.name === "bash_bg").length;

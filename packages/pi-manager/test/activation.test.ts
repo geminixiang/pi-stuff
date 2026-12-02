@@ -8,7 +8,7 @@ import activate from "../extensions/index.ts";
 
 const block = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 
-void test("registers tools and watcher hooks only for a pane in the configured Rex session", async (t) => {
+void test("uses the Rex session label alone to distinguish managers and workers", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-manager-activation-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const binary = join(dir, "rex");
@@ -32,7 +32,12 @@ console.log(JSON.stringify({ results: [{ query, status: target ? 'resolved' : 'n
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  async function check(owner: string | undefined, label: string | undefined, active: boolean) {
+  async function check(
+    owner: string | undefined,
+    label: string | undefined,
+    active: boolean,
+    worker = false,
+  ) {
     set("REX_BLOCK", owner);
     set("PI_MANAGER_SESSION_LABEL", label);
     const tools: string[] = [];
@@ -50,7 +55,14 @@ console.log(JSON.stringify({ results: [{ query, status: target ? 'resolved' : 'n
     };
     await activate(api as ExtensionAPI);
     assert.equal(tools.includes("worker_list"), active);
-    assert.deepEqual(hooks, active ? ["session_start", "session_shutdown"] : []);
+    assert.deepEqual(
+      hooks,
+      active
+        ? ["before_agent_start", "session_start", "session_shutdown"]
+        : worker
+          ? ["before_agent_start"]
+          : [],
+    );
     if (!active) assert.deepEqual(tools, []);
   }
   set("PI_MANAGER_REX", binary);
@@ -60,11 +72,11 @@ console.log(JSON.stringify({ results: [{ query, status: target ? 'resolved' : 'n
   set("PI_MANAGER_ENABLED", "1");
   await check(undefined, undefined, false);
   await check("manager", undefined, false);
-  await check(block(3), undefined, false);
-  await check(block(4), undefined, false);
-  await check(block(4), "custom", true);
-  await check(block(4), "Custom", false);
-  await check(block(1), "custom", false);
+  await check(block(3), undefined, false, true);
+  await check(block(4), undefined, false, true);
+  await check(block(4), "custom", false, true);
+  await check(block(4), "Custom", false, true);
+  await check(block(1), "custom", true);
   await check(block(5), undefined, false);
   set("PI_MANAGER_REX", join(dir, "missing"));
   await check(block(1), undefined, false);

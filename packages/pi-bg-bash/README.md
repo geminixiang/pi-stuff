@@ -1,6 +1,12 @@
 # @geminixiang/pi-bg-bash
 
-Run long shell commands in the background so you can keep talking to pi while they run. When a job exits, pi posts its exit code and the tail of its output to the session and gives the agent a turn to react. Jobs can also wake the agent while they run (`notify_on`, `idle_warn`), wait for a condition (`wait_until`), start later (`at`), and survive `/reload`.
+Background jobs let you keep talking to Pi while a command runs. Routine notices wait for your next prompt so a burst of completions does not start a burst of conversations. Run `/queue` to inspect what is waiting without sending it. Jobs and logs survive `/reload`; unsent notices are session-local.
+
+## GitHub notifications
+
+`./scripts/gh-notif-watch.sh --dry-run` checks the authenticated `gh` account without updating seen state. The watcher uses GitHub’s conditional responses and polling interval rather than a fixed schedule. Use `GH_NOTIF_STATE` to keep multiple accounts’ seen files separate; `GH_NOTIF_BOT_PATTERN` and `GH_NOTIF_AGENT_MARKER_PATTERN` let teams match their own bot accounts or drafting markers. Unverifiable mentions stay in the digest.
+
+For a long-running `bash_bg` watcher, match `^GH-NOTIF digest ` with `notify_on` and `^GH-NOTIF urgent ` with `urgent_on`. This keeps ordinary activity quiet without delaying review requests or verified direct mentions until the next prompt.
 
 ## Tools
 
@@ -19,8 +25,8 @@ Run long shell commands in the background so you can keep talking to pi while th
 | `label`        |            | Short name shown in lists and the footer                                                                                 |
 | `cwd`          | session    | Working directory (relative paths resolve against the session cwd)                                                       |
 | `timeout`      |            | Kill the job after this many seconds                                                                                     |
-| `notify`       | `true`     | Post messages and wake the agent                                                                                         |
-| `notify_on`    |            | Regex. Matching output lines wake the agent while the job keeps running                                                  |
+| `notify`       | `true`     | Set `false` for a log-only job; check it with `/bg log <id>`                                                              |
+| `notify_on`    |            | Regex. Routine matches join the digest; select `notify_level: "urgent"` for a specific alert                             |
 | `idle_warn`    |            | Seconds without new output before one "no output for …" message; re-arms after new output                                |
 | `wait_until`   | `false`    | Run `command` every `interval` seconds until it exits 0 (exit 0) or `max_wait` passes (exit 124)                          |
 | `interval`     | `30`       | Seconds between `wait_until` checks                                                                                      |

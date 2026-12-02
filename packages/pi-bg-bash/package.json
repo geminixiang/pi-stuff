@@ -18,7 +18,8 @@
   "files": [
     "LICENSE",
     "README.md",
-    "extensions"
+    "extensions",
+    "scripts"
   ],
   "type": "module",
   "publishConfig": {
