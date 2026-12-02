@@ -151,7 +151,12 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     const revision = reminder ? `${signature}:${checkpoint.at}` : signature;
     let accepted = false;
     pi.events.emit("pi-stuff:eventloop:enqueue", {
-      event: { id: `worker:${checkpoint.blockId}:${revision}`, kind: "work", content },
+      event: {
+        id: `worker:${checkpoint.blockId}:${revision}`,
+        source: "worker",
+        kind: "work",
+        content,
+      },
       accept: () => {
         accepted = true;
       },

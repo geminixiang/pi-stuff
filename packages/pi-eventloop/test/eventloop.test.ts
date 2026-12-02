@@ -216,3 +216,35 @@ test("worker sessions do not accept background work", (t) => {
   h.events.emit("pi-stuff:role", { role: "worker" });
   assert.equal(h.post(work("fallback")), false);
 });
+
+test("backlog summaries acknowledge only the represented ready work, after settlement", (t) => {
+  const h = harness(t);
+  h.hooks.emit("session_start", {}, h.ctx);
+  h.events.emit("pi-stuff:role", { role: "manager" });
+  const github = Array.from({ length: 23 }, (_, i) => work("github:" + i));
+  for (const event of github) h.post(event);
+  h.post({ ...work("other"), source: "other" });
+  h.post({ ...work("micro"), kind: "micro" });
+  h.post(work("github:behind-micro"));
+  h.tick();
+  const [summary, other] = JSON.parse(h.messages[0].split("\n").at(-1)!);
+  assert.equal(summary.source, "github-notification");
+  assert.match(summary.content, /23 events/);
+  assert.deepEqual(
+    JSON.parse(summary.content.split("\n")[1]).map(({ id }: Event) => id),
+    github.map(({ id }) => id),
+  );
+  assert.equal(other.id, "other");
+  h.post(work("github:late"));
+  h.complete([summary.id, "github:0", "github:late", "github:behind-micro"]);
+  h.hooks.emit("agent_settled", { aborted: true });
+  assert.equal(pending(h.file).length, 27);
+  t.mock.timers.tick(1000);
+  const retrySummary = h.messages
+    .flatMap((message) => JSON.parse(message.split("\n").at(-1)!))
+    .findLast((item) => item.source === "github-notification");
+  assert.ok(retrySummary);
+  h.complete([summary.id, retrySummary.id]);
+  h.hooks.emit("agent_settled", {});
+  assert.ok(pending(h.file).every((event) => !github.some(({ id }) => id === event.id)));
+});

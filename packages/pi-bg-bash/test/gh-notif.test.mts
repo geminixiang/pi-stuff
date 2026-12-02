@@ -111,6 +111,31 @@ test("polls participating notifications with since, honors headers, and preserve
   assert.equal(await readFile(state, "utf8"), seen);
 });
 
+test("reconciles current items before checkpointing and watches from the pre-list boundary on restart", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "gh-baseline-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const state = join(dir, "seen");
+  const signal = new AbortController().signal;
+  const item = { state: "open", title: "Needs review", html_url: "https://github.com/example/project/pull/2" };
+  const get = async (path: string) => {
+    if (path === probe) return reply(200, [], `Date: ${lastModified}\r\n`);
+    if (path === "/user") return reply(200, { login: "example-user" });
+    if (path.startsWith("/search/issues")) return reply(200, { total_count: 1, items: [item] });
+    assert.match(path, /since=2026-01-01T11%3A59%3A59/);
+    return reply(200, [notification("old", "assign", "2026-01-01T11:59:59Z"), notification("new", "assign")]);
+  };
+  const poll = createGitHubInbox(state, get);
+  const failed = await poll(signal, () => { throw new Error("delivery failed"); });
+  assert.equal(failed.error, "delivery failed");
+  await assert.rejects(readFile(state), { code: "ENOENT" });
+  const first = await poll(signal);
+  assert.equal(first.notices.length, 1);
+  assert.match(first.notices[0].content ?? "", /assigned, review requested, mentioned/);
+  assert.match(await readFile(state, "utf8"), /^checkpoint\|2026-01-01T12:00:00.000Z$/m);
+  const restarted = await createGitHubInbox(state, get)(signal);
+  assert.deepEqual(restarted.notices.map(({ id }) => id), ["new"]);
+});
+
 function session(id: string) {
   const events = new EventEmitter();
   const notices: Parameters<ReturnType<typeof createQueue>>[0][] = [];
@@ -153,9 +178,16 @@ test("only the manager polls; turning off releases the lock and turning on resum
   t.after(() => rm(dir, { recursive: true, force: true }));
   const savedPath = process.env.PATH;
   const savedAgent = process.env.PI_CODING_AGENT_DIR;
+  const savedHome = process.env.HOME;
+  const legacy = join(dir, ".pi", "gh-notif-seen.txt");
+  await mkdir(join(dir, ".pi"));
+  await writeFile(legacy, "old|2026-01-01T00:00:00Z\n");
+  process.env.HOME = dir;
   process.env.PATH = `${dir}${delimiter}${savedPath ?? ""}`;
   process.env.PI_CODING_AGENT_DIR = dir;
   t.after(() => {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
     if (savedPath === undefined) delete process.env.PATH;
     else process.env.PATH = savedPath;
     if (savedAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
@@ -194,6 +226,7 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\nX-Poll-Interval: 60\\r\\n\\r\\n' + JS
     manager.role("manager");
     await manager.startup();
     await ready(2);
+    assert.equal(JSON.parse(await readFile(state + ".migration.json", "utf8")).source, legacy);
     assert.deepEqual(
       manager.notices.map(({ customType, level }) => [customType, level]),
       [

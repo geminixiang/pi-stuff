@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { formatTask } from "../extensions/index.ts";
-import { dbPath, TaskStore } from "../extensions/store.ts";
+import { dbPath, taskDbPath, TaskStore } from "../extensions/store.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "pi-tasks-"));
 
@@ -81,6 +81,42 @@ test("same project shares its agent-local database without touching the repo", (
     execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" }).trim(),
     "",
   );
+});
+
+test("imports each project's task database once, including rows still in its WAL", (t) => {
+  const root = tmp();
+  const saved = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
+  t.after(() => {
+    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = saved;
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const title of ["one", "two"]) {
+    const project = join(root, title);
+    const source = join(project, ".pi", "tasks.db");
+    const legacy = new TaskStore(source);
+    try {
+      legacy.add({ title });
+      assert.ok(existsSync(source + "-wal"));
+      const destination = taskDbPath(project);
+      legacy.add({ title: "not reimported" });
+      assert.equal(taskDbPath(project), destination);
+      assert.equal(
+        JSON.parse(readFileSync(destination + ".migration.json", "utf8")).source,
+        source,
+      );
+      const current = new TaskStore(destination);
+      try {
+        assert.equal(current.get(1).title, title);
+        assert.throws(() => current.get(2));
+      } finally {
+        current.close();
+      }
+    } finally {
+      legacy.close();
+    }
+  }
 });
 
 test("one running task per agent and attention list", () => {

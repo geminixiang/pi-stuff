@@ -10,7 +10,7 @@ process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "bgstate-"));
 
 const freshDir = () => mkdtempSync(join(tmpdir(), "bgstate-"));
 
-function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
+function harness(opts: BgBashOptions & { sessionId?: string; defaultStorage?: boolean } = {}) {
   const h: Record<string, Function> = {};
   const tools: Record<string, any> = {};
   const cmds: Record<string, any> = {};
@@ -42,9 +42,9 @@ function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
       notify: (t: string) => notes.push(t),
     },
   };
-  const stateDir = opts.stateDir ?? freshDir();
-  const { sessionId: _s, ...rest } = opts;
-  createBgBash({ tickMs: 50, ...rest, stateDir })(pi);
+  const { sessionId: _s, defaultStorage, ...rest } = opts;
+  const stateDir = defaultStorage ? join(process.env.PI_CODING_AGENT_DIR!, "bg-bash") : opts.stateDir ?? freshDir();
+  createBgBash({ tickMs: 50, ...rest, stateDir: defaultStorage ? undefined : stateDir })(pi);
   return { h, tools, cmds, renderers, sent, notes, status, st, ctx, stateDir };
 }
 
@@ -650,6 +650,35 @@ test("jobs survive reload, re-attach, notify once, and ids keep counting", async
     /Started bg5/,
   );
   await c.h.session_shutdown({ reason: "quit" }, c.ctx);
+});
+
+test("imports scheduled jobs from legacy storage without changing their log references", async (t) => {
+  const home = freshDir();
+  const savedHome = process.env.HOME;
+  const savedAgent = process.env.PI_CODING_AGENT_DIR;
+  process.env.HOME = home;
+  process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
+  t.after(() => {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    if (savedAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = savedAgent;
+  });
+  const legacy = harness({ stateDir: join(home, ".pi", "bg-bash") });
+  await legacy.h.session_start({}, legacy.ctx);
+  await run(legacy.tools.bash_bg, { command: "true", at: "+1h" }, legacy.ctx);
+  await legacy.h.session_shutdown({ reason: "reload" }, legacy.ctx);
+  const current = harness({ defaultStorage: true });
+  await current.h.session_start({}, current.ctx);
+  try {
+    const list = await run(current.tools.bash_bg_output, {}, current.ctx);
+    assert.match(list.content[0].text, /bg1 \[scheduled/);
+    const migration = JSON.parse(readFileSync(join(current.stateDir, "jobs.json.migration.json"), "utf8"));
+    const readLog = (file: string) => JSON.parse(readFileSync(file, "utf8")).jobs[0].logPath;
+    assert.equal(readLog(join(current.stateDir, "jobs.json")), readLog(migration.source));
+  } finally {
+    await current.h.session_shutdown({ reason: "quit" }, current.ctx);
+  }
 });
 
 test("quit kills jobs and kill reaches the whole process group after reload", async () => {
