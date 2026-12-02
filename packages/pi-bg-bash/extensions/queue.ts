@@ -14,6 +14,7 @@ type Notice = {
   reference?: string;
   level: Level;
   canSteer?: () => boolean;
+  wakeIfIdle?: boolean;
 };
 type Item = Notice & { at: number };
 
@@ -67,7 +68,9 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
   function send(level: Level) {
     if (level === "steer") {
       for (const item of items) {
-        if (item.level === "steer" && !item.canSteer?.()) item.level = "digest";
+        if (item.level === "steer" && !item.canSteer?.()) {
+          item.level = item.wakeIfIdle ? "urgent" : "digest";
+        }
       }
     }
     const batch = items.filter((item) => item.level === level);
@@ -104,7 +107,9 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
 
   function enqueue(notice: Notice) {
     if (closed) return;
-    const level = notice.level === "steer" && !notice.canSteer?.() ? "digest" : notice.level;
+    const level = notice.level === "steer" && !notice.wakeIfIdle && !notice.canSteer?.()
+      ? "digest"
+      : notice.level;
     items.push({
       ...notice,
       summary: cleanText(notice.summary).replace(/\s+/g, " ").slice(0, 220),

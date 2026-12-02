@@ -132,3 +132,14 @@ test("urgent batches wake Pi once and a stale steer falls back to digest", async
   assert.equal(x.status, undefined);
   x.hooks.emit("session_shutdown");
 });
+
+test("an awaited completion still wakes Pi if the run settles during batching", async () => {
+  const x = harness(false);
+  let busy = true;
+  x.enqueue({ ...job(1, "steer", () => busy), wakeIfIdle: true });
+  busy = false;
+  await wait(40);
+  assert.equal(x.sent.length, 1);
+  assert.deepEqual(x.sent[0].options, { deliverAs: "followUp", triggerTurn: true });
+  x.hooks.emit("session_shutdown");
+});

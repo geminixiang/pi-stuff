@@ -290,6 +290,7 @@ test("wait_until succeeds once the check passes and logs each attempt", async ()
   await waitFor(x, () => kinds(x, "exit").length === 1, 8000);
   const m = kinds(x, "exit")[0];
   assert.equal(m.msg.details.exitCode, 0);
+  assert.deepEqual(m.opts, { triggerTurn: true, deliverAs: "followUp" });
   assert.match(m.msg.content, /\d{4}-\d\d-\d\dT\S+ attempt 1 exit 1 \n/);
   assert.match(m.msg.content, /attempt \d exit 0 ready/);
   assert.match(m.msg.content, /condition met after \d attempts/);
@@ -307,9 +308,46 @@ test("wait_until gives up after max_wait with a non-zero exit", async () => {
   const m = kinds(x, "exit")[0];
   assert.equal(m.msg.details.exitCode, 124);
   assert.equal(m.msg.details.ok, false);
+  assert.deepEqual(m.opts, { triggerTurn: true, deliverAs: "followUp" });
   assert.match(m.msg.content, /attempt 1 exit 1 not yet/);
   assert.match(m.msg.content, /gave up after \d attempts/);
 });
+
+test("an explicitly awaited failure steers the active session", async () => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  x.st.idle = false;
+  await x.h.agent_start({}, x.ctx);
+  await run(x.tools.bash_bg, { command: "exit 7", awaited: true }, x.ctx);
+  await waitFor(x, () => kinds(x, "exit").length === 1);
+  const m = kinds(x, "exit")[0];
+  assert.equal(m.msg.details.exitCode, 7);
+  assert.deepEqual(m.opts, { triggerTurn: true, deliverAs: "steer" });
+});
+
+for (const [name, params, expected] of [
+  ["job left running", {}, { triggerTurn: true, deliverAs: "followUp" }],
+  ["explicit digest", { notify_level: "digest" }, { deliverAs: "nextTurn" }],
+  ["routine watcher", { notify_on: "^event" }, { deliverAs: "nextTurn" }],
+] as const) {
+  test(`a settled run routes ${name}`, async () => {
+    const x = harness();
+    await x.h.session_start({}, x.ctx);
+    x.st.idle = false;
+    await x.h.agent_start({}, x.ctx);
+    const flag = join(freshDir(), "ready");
+    await run(x.tools.bash_bg, {
+      command: `until test -f "${flag}"; do sleep 0.05; done`,
+      timeout: 5,
+      ...params,
+    }, x.ctx);
+    x.st.idle = true;
+    await x.h.agent_end({}, x.ctx);
+    writeFileSync(flag, "");
+    await waitFor(x, () => kinds(x, "exit").length === 1);
+    assert.deepEqual(kinds(x, "exit")[0].opts, expected);
+  });
+}
 
 test("parseAt accepts relative and ISO times and rejects junk", async () => {
   const { parseAt } = await import("../extensions/lib.ts");

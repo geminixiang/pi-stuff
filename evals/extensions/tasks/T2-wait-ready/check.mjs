@@ -23,6 +23,9 @@ export async function check(ctx) {
 		(note) => note.details?.kind === "exit" && note.details?.id === waiter?.result?.details?.id && note.details?.ok === true,
 	);
 	if (!exit) failures.push("missing successful exit notification for the wait");
+	if (ctx.mode === "deterministic" && (exit?.opts?.deliverAs !== "followUp" || exit?.opts?.triggerTurn !== true)) {
+		failures.push("the waiter did not wake the idle session");
+	}
 	const readyPath = join(ctx.workspace, "ready");
 	if (!existsSync(readyPath) || !readFileSync(readyPath, "utf8").trim()) failures.push("ready file is missing");
 	return { ok: failures.length === 0, failures };
