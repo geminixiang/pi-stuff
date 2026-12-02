@@ -35,7 +35,11 @@ export type Fields = Partial<Pick<Task, (typeof FIELDS)[number]>>;
 /** Git toplevel of cwd, or cwd itself outside a repository. */
 export function projectRoot(cwd: string): string {
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" }).trim();
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
   } catch {
     return cwd;
   }

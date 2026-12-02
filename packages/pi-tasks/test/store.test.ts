@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { formatTask } from "../extensions/index.ts";
 import { dbPath, TaskStore } from "../extensions/store.ts";
@@ -31,6 +31,29 @@ test("rejects unknown ids and statuses", () => {
   const { id } = store.add({ title: "t" });
   assert.throws(() => store.update(id, { status: "bogus" as never }), /Unknown status/);
   store.close();
+});
+
+test("projectRoot returns a non-Git cwd without writing to stderr", (t) => {
+  const cwd = tmp();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const storeUrl = new URL("../extensions/store.ts", import.meta.url).href;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "--disable-warning=ExperimentalWarning",
+      "--eval",
+      "const { projectRoot } = await import(process.argv[1]); process.stdout.write(projectRoot(process.argv[2]));",
+      storeUrl,
+      cwd,
+    ],
+    { encoding: "utf8", env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(cwd) } },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, cwd);
+  assert.equal(result.stderr, "");
 });
 
 test("database lives in the project .pi and is git-ignored", () => {
