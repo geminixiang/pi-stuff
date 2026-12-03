@@ -1,31 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { CloudEvent, Store } from "./store.ts";
+import type { Store } from "./store.ts";
 
 export const port = 23380;
 const maxBytes = 1 << 20;
-const rfc3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i;
-const attributeName = /^[a-z0-9]+$/;
-
-export function parseEvent(value: unknown): CloudEvent | string {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return "body must be a JSON object";
-  const event = value as Record<string, unknown>;
-  if (event.specversion !== "1.0") return "specversion must be 1.0";
-  for (const name of ["id", "source", "type"])
-    if (typeof event[name] !== "string" || event[name] === "")
-      return `${name} must be a non-empty string`;
-  for (const name of ["subject", "datacontenttype", "dataschema", "time"])
-    if (name in event && typeof event[name] !== "string") return `${name} must be a string`;
-  if (
-    typeof event.time === "string" &&
-    !(rfc3339.test(event.time) && Number.isFinite(Date.parse(event.time)))
-  )
-    return "time must be an RFC 3339 timestamp";
-  for (const name of Object.keys(event))
-    if (name !== "data" && name !== "data_base64" && !attributeName.test(name))
-      return `attribute ${name} must use lowercase letters and digits`;
-  return event as CloudEvent;
-}
+const constraintFailed = 19;
 
 async function read(request: IncomingMessage) {
   const chunks: Buffer[] = [];
@@ -58,8 +36,15 @@ export function createIngress(store: Store) {
     } catch {
       return reply(response, 400, "body is not valid JSON");
     }
-    const event = parseEvent(value);
-    if (typeof event === "string") return reply(response, 400, event);
-    reply(response, store.add(event) ? 201 : 200);
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+      return reply(response, 400, "body must be a JSON object");
+    try {
+      reply(response, store.add(body) === undefined ? 200 : 201);
+    } catch (error) {
+      if (((error as { errcode?: number }).errcode ?? 0) % 256 === constraintFailed)
+        return reply(response, 400, "not a valid CloudEvent");
+      reply(response, 500);
+      throw error;
+    }
   });
 }

@@ -1,15 +1,15 @@
 # mgrd
 
-The manager's local event store. Every external event reaches the manager through one ingress: an HTTP endpoint on `127.0.0.1` that accepts only [CloudEvents 1.0](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md) in [structured JSON mode](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/http-protocol-binding.md#32-structured-content-mode).
+The manager's local event store. External events reach the manager through one ingress: an HTTP endpoint on `127.0.0.1` that accepts only [CloudEvents 1.0](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md) in [structured JSON mode](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/http-protocol-binding.md#32-structured-content-mode).
 
 ## Why it looks like this
 
-- Connectors are existing open-source tools (Bento, beeper-bridge). A single standard envelope means each one only needs an HTTP output, with no adapter here.
-- Deduplication follows the CloudEvents rule that `source` + `id` identifies an event: the first copy is kept and later copies are acknowledged without change. Connectors can therefore resend after a restart without keeping their own delivery state.
-- An event whose `time` is in the future is not ready until then. That is the whole implementation of scheduled wake-ups, so there is no separate timer type.
-- Binary mode and batches are not accepted; no connector in use sends them.
-- The store is SQLite in WAL mode, so the manager and the CLI can read while the daemon writes. Node's built-in `node:sqlite` avoids a native dependency.
-- The ingress binds to loopback only and has no authentication. Exposing it beyond the machine is out of scope.
+- Connectors are existing tools or small bridges. One standard envelope means each of them only needs an HTTP output and no adapter here.
+- Deduplication follows the CloudEvents rule that `source` + `id` identifies an event: the first copy is kept and later copies are answered without change, so a connector can resend after a restart without keeping delivery state. `source` is a short, fixed connector name such as `beeper`; `id` is the source's own stable key without that prefix.
+- Validation is SQLite constraints on generated columns rather than code: required attributes must be non-empty strings, optional string attributes must be strings, and `time` must have the RFC 3339 shape with a time zone. The process only checks the media type, the size and that the body is a JSON object.
+- `seq` is `AUTOINCREMENT`, so the order the manager reads in never reuses a number, even after rows are deleted.
+- mgrd is the only process that opens the database. Readers go through mgrd, which keeps a single writer and lets WAL serve inspection with the `sqlite3` shell.
+- Binary mode, batches and authentication are not accepted: no connector sends them and the socket is loopback only. Bridges translate facts and do not classify events; priority belongs to the subscriber.
 
 ## Run as a launch agent (macOS)
 
