@@ -4,14 +4,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import type { Resume, Status } from "./rex.ts";
 
-export const replySources = [
-  "pi-transcript",
-  "claude-transcript",
-  "codex-rollout",
-  "terminal",
-  "unavailable",
-] as const;
-export type ReplySource = (typeof replySources)[number];
+export type ReplySource = "pi-transcript" | "stop-hook" | "agy-stream" | "terminal" | "unavailable";
 export interface Reply {
   text: string;
   source: ReplySource;
@@ -20,14 +13,9 @@ export interface Report extends Reply {
   path: string;
   at: string;
 }
-
-export const restartBackoff = { initialMs: 30_000, multiplier: 2, maximumMs: 600_000 };
-export const restartLimit = 5;
-export const restartDelay = (failures: number) =>
-  Math.min(
-    restartBackoff.initialMs * restartBackoff.multiplier ** (failures - 1),
-    restartBackoff.maximumMs,
-  );
+export type Journal =
+  | { session: string; entry: string }
+  | { text: string; source: "stop-hook" | "agy-stream" };
 
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -46,6 +34,10 @@ function stamp() {
   return `${Date.now()}-${process.hrtime.bigint().toString().padStart(24, "0")}-${randomUUID()}`;
 }
 
+export function recordReply(dir: string, entry: Journal) {
+  return privateWrite(dir, `${stamp()}.json`, JSON.stringify(entry));
+}
+
 async function names(dir: string, extension: string) {
   try {
     return (await readdir(dir)).filter((name) => name.endsWith(extension)).sort();
@@ -54,6 +46,8 @@ async function names(dir: string, extension: string) {
     throw error;
   }
 }
+
+export const journalNames = (dir: string) => names(dir, ".json");
 
 function textOf(entry: unknown, role: string) {
   if (
@@ -84,7 +78,14 @@ function parse(line: string): unknown {
 
 async function readPi(
   path: string,
-  options: { entry?: string; session?: string; until?: number; since?: number; role?: string },
+  options: {
+    entry?: string;
+    session?: string;
+    until?: number;
+    since?: number;
+    role?: string;
+    failure?: boolean;
+  },
 ) {
   if (!isAbsolute(path)) return;
   const lines = (await readFile(path, "utf8")).split("\n");
@@ -115,7 +116,16 @@ async function readPi(
     leaf = entry;
   }
   while (leaf) {
-    const text = textOf(leaf, role);
+    if (
+      options.failure &&
+      object(leaf.message) &&
+      leaf.type === "message" &&
+      leaf.message.role === "assistant"
+    )
+      return leaf.message.stopReason === "error"
+        ? String(leaf.message.errorMessage ?? "provider error")
+        : undefined;
+    const text = options.failure ? undefined : textOf(leaf, role);
     if (text !== undefined) {
       return options.since === undefined ||
         (typeof leaf.timestamp === "string" && Date.parse(leaf.timestamp) >= options.since)
@@ -134,6 +144,23 @@ async function optionalFile<T>(fn: () => Promise<T>) {
   } catch (error) {
     if (!object(error) || (error.code !== "ENOENT" && error.code !== "ENOTDIR")) throw error;
   }
+}
+
+export async function fromJournal(dir: string, name: string): Promise<Reply | undefined> {
+  const data = parse(await readFile(join(dir, name), "utf8"));
+  if (!object(data)) return;
+  if (
+    typeof data.text === "string" &&
+    data.text.trim() &&
+    (data.source === "agy-stream" || data.source === "stop-hook")
+  ) {
+    return { text: data.text, source: data.source };
+  }
+  if (typeof data.session !== "string" || typeof data.entry !== "string") return;
+  const session = data.session;
+  const entry = data.entry;
+  const text = await optionalFile(() => readPi(session, { entry }));
+  if (text !== undefined) return { text, source: "pi-transcript" };
 }
 
 export async function piReply(
@@ -188,78 +215,9 @@ export async function lastReport(dir: string): Promise<Report | undefined> {
   if (!name) return;
   const path = join(dir, name);
   const at = new Date(Number(name.split("-")[0])).toISOString();
-  const source = replySources.find((item) => name.endsWith(`-${item}.md`));
+  const source = (
+    ["pi-transcript", "stop-hook", "agy-stream", "terminal", "unavailable"] as const
+  ).find((item) => name.endsWith(`-${item}.md`));
   if (!source) return;
   return { path, at, source, text: await readFile(path, "utf8") };
-}
-
-async function lines(path: string) {
-  const text = await optionalFile(() => readFile(path, "utf8"));
-  return (text ?? "").split("\n").flatMap((line) => {
-    const value = parse(line);
-    return object(value) ? [value] : [];
-  });
-}
-
-export async function claudeReply(records: Resume[], owner?: Status["owner"]) {
-  const record = records.find(
-    (entry) =>
-      entry.program === "claude" &&
-      (!owner || entry.owner.pid === owner.pid) &&
-      entry.command.includes("--resume"),
-  );
-  const id = record?.command[record.command.indexOf("--resume") + 1];
-  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return;
-  const root = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
-  const folders = (await optionalFile(() => readdir(root, { withFileTypes: true }))) ?? [];
-  for (const folder of folders.filter((item) => item.isDirectory())) {
-    const entries = await lines(join(root, folder.name, `${id}.jsonl`));
-    const last = entries.findLast(
-      (entry) => entry.type === "assistant" && textOf({ ...entry, type: "message" }, "assistant"),
-    );
-    if (!last) continue;
-    return {
-      text: textOf({ ...last, type: "message" }, "assistant")!,
-      error: last.isApiErrorMessage === true,
-    };
-  }
-}
-
-export async function codexReply(cwd: string, since: number) {
-  const root = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
-  const days = [0, 1].map((offset) => {
-    const day = new Date(Date.now() - offset * 86_400_000);
-    return join(
-      root,
-      String(day.getFullYear()),
-      String(day.getMonth() + 1).padStart(2, "0"),
-      String(day.getDate()).padStart(2, "0"),
-    );
-  });
-  const files = (
-    await Promise.all(
-      days.map(async (dir) =>
-        (await names(dir, ".jsonl"))
-          .filter((name) => name.startsWith("rollout-"))
-          .map((name) => join(dir, name)),
-      ),
-    )
-  ).flat();
-  let found: { at: number; text: string } | undefined;
-  for (const file of files) {
-    const entries = await lines(file);
-    const meta = entries.find((entry) => entry.type === "session_meta");
-    if (!object(meta?.payload) || meta.payload.cwd !== cwd) continue;
-    const at = Date.parse(String(meta.payload.timestamp));
-    if (!(at >= since) || (found && found.at > at)) continue;
-    const done = entries.findLast(
-      (entry) =>
-        entry.type === "event_msg" &&
-        object(entry.payload) &&
-        entry.payload.type === "task_complete" &&
-        typeof entry.payload.last_agent_message === "string",
-    );
-    if (done && object(done.payload)) found = { at, text: String(done.payload.last_agent_message) };
-  }
-  return found?.text;
 }
