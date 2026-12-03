@@ -15,6 +15,17 @@ const message = {
   text: "hi\n there",
 };
 
+test("excerpts are plain text", () => {
+  const event = messageEvent(
+    {
+      ...message,
+      text: '<blockquote><p>QC:<br>\n<a href="https://example.com/x">Alice</a> &lt;1&gt; &amp; &#39;ok&#x27;</p></blockquote>',
+    },
+    undefined,
+  );
+  assert.equal(event.content, "unknown · unknown · Ann: QC: Alice <1> & 'ok'");
+});
+
 test("message events carry a reference and a bounded excerpt", () => {
   const event = messageEvent(message, { title: "General", network: "Slack" });
   assert.equal(event.id, "beeper:c1:m1");
