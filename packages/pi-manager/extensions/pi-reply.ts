@@ -74,9 +74,13 @@ export function registerWorkerReply(pi: ExtensionAPI) {
           error,
         },
       });
-      timer = setTimeout(() => {
+      const resume = () => {
         timer = undefined;
-        if (!ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText()?.length) return;
+        if (!ctx.isIdle() || ctx.hasPendingMessages() || ctx.ui.getEditorText()?.length) {
+          timer = setTimeout(resume, delay);
+          timer.unref?.();
+          return;
+        }
         pi.sendMessage(
           {
             customType: "worker-resume",
@@ -85,7 +89,8 @@ export function registerWorkerReply(pi: ExtensionAPI) {
           },
           { triggerTurn: true },
         );
-      }, delay);
+      };
+      timer = setTimeout(resume, delay);
       timer.unref?.();
       return;
     }
