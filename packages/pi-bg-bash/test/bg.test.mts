@@ -812,3 +812,22 @@ test("yield_ms rejects invalid values and incompatible options", async () => {
     /No background jobs/,
   );
 });
+
+test("jobs do not inherit the Rex block's control variables", async (t) => {
+  const saved = process.env.REX_BLOCK;
+  process.env.REX_BLOCK = "block:inherited";
+  t.after(() => {
+    if (saved === undefined) delete process.env.REX_BLOCK;
+    else process.env.REX_BLOCK = saved;
+  });
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const r = await run(
+    x.tools.bash_bg,
+    { command: "env | grep '^REX_' | grep -v '^REX_SERVER=chosen$' || echo clean; echo \"explicit=$REX_SERVER\"", env: { REX_SERVER: "chosen" }, yield_ms: 5000 },
+    x.ctx,
+  );
+  assert.match(r.content[0].text, /^clean$/m);
+  assert.doesNotMatch(r.content[0].text, /REX_BLOCK/);
+  assert.match(r.content[0].text, /explicit=chosen/);
+});

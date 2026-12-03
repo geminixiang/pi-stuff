@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ack, defer, enqueue, fail, pending, queuePath, type QueuedEvent } from "./queue.ts";
+import { ack, enqueue, fail, pending, queuePath, type QueuedEvent } from "./queue.ts";
 
 export type Event = QueuedEvent;
 type Submission = { event: Event; accept: () => void };
@@ -148,8 +148,7 @@ export default function eventloop(pi: ExtensionAPI) {
     const retry = active
       .filter(({ event }) => aborted || !handled.has(event.id))
       .flatMap(({ ids }) => ids);
-    if (retry.length && aborted) defer(retry, Date.now() + 1000, file);
-    else if (retry.length) fail(retry, Date.now(), file);
+    if (retry.length) fail(retry, Date.now(), file);
     active = [];
   });
 }

@@ -253,18 +253,27 @@ test("unacknowledged work backs off exponentially, then blocks and wakes the man
   assert.equal(retryDelay(10), 60_000);
 });
 
-test("aborted runs do not count toward the failure limit", (t) => {
+test("aborted runs back off and block after the failure limit", (t) => {
   const h = harness(t);
   h.hooks.emit("session_start", {}, h.ctx);
   h.events.emit("pi-stuff:role", { role: "manager" });
   h.post(work("interrupted"));
-  for (let i = 0; i < failureLimit + 1; i++) {
+  for (let attempt = 1; attempt <= failureLimit; attempt++) {
     h.tick();
+    assert.match(h.messages.at(-1)!, /"interrupted"/);
     h.hooks.emit("agent_settled", { aborted: true });
-    t.mock.timers.tick(1000);
+    if (attempt < failureLimit) {
+      assert.deepEqual(pending(h.file, Date.now()), []);
+      t.mock.timers.tick(retryDelay(attempt));
+    }
   }
   assert.deepEqual(
     pending(h.file).map((event) => event.id),
-    ["interrupted"],
+    ["blocked:interrupted"],
   );
+  const delivered = h.messages.length;
+  t.mock.timers.tick(10 * 60_000);
+  h.tick();
+  assert.equal(h.messages.length, delivered + 1);
+  assert.doesNotMatch(h.messages.at(-1)!, /"interrupted"/);
 });

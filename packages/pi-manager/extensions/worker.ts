@@ -149,7 +149,10 @@ async function streaming(
   env: NodeJS.ProcessEnv,
   journal: string,
 ) {
-  const child = spawn(command[0], command.slice(1), { stdio: ["pipe", "pipe", "inherit"], env });
+  const child = spawn(command[0], command.slice(1), {
+    stdio: ["pipe", "pipe", "inherit"],
+    env: Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("REX_"))),
+  });
   const lines = input();
   const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const messages = lines[Symbol.asyncIterator]();

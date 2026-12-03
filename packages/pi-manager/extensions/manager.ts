@@ -22,7 +22,6 @@ export interface Notice {
   kind?: string;
   reason?: string;
   reply: Reply;
-  reminder: boolean;
   checkpoint: Checkpoint;
 }
 export interface Checkpoint {
@@ -34,7 +33,6 @@ export interface Checkpoint {
 export type Confirmation = "working" | "queued" | "already_finished";
 const reportable = new Set(["done", "blocked", "error"]);
 const bootable = new Set(["idle", "done", "error"]);
-const alert = 5 * 60_000;
 const finalState = (code: number) => (code === 0 ? "done" : "error");
 
 function unique(tabs: Tab[]) {
@@ -215,12 +213,10 @@ function signature(status: Status) {
 
 export class Watcher {
   private tabs = new Map<string, Tab>();
-  private clock: NodeJS.Timeout | undefined;
   private queue = Promise.resolve();
   private revision = -1;
   private statuses = new Map<string, Status>();
   private exited = new Set<string>();
-  private blocked = new Map<string, number>();
   private saved = new Map<string, Checkpoint>();
   private cursors = new Map<string, string>();
 
@@ -229,7 +225,6 @@ export class Watcher {
     private emit: (notice: Notice) => void,
     private warn: (msg: string) => void,
     checkpoints: Checkpoint[] = [],
-    private readonly realert = alert,
   ) {
     for (const entry of checkpoints) {
       this.saved.set(entry.blockId, entry);
@@ -245,28 +240,6 @@ export class Watcher {
     return this.queue;
   }
 
-  private schedule(signal: AbortSignal) {
-    clearTimeout(this.clock);
-    if (signal.aborted || !this.blocked.size) return;
-    const deadline = Math.min(...this.blocked.values());
-    this.clock = setTimeout(
-      () => {
-        void this.add(async () => {
-          if (signal.aborted) return;
-          for (const [block, deadline] of this.blocked) {
-            if (deadline > Date.now()) continue;
-            const status = this.statuses.get(block);
-            if (status?.state === "blocked") await this.report(block, status, true);
-            this.blocked.set(block, Date.now() + this.realert);
-          }
-          this.schedule(signal);
-        });
-      },
-      Math.max(0, deadline - Date.now()),
-    );
-    this.clock.unref();
-  }
-
   private async refresh(reconcile: boolean) {
     const view = await this.manager.view();
     if (!reconcile && view.revision <= this.revision) return;
@@ -276,7 +249,6 @@ export class Watcher {
     for (const block of previous.keys()) {
       if (this.tabs.has(block)) continue;
       this.statuses.delete(block);
-      this.blocked.delete(block);
       this.exited.delete(block);
     }
     if (!reconcile) return;
@@ -292,10 +264,7 @@ export class Watcher {
         if (previous && !this.exited.has(block)) await this.exit(block, exit);
         else this.exited.add(block);
       }
-      if (!status) {
-        this.statuses.delete(block);
-        this.blocked.delete(block);
-      }
+      if (!status) this.statuses.delete(block);
       if (
         !this.cursors.has(block) &&
         !previous &&
@@ -307,13 +276,7 @@ export class Watcher {
     }
   }
 
-  private async report(
-    block: string,
-    status: Status,
-    reminder = false,
-    consume = false,
-    exited = false,
-  ) {
+  private async report(block: string, status: Status, consume = false, exited = false) {
     const tab = unique(await this.manager.tabs()).find((entry) => entry.blockId === block);
     if (!tab) return;
     let entry: string | undefined;
@@ -351,7 +314,6 @@ export class Watcher {
       state,
       kind: status.kind,
       reason,
-      reminder,
       reply,
       checkpoint,
     });
@@ -361,7 +323,6 @@ export class Watcher {
     const old = this.statuses.get(block);
     if (old && Date.parse(status.updated_at) < Date.parse(old.updated_at)) return;
     this.statuses.set(block, status);
-    if (status.state !== "blocked") this.blocked.delete(block);
     if (!reportable.has(status.state)) return;
     const saved = this.saved.get(block);
     if (
@@ -370,21 +331,17 @@ export class Watcher {
     )
       return;
     if (saved?.signature !== signature(status))
-      await this.report(block, status, false, status.state === "done");
-    if (status.state === "blocked")
-      this.blocked.set(block, (this.saved.get(block)?.at ?? Date.now()) + this.realert);
+      await this.report(block, status, status.state === "done");
   }
 
   private async exit(block: string, code: number) {
     if (this.exited.has(block)) return;
     this.exited.add(block);
-    this.blocked.delete(block);
     const state = finalState(code);
     if (this.statuses.get(block)?.state === state) return;
     await this.report(
       block,
       { state, msg: `child exited (${code})`, updated_at: new Date().toISOString() },
-      false,
       false,
       true,
     );
@@ -400,39 +357,32 @@ export class Watcher {
       this.exited.delete(event.block);
       await this.transition(event.block, event.record);
     } else if (event.type === "removed") {
-      this.blocked.delete(event.block);
       if (event.reason !== "child_exited") this.statuses.delete(event.block);
     } else if (event.type === "exit") await this.exit(event.block, event.code);
   }
 
   async run(signal: AbortSignal) {
-    try {
-      while (!signal.aborted) {
+    while (!signal.aborted) {
+      try {
+        const source = this.manager.rex.events(signal);
+        const first = source.next();
+        void first.catch(() => undefined);
         try {
-          const source = this.manager.rex.events(signal);
-          const first = source.next();
-          void first.catch(() => undefined);
-          try {
-            await this.add(() => this.refresh(true));
-            this.schedule(signal);
-            let event = await first;
-            while (!signal.aborted && !event.done) {
-              const value = event.value;
-              await this.add(() => this.event(value));
-              this.schedule(signal);
-              event = await source.next();
-            }
-          } finally {
-            await source.return(undefined);
+          await this.add(() => this.refresh(true));
+          let event = await first;
+          while (!signal.aborted && !event.done) {
+            const value = event.value;
+            await this.add(() => this.event(value));
+            event = await source.next();
           }
-        } catch (error) {
-          if (signal.aborted) break;
-          this.warn(error instanceof Error ? error.message : "Rex watcher disconnected");
-          await wait(1000, undefined, { signal }).catch(() => undefined);
+        } finally {
+          await source.return(undefined);
         }
+      } catch (error) {
+        if (signal.aborted) break;
+        this.warn(error instanceof Error ? error.message : "Rex watcher disconnected");
+        await wait(1000, undefined, { signal }).catch(() => undefined);
       }
-    } finally {
-      clearTimeout(this.clock);
     }
   }
 }

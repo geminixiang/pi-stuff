@@ -279,3 +279,54 @@ test("the seen-file lock allows only one contender to take over an exited owner"
   assert.ok(next);
   await next();
 });
+
+async function isolated(t: { after(fn: () => unknown): void }, agentDir: (dir: string) => string) {
+  const dir = await mkdtemp(join(tmpdir(), "gh-inbox-error-"));
+  const saved = { path: process.env.PATH, agent: process.env.PI_CODING_AGENT_DIR, home: process.env.HOME };
+  process.env.HOME = dir;
+  process.env.PATH = `${dir}${delimiter}${saved.path ?? ""}`;
+  process.env.PI_CODING_AGENT_DIR = agentDir(dir);
+  t.after(async () => {
+    for (const [key, value] of [["PATH", saved.path], ["PI_CODING_AGENT_DIR", saved.agent], ["HOME", saved.home]] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(join(dir, "gh"), "#!/bin/sh\necho 'gh: authentication required' >&2\nexit 1\n", { mode: 0o700 });
+  await writeFile(join(dir, "file"), "");
+  return dir;
+}
+
+async function firstNotice(manager: ReturnType<typeof session>) {
+  for (let i = 0; !manager.notices.length && i < 200; i++) await wait(15);
+  return manager.notices[0];
+}
+
+test("a polling error is queued with an event ID instead of an anonymous digest", async (t) => {
+  await isolated(t, (dir) => dir);
+  const manager = session("manager");
+  try {
+    manager.role("manager");
+    await manager.startup();
+    const notice = await firstNotice(manager);
+    assert.match(notice?.eventId ?? "", /^github:error:\d+$/);
+    assert.match(notice.summary, /GitHub inbox/);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test("a collector crash is queued as an event, not only shown in the UI", async (t) => {
+  await isolated(t, (dir) => join(dir, "file", "agent"));
+  const manager = session("manager");
+  try {
+    manager.role("manager");
+    await manager.startup();
+    const notice = await firstNotice(manager);
+    assert.match(notice?.eventId ?? "", /^github:stopped:\d+$/);
+    assert.match(manager.messages.at(-1) ?? "", /GitHub inbox stopped/);
+  } finally {
+    await manager.shutdown();
+  }
+});

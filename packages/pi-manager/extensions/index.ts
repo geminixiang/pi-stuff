@@ -106,7 +106,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
   }
 
   function notify(notice: Notice) {
-    const { worker, reply, reminder, state, kind, reason, checkpoint } = notice;
+    const { worker, reply, state, kind, reason, checkpoint } = notice;
     const blocked =
       state === "blocked" && (kind === "permission" || kind === "auth" || kind === "question")
         ? ` (${kind})`
@@ -120,13 +120,12 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
       ?.trim()
       .replace(/\s+/g, " ")
       .slice(0, 160);
-    const content = `Worker ${worker.n} ${worker.label}: ${reminder ? "still " : ""}${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}`;
+    const content = `Worker ${worker.n} ${worker.label}: ${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}`;
     const signature = createHash("sha256").update(checkpoint.signature).digest("hex").slice(0, 16);
-    const revision = reminder ? `${signature}:${checkpoint.at}` : signature;
     let accepted = false;
     pi.events.emit("pi-stuff:eventloop:enqueue", {
       event: {
-        id: `worker:${checkpoint.blockId}:${revision}`,
+        id: `worker:${checkpoint.blockId}:${signature}`,
         source: "worker",
         kind: "work",
         content,
@@ -154,6 +153,15 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
         if (lastWarning !== error && !controller.signal.aborted) {
           lastWarning = error;
           ctx.ui.notify(`pi-manager: ${error}`, "warning");
+          pi.events.emit("pi-stuff:eventloop:enqueue", {
+            event: {
+              id: `collector:worker:${Date.now()}`,
+              source: "worker",
+              kind: "work",
+              content: `Worker watcher error: ${error}`,
+            },
+            accept() {},
+          });
         }
       },
       checkpoints(ctx),
