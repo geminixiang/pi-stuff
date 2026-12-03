@@ -28,32 +28,77 @@ export function defer(ids, readyAt, file = queuePath()) {
   append(file, { defer: ids, readyAt });
 }
 
-export function pending(file = queuePath(), now = Infinity) {
+export const backoff = { initialMs: 1000, multiplier: 2, maximumMs: 60_000 };
+export const failureLimit = 5;
+
+export function retryDelay(failures) {
+  return Math.min(backoff.initialMs * backoff.multiplier ** (failures - 1), backoff.maximumMs);
+}
+
+export function fail(ids, now = Date.now(), file = queuePath()) {
+  const { events, done, failures } = read(file);
+  const retried = [];
+  const blocked = [];
+  for (const id of ids) {
+    if (!events.has(id) || done.has(id)) continue;
+    const count = (failures.get(id) ?? 0) + 1;
+    if (count >= failureLimit) blocked.push(id);
+    else {
+      append(file, { defer: [id], readyAt: now + retryDelay(count), failed: true });
+      retried.push(id);
+    }
+  }
+  if (blocked.length) {
+    append(file, { block: blocked, failures: failureLimit });
+    for (const id of blocked)
+      enqueue(
+        {
+          id: `blocked:${id}`,
+          kind: "work",
+          source: "eventloop",
+          content: `Event ${id} was delivered ${failureLimit} times without acknowledgement, so redelivery stopped. Inspect it once, decide whether it needs a person, then acknowledge this event. Original content: ${JSON.stringify(events.get(id).event.content)}`,
+        },
+        file,
+      );
+  }
+  return { retried, blocked };
+}
+
+function read(file) {
   let text;
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if (error.code === "ENOENT") return [];
-    throw error;
+    if (error.code === "ENOENT") text = "";
+    else throw error;
   }
   const events = new Map();
   const done = new Set();
+  const failures = new Map();
   for (const line of text.split("\n").slice(0, -1)) {
     if (!line) continue;
     const row = JSON.parse(line);
     if (row.ack) {
       for (const id of row.ack) done.add(id);
+    } else if (row.block) {
+      for (const id of row.block) done.add(id);
     } else if (row.defer) {
       for (const id of row.defer) {
         const entry = events.get(id);
         if (!entry || done.has(id)) continue;
         events.delete(id);
         events.set(id, { ...entry, readyAt: row.readyAt });
+        if (row.failed) failures.set(id, (failures.get(id) ?? 0) + 1);
       }
     } else if (!events.has(row.event.id)) {
       events.set(row.event.id, { event: row.event, readyAt: row.readyAt ?? 0 });
     }
   }
+  return { events, done, failures };
+}
+
+export function pending(file = queuePath(), now = Infinity) {
+  const { events, done } = read(file);
   return [...events.values()]
     .filter(({ event, readyAt }) => !done.has(event.id) && readyAt <= now)
     .sort((a, b) => a.readyAt - b.readyAt)

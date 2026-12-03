@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import eventloop, { type Event } from "../extensions/index.ts";
-import { ack, defer, enqueue, pending } from "../extensions/queue.mjs";
+import { ack, defer, enqueue, failureLimit, pending, retryDelay } from "../extensions/queue.mjs";
 
 function harness(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "eventloop-"));
@@ -247,4 +247,65 @@ test("backlog summaries acknowledge only the represented ready work, after settl
   h.complete([summary.id, retrySummary.id]);
   h.hooks.emit("agent_settled", {});
   assert.ok(pending(h.file).every((event) => !github.some(({ id }) => id === event.id)));
+});
+
+test("a resent event ID keeps its first delivery, before and after acknowledgement", (t) => {
+  const h = harness(t);
+  enqueue({ id: "same", kind: "work", content: "first" }, h.file);
+  enqueue({ id: "same", kind: "work", content: "second" }, h.file);
+  assert.deepEqual(
+    pending(h.file).map((event) => event.content),
+    ["first"],
+  );
+  ack(["same"], h.file);
+  enqueue({ id: "same", kind: "work", content: "third" }, h.file);
+  assert.deepEqual(pending(h.file), []);
+});
+
+test("unacknowledged work backs off exponentially, then blocks and wakes the manager once", (t) => {
+  const h = harness(t);
+  h.hooks.emit("session_start", {}, h.ctx);
+  h.events.emit("pi-stuff:role", { role: "manager" });
+  h.post(work("stuck"));
+  const delays: number[] = [];
+  for (let attempt = 1; attempt <= failureLimit; attempt++) {
+    h.tick();
+    assert.match(h.messages.at(-1)!, /"stuck"/);
+    const settled = Date.now();
+    h.hooks.emit("agent_settled", { aborted: false });
+    if (attempt === failureLimit) break;
+    let waited = 0;
+    while (!pending(h.file, Date.now()).length) {
+      t.mock.timers.tick(100);
+      waited += 100;
+    }
+    delays.push(Date.now() - settled);
+    assert.ok(waited >= retryDelay(attempt) - 100);
+  }
+  assert.deepEqual(delays, [1000, 2000, 4000, 8000]);
+  const left = pending(h.file).map((event) => event.id);
+  assert.deepEqual(left, ["blocked:stuck"]);
+  h.tick();
+  assert.match(h.messages.at(-1)!, /blocked:stuck/);
+  assert.match(h.messages.at(-1)!, /5 times/);
+  h.complete(["blocked:stuck"]);
+  h.hooks.emit("agent_settled", {});
+  assert.deepEqual(pending(h.file), []);
+  assert.equal(retryDelay(10), 60_000);
+});
+
+test("aborted runs do not count toward the failure limit", (t) => {
+  const h = harness(t);
+  h.hooks.emit("session_start", {}, h.ctx);
+  h.events.emit("pi-stuff:role", { role: "manager" });
+  h.post(work("interrupted"));
+  for (let i = 0; i < failureLimit + 1; i++) {
+    h.tick();
+    h.hooks.emit("agent_settled", { aborted: true });
+    t.mock.timers.tick(1000);
+  }
+  assert.deepEqual(
+    pending(h.file).map((event) => event.id),
+    ["interrupted"],
+  );
 });

@@ -5,17 +5,32 @@ import { basename, isAbsolute, join } from "node:path";
 import type { Resume, Status } from "./rex.ts";
 
 export type ReplySource = "pi-transcript" | "stop-hook" | "agy-stream" | "terminal" | "unavailable";
+export type Outcome =
+  | { kind: "transient"; attempt: number; retryAt: string; error: string }
+  | { kind: "blocked"; attempts: number; error: string };
 export interface Reply {
   text: string;
   source: ReplySource;
+  outcome?: Outcome;
+  incarnation?: string;
 }
 export interface Report extends Reply {
   path: string;
   at: string;
 }
 export type Journal =
-  | { session: string; entry: string }
+  | { session: string; entry: string; outcome?: Outcome }
   | { text: string; source: "stop-hook" | "agy-stream" };
+
+export const restartBackoff = { initialMs: 30_000, multiplier: 2, maximumMs: 600_000 };
+export const restartLimit = 5;
+export const restartDelay = (failures: number) =>
+  Math.min(
+    restartBackoff.initialMs * restartBackoff.multiplier ** (failures - 1),
+    restartBackoff.maximumMs,
+  );
+export const incarnation = `${Date.now()}-${randomUUID()}`;
+export const incarnationStart = (value: string) => Number(value.split("-", 1)[0]);
 
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -34,8 +49,31 @@ function stamp() {
   return `${Date.now()}-${process.hrtime.bigint().toString().padStart(24, "0")}-${randomUUID()}`;
 }
 
-export function recordReply(dir: string, entry: Journal) {
-  return privateWrite(dir, `${stamp()}.json`, JSON.stringify(entry));
+export function recordReply(dir: string, entry: Journal, from = incarnation) {
+  return privateWrite(dir, `${stamp()}.json`, JSON.stringify({ ...entry, incarnation: from }));
+}
+
+function outcomeOf(value: unknown): Outcome | undefined {
+  if (!object(value) || typeof value.error !== "string") return;
+  if (
+    value.kind === "transient" &&
+    typeof value.attempt === "number" &&
+    typeof value.retryAt === "string"
+  )
+    return {
+      kind: "transient",
+      attempt: value.attempt,
+      retryAt: value.retryAt,
+      error: value.error,
+    };
+  if (value.kind === "blocked" && typeof value.attempts === "number")
+    return { kind: "blocked", attempts: value.attempts, error: value.error };
+}
+
+function describe(outcome: Outcome) {
+  return outcome.kind === "transient"
+    ? `Run ended with a provider error (attempt ${outcome.attempt}/${restartLimit}); the worker resumes automatically at ${outcome.retryAt}. Error: ${outcome.error}`
+    : `Run failed ${outcome.attempts} consecutive times; automatic resume stopped and the task is not finished. It needs a decision before it continues. Last error: ${outcome.error}`;
 }
 
 async function names(dir: string, extension: string) {
@@ -133,18 +171,21 @@ async function optionalFile<T>(fn: () => Promise<T>) {
 export async function fromJournal(dir: string, name: string): Promise<Reply | undefined> {
   const data = parse(await readFile(join(dir, name), "utf8"));
   if (!object(data)) return;
+  const stamped = typeof data.incarnation === "string" ? { incarnation: data.incarnation } : {};
   if (
     typeof data.text === "string" &&
     data.text.trim() &&
     (data.source === "agy-stream" || data.source === "stop-hook")
   ) {
-    return { text: data.text, source: data.source };
+    return { text: data.text, source: data.source, ...stamped };
   }
   if (typeof data.session !== "string" || typeof data.entry !== "string") return;
+  const outcome = outcomeOf(data.outcome);
+  if (outcome) return { text: describe(outcome), source: "pi-transcript", outcome, ...stamped };
   const session = data.session;
   const entry = data.entry;
   const text = await optionalFile(() => readPi(session, { entry }));
-  if (text !== undefined) return { text, source: "pi-transcript" };
+  if (text !== undefined) return { text, source: "pi-transcript", ...stamped };
 }
 
 export async function legacyPi(

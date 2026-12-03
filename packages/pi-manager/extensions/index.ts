@@ -24,13 +24,15 @@ function checkpoints(ctx: ExtensionContext) {
       typeof data.signature === "string" &&
       typeof data.at === "number" &&
       Number.isFinite(data.at) &&
-      (data.cursor === undefined || typeof data.cursor === "string")
+      (data.cursor === undefined || typeof data.cursor === "string") &&
+      (data.incarnation === undefined || typeof data.incarnation === "string")
     ) {
       result.push({
         blockId: data.blockId,
         signature: data.signature,
         at: data.at,
         cursor: data.cursor,
+        incarnation: data.incarnation,
       });
     }
   }
