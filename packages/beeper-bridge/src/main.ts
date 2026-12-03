@@ -1,9 +1,13 @@
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { port } from "../../mgrd/src/ingress.ts";
 import {
   connectedEvent,
   failedEvent,
+  lastConnected,
   messageEvent,
+  rememberConnected,
   type Chat,
   type CloudEvent,
   type Message,
@@ -14,7 +18,8 @@ const ingress = `http://127.0.0.1:${port}/events`;
 const startedAt = Date.now();
 const chats = new Map<string, Chat>();
 const self = new Set<string>();
-let connected: string | undefined;
+const connectedFile = join(homedir(), ".local", "share", "manager", "beeper-bridge-connected");
+let connected = lastConnected(connectedFile);
 
 async function post(event: CloudEvent) {
   const response = await fetch(ingress, {
@@ -23,6 +28,12 @@ async function post(event: CloudEvent) {
     body: JSON.stringify(event),
     signal: AbortSignal.timeout(10_000),
   });
+  if (response.status === 400) {
+    console.error(
+      `${new Date().toISOString()} mgrd rejected ${event.id}: ${await response.text()}`,
+    );
+    return;
+  }
   if (response.status !== 200 && response.status !== 201)
     throw new Error(`mgrd answered ${response.status}: ${await response.text()}`);
 }
@@ -80,9 +91,12 @@ const ws = new WebSocket(`${origin.replace("http", "ws")}/v1/ws`, {
   headers: { Authorization: `Bearer ${bearer}` },
 } as unknown as string[]);
 let work = Promise.resolve();
-const send = (event: () => Promise<CloudEvent> | CloudEvent) => {
+const send = (event: () => Promise<CloudEvent | undefined> | CloudEvent) => {
   work = work
-    .then(async () => post(await event()))
+    .then(async () => {
+      const next = await event();
+      if (next) await post(next);
+    })
     .catch((error: unknown) => fail(`posting to mgrd failed: ${String(error)}`));
 };
 ws.addEventListener("message", (frame) => {
@@ -92,8 +106,11 @@ ws.addEventListener("message", (frame) => {
     ws.send(JSON.stringify({ type: "subscriptions.set", requestID: "all", chatIDs: ["*"] }));
   else if (event.type === "subscriptions.updated") {
     const state = connectedEvent(new Date());
-    connected = state.id.slice("state:connected:".length);
-    send(() => state);
+    send(async () => {
+      await post(state);
+      connected = rememberConnected(connectedFile, state);
+      return undefined;
+    });
   } else if (event.type === "error")
     void fail(`Beeper WebSocket error: ${event.message ?? "unknown"}`);
   else if (event.type === "message.upserted")

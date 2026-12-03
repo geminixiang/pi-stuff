@@ -1,3 +1,6 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
 export type Message = {
   id: string;
   chatID: string;
@@ -121,4 +124,19 @@ export function failedEvent(
       note: "The bridge restarts automatically; messages are not collected until a connected event follows.",
     },
   };
+}
+
+export function lastConnected(file: string) {
+  try {
+    return readFileSync(file, "utf8").trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function rememberConnected(file: string, event: CloudEvent) {
+  const id = event.id.slice("state:connected:".length);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, id);
+  return id;
 }

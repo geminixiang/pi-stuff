@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { openStore } from "../../mgrd/src/store.ts";
-import { connectedEvent, excerptLimit, failedEvent, messageEvent } from "../src/bridge.ts";
+import {
+  connectedEvent,
+  excerptLimit,
+  failedEvent,
+  lastConnected,
+  messageEvent,
+  rememberConnected,
+} from "../src/bridge.ts";
 
 const message = {
   id: "m1",
@@ -67,5 +77,37 @@ test("the ingress accepts every event and collapses edits and resends", () => {
   assert.equal(add(failedEvent(undefined, "closed again", new Date())), undefined);
   assert.ok(add(failedEvent("2026-01-01T00:00:00.000Z", "closed", new Date())));
   assert.equal(add(failedEvent("2026-01-01T00:00:00.000Z", "closed", new Date())), undefined);
+  store.close();
+});
+
+test("each outage is reported once, across restarts, keyed by the last connection", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "beeper-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const file = join(dir, "state", "connected");
+  const store = openStore(":memory:");
+  const restartAndFail = () =>
+    store.add(
+      JSON.stringify(
+        failedEvent(lastConnected(file), "Beeper Desktop is not reachable", new Date()),
+      ),
+    );
+  assert.ok(restartAndFail());
+  assert.equal(restartAndFail(), undefined);
+  rememberConnected(file, connectedEvent(new Date("2026-01-01T00:00:00Z")));
+  assert.ok(restartAndFail());
+  assert.equal(restartAndFail(), undefined);
+  assert.equal(restartAndFail(), undefined);
+  rememberConnected(file, connectedEvent(new Date("2026-01-02T00:00:00Z")));
+  assert.ok(restartAndFail());
+  assert.deepEqual(
+    (store.db.prepare("SELECT id FROM events ORDER BY seq").all() as { id: string }[]).map(
+      ({ id }) => id,
+    ),
+    [
+      "state:failed:never",
+      "state:failed:2026-01-01T00:00:00.000Z",
+      "state:failed:2026-01-02T00:00:00.000Z",
+    ],
+  );
   store.close();
 });
