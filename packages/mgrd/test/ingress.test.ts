@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { after, before, test } from "node:test";
+import { createIngress } from "../src/ingress.ts";
+import { openStore } from "../src/store.ts";
+
+const store = openStore(":memory:");
+const server = createIngress(store);
+let url = "";
+
+before(async () => {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/events`;
+});
+after(() => {
+  server.close();
+  store.close();
+});
+
+const event = {
+  specversion: "1.0",
+  id: "n1",
+  source: "github",
+  type: "com.github.notification.mention",
+  subject: "owner/repo#1",
+  data: { title: "hi" },
+};
+
+const post = (body: unknown, type = "application/cloudevents+json") =>
+  fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": type },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+
+const rows = () =>
+  store.db.prepare("SELECT seq, source, id, event FROM events ORDER BY seq").all() as {
+    seq: number;
+    source: string;
+    id: string;
+    event: string;
+  }[];
+
+test("stores a structured event once per source and id", async () => {
+  assert.equal((await post(event)).status, 201);
+  assert.equal((await post({ ...event, data: { title: "edited" } })).status, 200);
+  assert.equal((await post({ ...event, source: "beeper" })).status, 201);
+  const stored = rows().filter((row) => row.id === "n1");
+  assert.equal(stored.length, 2);
+  assert.deepEqual(JSON.parse(stored[0].event), event);
+  assert.ok(stored[0].seq < stored[1].seq);
+});
+
+test("sequence numbers are never reused", async () => {
+  const last = rows().at(-1)!.seq;
+  store.db.exec(`DELETE FROM events WHERE seq = ${last}`);
+  assert.equal((await post({ ...event, id: "after-delete" })).status, 201);
+  assert.equal(rows().at(-1)!.seq, last + 1);
+});
+
+test("rejects requests that are not structured CloudEvents", async () => {
+  assert.equal((await post(event, "application/json")).status, 415);
+  assert.equal((await post("{", "application/cloudevents+json")).status, 400);
+  assert.equal((await post([event])).status, 400);
+  assert.equal((await fetch(url)).status, 405);
+  assert.equal((await fetch(url.replace("/events", "/"), { method: "POST" })).status, 404);
+  assert.equal((await post("x".repeat((1 << 20) + 1))).status, 413);
+});
+
+test("the store rejects events with missing or mistyped attributes", async () => {
+  const invalid = [
+    { ...event, id: "s1", specversion: "0.3" },
+    { ...event, id: "" },
+    { ...event, id: 1 },
+    { ...event, id: "s2", source: 5 },
+    { ...event, id: "s3", source: undefined },
+    { ...event, id: "s4", type: { a: 1 } },
+    { ...event, id: "s5", subject: 1 },
+    { ...event, id: "t1", time: "2099-01-01" },
+    { ...event, id: "t2", time: 2470000 },
+    { ...event, id: "t3", time: "2099-12-03 10:00:00" },
+    { ...event, id: "t4", time: "12:00" },
+    { ...event, id: "t5", time: "now" },
+    { ...event, id: "t6", time: "2026-12-03T10:00:00" },
+  ];
+  for (const body of invalid) assert.equal((await post(body)).status, 400, JSON.stringify(body));
+  const valid = [
+    { ...event, id: "v1", time: "2026-12-03T10:00:00Z" },
+    { ...event, id: "v2", time: "2026-12-03t10:00:00.5z" },
+    { ...event, id: "v3", time: "2026-12-03T10:00:00.123456+08:00" },
+  ];
+  for (const body of valid) assert.equal((await post(body)).status, 201, JSON.stringify(body));
+});
