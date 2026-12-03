@@ -2,7 +2,7 @@
 
 Background jobs keep their registry and logs in Pi's agent directory so reload can recover work without modifying the project. The launcher gives its shell wrapper private arguments for exit tracking rather than exporting them to the job. Notifications redact recognized credentials; raw logs on disk do not.
 
-Awaited jobs can wake the Pi session that started them. An explicit manager handles completions and GitHub notices through pi-eventloop; other sessions do not collect GitHub notifications. The collector uses the authenticated `gh` account and respects GitHub's polling interval.
+Awaited jobs can wake the Pi session that started them. With pi-eventloop active, manager job completions and GitHub notices use durable delivery. Live log matches stay on the direct notification path, so the manager queue does not turn every log match into durable work. Other sessions do not collect GitHub notifications. The collector uses the authenticated `gh` account and respects GitHub's polling interval.
 
 State moves forward only when the agent has no copy yet; existing agent state takes precedence. Imported jobs keep their log references because a running process can still be writing to them. GitHub starts from current work if it has no checkpoint, because unread history is not a reliable inventory of open work.
 
