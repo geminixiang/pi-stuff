@@ -2,7 +2,15 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
-export type QueuedEvent = { id: string; kind: "work"; content: string; source?: string };
+export type QueuedEvent = {
+  id: string;
+  kind: "work";
+  content: string;
+  source?: string;
+  type?: string;
+  time?: string;
+  ref?: Record<string, string>;
+};
 type Entry = { event: QueuedEvent; readyAt: number };
 
 export function queuePath() {
@@ -98,6 +106,12 @@ function read(file: string) {
     }
   }
   return { events, done, failures };
+}
+
+export function latest(prefix: string, file = queuePath()) {
+  let found: string | undefined;
+  for (const id of read(file).events.keys()) if (id.startsWith(prefix)) found = id;
+  return found;
 }
 
 export function pending(file = queuePath(), now = Infinity) {

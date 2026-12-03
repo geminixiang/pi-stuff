@@ -31,7 +31,9 @@ function deliveries(work: Event[]): Delivery[] {
           source,
           content:
             `Backlog summary for ${source}: ${group.length} events. Review each entry, then acknowledge this summary once.\n` +
-            JSON.stringify(group.map(({ id, content }) => ({ id, content }))),
+            JSON.stringify(
+              group.map(({ id, type, time, ref, content }) => ({ id, type, time, ref, content })),
+            ),
         },
         ids: group.map(({ id }) => id),
       },
