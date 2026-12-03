@@ -1,0 +1,21 @@
+{
+  "name": "@geminixiang/pi-slack-collector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Collect Slack messages from Beeper Desktop into the Pi manager event queue",
+  "license": "MIT",
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "tsx": "^4.20.6",
+    "typescript": "7.0.2"
+  }
+}
