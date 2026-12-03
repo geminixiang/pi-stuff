@@ -37,25 +37,6 @@ function withHandOff(task: Task, parked: Task[]): string {
   return [formatTask(task), ...lines].join("\n");
 }
 
-const ATTENTION_EVERY_MS = 6 * 60 * 60 * 1000;
-
-export function attentionText(stale: Task[], due: Task[]): string | undefined {
-  const staleIds = new Set(stale.map((task) => task.id));
-  const dueOnly = due.filter((task) => !staleIds.has(task.id));
-  if (stale.length === 0 && dueOnly.length === 0) return undefined;
-  const line = (t: Task) =>
-    `- #${t.id} [${t.status}] ${t.title}${t.agent_id ? ` (agent ${t.agent_id})` : ""} — updated ${t.updated_at}Z${t.due ? `, due ${t.due}` : ""}`;
-  return [
-    "pi-tasks: verify these tasks against the agent, PR, or issue. Keep running only if work is active. If waiting on an external result, record what is pending and set the next check time.",
-    stale.length ? `Running but untouched for 24 h (${stale.length}):` : "",
-    ...stale.map(line),
-    dueOnly.length ? `Due for follow-up (${dueOnly.length}):` : "",
-    ...dueOnly.map(line),
-  ]
-    .filter(Boolean)
-    .join("\n");
-}
-
 export default function piTasks(pi: ExtensionAPI): void {
   let store: TaskStore | undefined;
   let storeCwd: string | undefined;
@@ -121,29 +102,6 @@ export default function piTasks(pi: ExtensionAPI): void {
     },
   });
 
-  let isManager = false;
-  pi.events.on("pi-stuff:role", (state) => {
-    const role = (state as { role?: string }).role;
-    isManager = role === "manager";
-  });
-  let lastAttention = { key: "", at: 0 };
-  pi.on("before_agent_start", async (_event, ctx) => {
-    if (!isManager) return;
-    let found;
-    try {
-      found = open(ctx.cwd).attention();
-    } catch {
-      return;
-    }
-    const key = [...found.stale, ...found.due].map((t) => `${t.id}:${t.updated_at}`).join(",");
-    const now = Date.now();
-    if (!key || (key === lastAttention.key && now - lastAttention.at < ATTENTION_EVERY_MS)) return;
-    lastAttention = { key, at: now };
-    const content = attentionText(found.stale, found.due);
-    if (!content) return;
-    return { message: { customType: "pi-tasks-attention", content, display: true } };
-  });
-
   let board: Awaited<ReturnType<typeof openBoard>> | undefined;
   const boardPaths: string[] = [];
   let scan: AbortController | undefined;
@@ -177,7 +135,6 @@ export default function piTasks(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", () => {
-    isManager = false;
     scan?.abort();
     board?.close();
     board = undefined;

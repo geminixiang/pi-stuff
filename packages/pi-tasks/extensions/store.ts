@@ -139,21 +139,6 @@ export class TaskStore {
     );
   }
 
-  /** Running tasks untouched for `staleHours`, and open tasks whose due time has passed. */
-  attention(staleHours = 24): { stale: Task[]; due: Task[] } {
-    const stale = this.db
-      .prepare(
-        "SELECT * FROM tasks WHERE status = 'running' AND updated_at < datetime('now', ?) ORDER BY updated_at",
-      )
-      .all(`-${staleHours} hours`) as unknown as Task[];
-    const due = this.db
-      .prepare(
-        "SELECT * FROM tasks WHERE status NOT IN ('done','cancelled') AND due IS NOT NULL AND datetime(due) <= datetime('now') ORDER BY due",
-      )
-      .all() as unknown as Task[];
-    return { stale, due };
-  }
-
   get(id: number): Task {
     const task = this.db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
     if (!task) throw new Error(`Task ${id} not found`);

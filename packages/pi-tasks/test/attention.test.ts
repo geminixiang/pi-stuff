@@ -8,7 +8,7 @@ import { test } from "node:test";
 import activate from "../extensions/index.ts";
 import { dbPath, TaskStore } from "../extensions/store.ts";
 
-test("task follow-up requires a verified manager role", async (t) => {
+test("no session gets task reminders injected, manager or not", async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), "tasks-attention-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const previous = process.env.PI_CODING_AGENT_DIR;
@@ -24,13 +24,8 @@ test("task follow-up requires a verified manager role", async (t) => {
   const hooks = new Map<string, (event: unknown, ctx: { cwd: string }) => unknown>();
   const pi = { events, on: hooks.set.bind(hooks), registerTool() {}, registerCommand() {} };
   activate(pi as unknown as ExtensionAPI);
-  const start = () => hooks.get("before_agent_start")?.({}, { cwd });
-  assert.equal(await start(), undefined);
-  events.emit("pi-stuff:role", { role: "worker" });
-  assert.equal(await start(), undefined);
-  events.emit("pi-stuff:role", { role: "manager" });
-  const notice = await start();
-  assert.ok(notice && typeof notice === "object" && "message" in notice);
-  hooks.get("session_shutdown")?.({}, { cwd });
-  assert.equal(await start(), undefined);
+  for (const role of [undefined, "worker", "manager"]) {
+    events.emit("pi-stuff:role", { role });
+    assert.equal(hooks.has("before_agent_start"), false);
+  }
 });
