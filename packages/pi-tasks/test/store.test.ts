@@ -119,7 +119,7 @@ test("imports each project's task database once, including rows still in its WAL
   }
 });
 
-test("one running task per agent and attention list", () => {
+test("one running task per agent", () => {
   const store = new TaskStore(join(tmp(), "tasks.db"));
   const a = store.add({ title: "A", status: "running", agent_id: "3" });
   const b = store.add({ title: "B", status: "running", agent_id: "3" });
@@ -130,12 +130,5 @@ test("one running task per agent and attention list", () => {
   );
   assert.match(store.get(a.id).note ?? "", /moved to #2/);
   assert.deepEqual(store.handOff(store.add({ title: "C", status: "running" })), []);
-  store.update(a.id, { due: "2000-01-01T00:00Z" });
-  const { stale, due } = store.attention();
-  assert.deepEqual(stale, []);
-  assert.deepEqual(
-    due.map((t) => t.id),
-    [a.id],
-  );
   store.close();
 });

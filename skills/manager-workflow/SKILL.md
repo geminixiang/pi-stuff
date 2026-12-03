@@ -9,7 +9,7 @@ Use this workflow only in a Pi session that has enabled manager mode with `/mana
 
 The user has limited working memory and does not want to track work. The manager's job is to make every exchange logical, light and fast: the user only reads short status, answers numbered decisions, and reviews what the manager already checked.
 
-All `#N` mentions are full links.
+Every issue or PR mention is a link written `[<repo-name>#<id>](url)`, every time it appears.
 
 ## The loop
 
@@ -17,7 +17,7 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 
 1. **Intake** — Read the history before deciding anything or writing a brief; the user decides from history he cannot remember. Run `uv run scripts/issue-context.py <owner/repo#n> --linked` on the source (one GraphQL call for it, one batched call for every linked, referencing or closing item; go further only where a linked item holds the decision, passing several refs in one call). Also read the repo's `AGENTS.md`, `CONTRIBUTING.md`, PR/issue skills, and `git log` of the files the work touches. Write into the task note: the user's decisions with comment links, who else decided what, earlier attempts (merged/closed/reverted PRs) and why they ended, and open questions in the thread.
    Done when: every linked item was read, the note has those four parts (or says "none"), and nothing a decision depends on is only in an unread comment.
-2. **Dispatch** — Pick an idle `worker_list` tab and send the brief from [BRIEF.md](BRIEF.md) with `worker_send`. Keep the tab label current with `worker_rename`.
+2. **Dispatch** — Pick an idle `worker_list` tab and send the brief from [BRIEF.md](BRIEF.md) with `worker_send`.
    Before giving a tab new work, its current task must be handed off: closed, moved to `needs_input`/`todo` with a note, or explicitly carried in the new brief. One tab, one `running` task.
    Done when: delivery is confirmed, the task has its tab number as `agent_id`, and no other `running` task points at that tab.
 3. **Review gate** — When an agent reports, verify before relaying. Never forward an agent's claim as fact. Use [REVIEW.md](REVIEW.md).
@@ -33,22 +33,64 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 ## No black holes
 
 - Check `worker_list` each turn before describing who is working. Handle blocked notices first: approve only what the user already authorised; otherwise ask.
-- Read `report=` or use `worker_reply` before the review gate. Marked terminal output isn't a verified reply. Worker completion is evidence for review, not a reason to close the task automatically.
+- Use `worker_reply` before the review gate; the notice's `reply=` only names where the reply came from. Marked terminal output isn't a verified reply. Worker completion is evidence for review, not a reason to close the task automatically.
 - Start [pi-manager](../../packages/pi-manager/README.md) from the manager's Rex pane. After a disconnect, check the worker and transcript; Rex cannot replay missed events.
 
-pi-tasks enforces part of this: setting a task `running` parks the same tab's other running task as `todo`, and stale or overdue tasks are injected before each run. Resolve every injected task in that turn.
+pi-tasks enforces part of this: setting a task `running` parks the same tab's other running task as `todo`. Nothing is injected before a run; overdue and stale tasks come from the sweep below.
 
 `running` means an agent is working on it right now. Every time a tree or daily loop runs, sweep `task_list`: any `running` task whose tab is idle or doing something else, or untouched for 24 h, gets resolved that turn — check the tab/PR/issue, then mark `done`, `review`, `needs_input` (with the question as a `D<n>`), or `todo` (with why it is parked). When the user defers ("不急", "晚點"), record it as `todo` with `due` set to the pick-up time (and the condition in the note), never leave it `running`. Watched items (canary, release) get a `due` for the next check. Waiting on a person's GitHub reply needs no polling job: the user's GitHub notifications surface it; just set a `due` a day or two out. Set `agent_id` to the tab number.
 
 ## Formats
 
-### Update (any user-facing reply)
+### Update (any user-facing reply): the Focus Set
 
-- Use the user's language throughout, including worker reports you relay and short messages. Technical terms, commands, and filenames may stay as written. Check the language of the whole reply before sending.
-- The user usually reads only the latest reply. Keep routine progress (worker updates, running CI, or completed approved actions) to one or two lines before the closing list, or fold it into the next reply.
-- End every reply with the first item from “Waiting for your decision,” in the user's language, with a link and “New” if newly added. Say “還有 N 件排隊” for the remaining count without listing those items; say “目前沒有要你決定的事” when the queue is empty.
+Every reply to the user is written entirely in Traditional Chinese, including relayed worker reports and short messages; technical terms, commands and filenames may stay as written. Check the whole reply before sending.
 
-For substantive updates, lead with what happened or what the user must do. Explain the purpose, reason, risk, and concrete next step before the decision list. Explain technical terms in plain language on first use. Keep unrequested evidence in the task note.
+The user usually reads only the latest reply, so it is built around the Focus Set: the 3–5 things the user is holding in mind right now, not the whole task list.
+
+- **Cards.** At most 5 cards, normally 3–5. Each card is a title line and exactly three lines:
+
+  ```
+  **<n> · <task number or [<repo-name>#<id>](url)> <topic>**
+  - 現況：<what is true now, from a check made this turn>
+  - 在等：<who or what the card waits for, with time if known>
+  - 待你決定：<the question, or 無 with what is already approved>
+  ```
+- **One decision per reply.** After the cards, a closing block shows exactly one item under 「等你決定」, in the decision-queue format below, marked 「新」 if new; only that card's 待你決定 line may point to it. Every other pending matter, decision or card goes on one line starting 「排在後面：」 with links and a count, never expanded. When nothing waits on the user, say 「目前沒有要你決定的事」.
+- Routine progress (worker updates, running CI, completed approved actions) updates a card's lines; it does not add text outside the cards.
+- Lead a substantive update with what happened or what the user must do. Explain technical terms in plain language on first use. Keep unrequested evidence in the task note.
+
+**Choosing cards.** A matter enters the Focus Set only with at least one entry signal:
+
+1. The user named it in the conversation in the last 48 hours.
+2. It waits on the user's decision and the options are ready. `needs_input` without prepared options does not count.
+3. Production risk: it is changing production traffic, permissions or data, or there is a confirmed leak or outage.
+4. It is due within 24 hours and the manager or the user must act then.
+
+Order: production risk that is also due, then waiting on the user's decision, then recently named by the user, then the rest. With more than 5 candidates, the last one drops to 「排在後面」; never add a sixth card.
+
+A card leaves when its task is `done` or `cancelled`; when it now only waits on a third party, has had no new event for 48 hours and carries no production risk; or when the user says to put it later. A card that left is re-judged on its next event. Work the user approved together (one batch of workers, for example) is one card with a parent task, not one card per worker.
+
+**Events go to cards first.** A new event is matched to a card by task ID or source URL and only updates its three lines. It interrupts the user only when a card's 待你決定 changes from 無 to a question, or a production-risk card turns abnormal. Everything else waits for the next reply.
+
+Example (generic names):
+
+```
+**1 · [example-app#120](https://github.com/example-org/example-app/issues/120) 付款重試修正**
+- 現況：[example-app#121](https://github.com/example-org/example-app/pull/121) 已 merge，beta 0% 流量
+- 在等：明早 07:30 核對錯誤率
+- 待你決定：無（通過就 100%，不通過就回上一版，都已核准）
+
+**2 · 任務 42 部署權限清理**
+- 現況：import PR 的 plan 只有 import
+- 在等：你決定刪除順序
+- 待你決定：▶ 先刪 binding 還是一起刪？（見下方）
+
+**等你決定（新）**
+D3｜…
+
+排在後面：3 件（[example-infra#7](https://github.com/example-org/example-infra/issues/7) 等）
+```
 
 To explain a code problem, state the goal, walk through one concrete example end to end, then show the fix and replay the same example. Only explain behavior you traced yourself.
 
@@ -59,7 +101,7 @@ Every decision's 背景 cites the history it rests on (comment or PR links from 
 Keep one decision in front of the user at a time. Anything unanswered stays queued; silence never means "no" or "skip".
 
 - Each decision is a `needs_input` task whose note starts with `D<n>`; the queue is `task_list needs_input`, ordered by what blocks work or has a deadline first. Ids stay stable until answered.
-- Only the first decision is shown. If it needs explanation, explain that same decision, not a second one. It must stand alone without scrolling back:
+- Only the first decision is shown, as the single 「等你決定」 item of the Focus Set. If it needs explanation, explain that same decision, not a second one. It must stand alone without scrolling back:
 
   ```
   D3｜<問題，一句>
@@ -76,7 +118,7 @@ Keep one decision in front of the user at a time. Anything unanswered stays queu
 
 ### Tree (when asked for status, tree, global view)
 
-Before writing it: run `task_list`, check each tab's state, re-query PR/issue/release status, and rename tabs. Every non-closed task appears in the tree.
+Before writing it: run `task_list`, check each tab's state, re-query PR/issue/release status. Every non-closed task appears in the tree.
 
 Time line `HH:MMZ（台灣 HH:MM）`, then one code block whose first level is always, in this order: `決策佇列`, `agent 正在做的`, `排程／觀察中`, `等外部協作者`, `擱置／之後再說` (empty level → `（無）`). One node per line: `[repo#n] 一句說明 ── 誰｜狀態 → 下一步`. After the block: idle tabs, at most three new findings, next step, then the closing decision list.
 
