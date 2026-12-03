@@ -6,7 +6,7 @@ Translates [Beeper Desktop API](https://developers.beeper.com/desktop-api/) mess
 
 - Push is only available through the [Desktop API WebSocket](https://developers.beeper.com/desktop-api/websocket-experimental/); Beeper MCP has no resource subscriptions. The bridge subscribes to every chat of every account.
 - Deduplication is the queue's: an event ID is `beeper:<chat>:<message>`, and the queue keeps the first record per ID, so edits, reactions and resent upserts collapse without bridge state.
-- Delivery is at-most-once with no replay. A `connected` event marks each start, so the gap since the previous Beeper event is visible to the manager.
+- Delivery is at-most-once with no replay. Beeper also re-sends `message.upserted` for old messages when they are read, edited or reacted to, so messages timestamped before the process started are not translated. A `connected` event marks each start, so the gap since the previous Beeper event is visible to the manager.
 - On any failure the bridge writes one `failed` event and exits; restarting is the service manager's job. The failed event ID is tied to the latest `connected` event, so an outage is reported once however often the process restarts.
 - The token is read from the login keychain (service `beeper-desktop-api`, account `$USER`).
 

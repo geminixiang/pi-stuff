@@ -3,6 +3,7 @@ import { enqueue, latest } from "../../pi-eventloop/extensions/queue.ts";
 import { connectedEvent, failedEvent, messageEvent, type Chat, type Message } from "./bridge.ts";
 
 const origin = "http://127.0.0.1:23373";
+const startedAt = Date.now();
 const chats = new Map<string, Chat>();
 
 function fail(reason: string): never {
@@ -61,7 +62,8 @@ ws.addEventListener("message", (frame) => {
   else if (event.type === "error") fail(`Beeper WebSocket error: ${event.message ?? "unknown"}`);
   else if (event.type === "message.upserted")
     for (const message of event.entries ?? [])
-      work = work.then(async () => enqueue(messageEvent(message, await chat(message.chatID))));
+      if (!(Date.parse(message.timestamp ?? "") < startedAt))
+        work = work.then(async () => enqueue(messageEvent(message, await chat(message.chatID))));
 });
 ws.addEventListener("close", (event) => fail(`WebSocket closed (${event.code})`));
 setInterval(accounts, 60_000);
