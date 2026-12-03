@@ -11,6 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { migrateState } from "../../pi-state/migrate.ts";
 import { isAbsolute, join, resolve } from "node:path";
@@ -315,7 +316,11 @@ export function createBgBash(options: BgBashOptions = {}) {
         content: redact(`${content}${purpose ? `\nPurpose: ${purpose}` : ""}`),
         details: { ...details, summary: redact(details.summary) },
         reference: job.logPath,
-        eventId: details.kind === "exit" ? `bg:${job.logPath}:${job.endedAt}` : undefined,
+        eventId: details.kind === "exit"
+          ? `bg:${job.logPath}:${job.endedAt}`
+          : details.kind === "match"
+            ? `bg:${job.logPath}:match:${randomUUID()}`
+            : undefined,
         wakeIfIdle,
         canSteer: () => lastCtx?.isIdle() === false &&
           (wakeIfIdle || (startedIn === run && runningTurn)),

@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -45,7 +46,7 @@ function harness(opts: BgBashOptions & { sessionId?: string; defaultStorage?: bo
   const { sessionId: _s, defaultStorage, ...rest } = opts;
   const stateDir = defaultStorage ? join(process.env.PI_CODING_AGENT_DIR!, "bg-bash") : opts.stateDir ?? freshDir();
   createBgBash({ tickMs: 50, ...rest, stateDir: defaultStorage ? undefined : stateDir })(pi);
-  return { h, tools, cmds, renderers, sent, notes, status, st, ctx, stateDir };
+  return { h, pi, tools, cmds, renderers, sent, notes, status, st, ctx, stateDir };
 }
 
 const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean, ms = 5000) => {
@@ -830,4 +831,27 @@ test("jobs do not inherit the Rex block's control variables", async (t) => {
   assert.match(r.content[0].text, /^clean$/m);
   assert.doesNotMatch(r.content[0].text, /REX_BLOCK/);
   assert.match(r.content[0].text, /explicit=chosen/);
+});
+
+test("with an accepting event loop, notify_on matches use the queue like completions", async () => {
+  const x = harness({ batchMs: 50, minGapMs: 0 });
+  const queued: { id: string; source: string; content: string }[] = [];
+  const events = new EventEmitter();
+  events.on("pi-stuff:eventloop:enqueue", ({ event, accept }) => {
+    queued.push(event);
+    accept();
+  });
+  x.pi.events = events;
+  await x.h.session_start({}, x.ctx);
+  await run(x.tools.bash_bg, { command: "echo 'EVENT one'; sleep 1", notify_on: "^EVENT" }, x.ctx);
+  const end = Date.now() + 5000;
+  while (queued.length < 2 && Date.now() < end) {
+    await x.h.before_agent_start({ messageType: "user" }, x.ctx);
+    await sleep(20);
+  }
+  assert.match(queued[0]?.id ?? "", /^bg:.*:match:[0-9a-f-]{36}$/);
+  assert.match(queued[0].content, /matched notify_on/);
+  assert.match(queued[1]?.id ?? "", /^bg:.*:\d+$/);
+  assert.equal(new Set(queued.map((event) => event.source)).size, 1);
+  assert.equal(x.sent.length, 0);
 });
