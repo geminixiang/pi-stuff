@@ -15,16 +15,16 @@ import {
   type Tab,
 } from "./rex.ts";
 import {
-  fromJournal,
-  incarnationStart,
-  journalNames,
+  claudeReply,
+  codexReply,
   lastReport,
-  legacyPi,
+  piReply,
+  restartDelay,
+  restartLimit,
   saveReport,
   type Reply,
   type Report,
 } from "./replies.ts";
-import { launchCommand, lineWorker, workerJournal } from "./worker.ts";
 
 export type Worker = Omit<Tab, "windowId"> & { state: string };
 export interface Notice {
@@ -40,8 +40,6 @@ export interface Checkpoint {
   blockId: string;
   signature: string;
   at: number;
-  cursor?: string;
-  incarnation?: string;
 }
 export type Confirmation = "working" | "queued" | "already_finished";
 const reportable = new Set(["done", "blocked", "error"]);
@@ -49,6 +47,13 @@ const bootable = new Set(["idle", "done", "error"]);
 const alert = 5 * 60_000;
 const finalState = (code: number) => (code === 0 ? "done" : "error");
 const id = (block: string) => block.slice(6);
+const launch: Record<Kind, string[]> = {
+  pi: ["pi", "--approve"],
+  claude: ["claude", "--dangerously-skip-permissions"],
+  codex: ["codex", "--dangerously-bypass-approvals-and-sandbox"],
+  agy: ["agy", "--dangerously-skip-permissions"],
+  shell: [process.env.SHELL || "/bin/sh"],
+};
 
 function unique(tabs: Tab[]) {
   const counts = new Map<number, number>();
@@ -71,9 +76,6 @@ export class Manager {
     this.root = resolve(agentDir, "manager", id(owner));
   }
 
-  journal(tab: Tab) {
-    return workerJournal(this.agentDir, tab.blockId);
-  }
   reports(tab: Tab) {
     return join(this.root, "reports", id(tab.blockId));
   }
@@ -116,7 +118,7 @@ export class Manager {
     if (!(await stat(cwd)).isDirectory()) throw new Error("Worker cwd must be a directory");
     if ((await this.tabs()).some((tab) => tab.n === args.n))
       throw new Error(`Tab ${args.n} already exists`);
-    const command = launchCommand(args.kind, cwd, this.agentDir);
+    const command = launch[args.kind];
     const path = process.env.PATH?.split(delimiter).filter(Boolean) ?? [];
     const windowLabel = this.windowLabel(args.n, args.label);
     const blockId = await this.rex.create(
@@ -183,6 +185,10 @@ export class Manager {
       throw new Error("Empty message or terminal control characters");
     const before = await this.rex.status(tab.blockId);
     const busy = tab.kind === "pi" && before?.state === "working";
+    if (!before && tab.kind === "shell") {
+      await this.rex.write(tab.blockId, `${msg}\r`);
+      return "queued";
+    }
     if (!before || (!busy && !bootable.has(before.state)))
       throw new Error("Worker is not accepting messages");
     const first = msg.split("\n")[0].trim().slice(0, 30);
@@ -203,10 +209,7 @@ export class Manager {
       throw new Error("Worker ownership changed before send");
     signal?.throwIfAborted();
     const since = Date.now();
-    await this.rex.write(
-      tab.blockId,
-      lineWorker(tab.kind) ? `${JSON.stringify(msg)}\n` : `\x1b[200~${msg}\x1b[201~\r`,
-    );
+    await this.rex.write(tab.blockId, `\x1b[200~${msg}\x1b[201~\r`);
     for (let i = 0; i < 30; i++) {
       await wait(300, undefined, { signal });
       const now = await this.rex.status(tab.blockId);
@@ -219,7 +222,7 @@ export class Manager {
         throw new Error("Worker blocked after send; inspect before retrying");
       if (advanced && (now.state === "done" || now.state === "error")) {
         if (tab.kind !== "pi") return "already_finished";
-        const user = await legacyPi(await this.rex.resume(tab.blockId), now.owner, {
+        const user = await piReply(await this.rex.resume(tab.blockId), now.owner, {
           role: "user",
           since,
         });
@@ -229,21 +232,25 @@ export class Manager {
     throw new Error("Send not confirmed; inspect the worker before retrying");
   }
 
-  async resolveReply(tab: Tab, status?: Status, chosen?: string, latest = true): Promise<Reply> {
-    const journal = this.journal(tab);
-    const name = chosen ?? (latest ? (await journalNames(journal)).at(-1) : undefined);
-    const hook = name ? await fromJournal(journal, name) : undefined;
-    if (hook) return hook;
+  async resolveReply(tab: Tab, status?: Status): Promise<Reply & { failed?: boolean }> {
     if (tab.kind === "pi") {
-      const text = await legacyPi(await this.rex.resume(tab.blockId), status?.owner, {
+      const text = await piReply(await this.rex.resume(tab.blockId), status?.owner, {
         until: status ? Date.parse(status.updated_at) : undefined,
       });
       if (text) return { text, source: "pi-transcript" };
+    } else if (tab.kind === "claude") {
+      const reply = await claudeReply(await this.rex.resume(tab.blockId), status?.owner);
+      if (reply) return { text: reply.text, source: "claude-transcript", failed: reply.error };
+    } else if (tab.kind === "codex") {
+      const child = await this.rex.child(tab.blockId);
+      const since = child && (await this.rex.started(child.pid));
+      const text = child && since !== undefined && (await codexReply(child.cwd, since));
+      if (text) return { text, source: "codex-rollout" };
     }
     try {
       const text = await this.rex.format(tab.blockId);
       return {
-        text: `[Rex terminal fallback — no matching worker reply]\n\n${text}`,
+        text: `[Rex terminal fallback — no transcript for this worker]\n\n${text}`,
         source: "terminal",
       };
     } catch {
@@ -281,8 +288,9 @@ export class Watcher {
   private exited = new Set<string>();
   private blocked = new Map<string, number>();
   private saved = new Map<string, Checkpoint>();
-  private cursors = new Map<string, string>();
-  private incarnations = new Map<string, string>();
+  private failures = new Map<string, { owner?: number; count: number }>();
+  private resumes = new Map<string, NodeJS.Timeout>();
+  private signal?: AbortSignal;
 
   constructor(
     private manager: Manager,
@@ -291,11 +299,7 @@ export class Watcher {
     checkpoints: Checkpoint[] = [],
     private readonly realert = alert,
   ) {
-    for (const entry of checkpoints) {
-      this.saved.set(entry.blockId, entry);
-      if (entry.cursor) this.cursors.set(entry.blockId, entry.cursor);
-      if (entry.incarnation) this.incarnations.set(entry.blockId, entry.incarnation);
-    }
+    for (const entry of checkpoints) this.saved.set(entry.blockId, entry);
   }
 
   private add(fn: () => Promise<void>) {
@@ -341,7 +345,7 @@ export class Watcher {
       this.exited.delete(block);
     }
     if (!reconcile) return;
-    for (const [block, tab] of this.tabs) {
+    for (const block of this.tabs.keys()) {
       const status = await this.manager.rex.status(block);
       const exit = status ? undefined : await this.manager.rex.exit(block);
       const previous = this.statuses.get(block);
@@ -357,55 +361,48 @@ export class Watcher {
         this.statuses.delete(block);
         this.blocked.delete(block);
       }
-      if (
-        !this.cursors.has(block) &&
-        !previous &&
-        (status?.state === "done" || exit !== undefined)
-      ) {
-        const last = (await journalNames(this.manager.journal(tab))).at(-1);
-        if (last) this.cursors.set(block, last);
-      }
     }
   }
 
-  private async report(block: string, status: Status, reminder = false, consume = false) {
+  private resume(block: string, status: Status, delay: number) {
+    clearTimeout(this.resumes.get(block));
+    const timer = setTimeout(() => {
+      this.resumes.delete(block);
+      const tab = this.tabs.get(block);
+      const now = this.statuses.get(block);
+      if (this.signal?.aborted || !tab || now?.updated_at !== status.updated_at) return;
+      this.manager
+        .send(tab.n, "continue", this.signal)
+        .catch((error: unknown) =>
+          this.warn(error instanceof Error ? error.message : "Worker continue failed"),
+        );
+    }, delay);
+    timer.unref();
+    this.resumes.set(block, timer);
+  }
+
+  private async report(block: string, status: Status, reminder = false, alive = true) {
     const tab = unique(await this.manager.tabs()).find((entry) => entry.blockId === block);
     if (!tab) return;
-    let entry: string | undefined;
-    if (consume) {
-      const journal = this.manager.journal(tab);
-      const old = this.cursors.get(block) ?? "";
-      for (const name of (await journalNames(journal)).filter((name) => name > old)) {
-        this.cursors.set(block, name);
-        const latest = this.incarnations.get(block);
-        const stamped = (await fromJournal(journal, name))?.incarnation;
-        if (stamped && latest && incarnationStart(stamped) < incarnationStart(latest)) continue;
-        if (stamped) this.incarnations.set(block, stamped);
-        entry = name;
-        break;
-      }
-    }
-    const reply = await this.manager.resolveReply(tab, status, entry, !consume);
-    const checkpoint = {
-      blockId: block,
-      signature: signature(status),
-      at: Date.now(),
-      cursor: this.cursors.get(block),
-      incarnation: this.incarnations.get(block),
-    };
+    const { failed, ...reply } = await this.manager.resolveReply(tab, status);
+    const checkpoint = { blockId: block, signature: signature(status), at: Date.now() };
     this.saved.set(block, checkpoint);
-    if (reply.outcome?.kind === "transient") return;
+    let state = status.state;
+    let kind = status.kind;
+    let reason = status.msg;
+    if (alive && !reminder && (state === "error" || (state === "done" && failed))) {
+      const owner = status.owner?.pid;
+      const previous = this.failures.get(block);
+      const count = previous && previous.owner === owner ? previous.count + 1 : 1;
+      this.failures.set(block, { owner, count });
+      if (count < restartLimit) return this.resume(block, status, restartDelay(count));
+      this.failures.delete(block);
+      state = "blocked";
+      kind = "restart_limit";
+      reason = `Run failed ${count} consecutive times; automatic continue stopped and the task is not finished. It needs a decision before it continues. Last error: ${status.msg ?? reply.text.split("\n")[0]}`;
+    } else if (state === "done") this.failures.delete(block);
     const report = await saveReport(this.manager.reports(tab), reply, status.updated_at);
-    const restarted = reply.outcome?.kind === "blocked";
-    this.emit({
-      worker: worker(tab, restarted ? "blocked" : status.state),
-      state: restarted ? "blocked" : status.state,
-      kind: restarted ? "restart_limit" : status.kind,
-      reason: restarted ? report.text : status.msg,
-      reminder,
-      report,
-      checkpoint,
-    });
+    this.emit({ worker: worker(tab, state), state, kind, reason, reminder, report, checkpoint });
   }
 
   private async transition(block: string, status: Status) {
@@ -420,8 +417,7 @@ export class Watcher {
       (status.state !== "blocked" || (old.kind === status.kind && old.msg === status.msg))
     )
       return;
-    if (saved?.signature !== signature(status))
-      await this.report(block, status, false, status.state === "done");
+    if (saved?.signature !== signature(status)) await this.report(block, status);
     if (status.state === "blocked")
       this.blocked.set(block, (this.saved.get(block)?.at ?? Date.now()) + this.realert);
   }
@@ -432,11 +428,12 @@ export class Watcher {
     this.blocked.delete(block);
     const state = finalState(code);
     if (this.statuses.get(block)?.state === state) return;
-    await this.report(block, {
-      state,
-      msg: `child exited (${code})`,
-      updated_at: new Date().toISOString(),
-    });
+    await this.report(
+      block,
+      { state, msg: `child exited (${code})`, updated_at: new Date().toISOString() },
+      false,
+      false,
+    );
   }
 
   private async event(event: RexEvent) {
@@ -455,6 +452,7 @@ export class Watcher {
   }
 
   async run(signal: AbortSignal) {
+    this.signal = signal;
     try {
       while (!signal.aborted) {
         try {
@@ -482,6 +480,8 @@ export class Watcher {
       }
     } finally {
       clearTimeout(this.clock);
+      for (const timer of this.resumes.values()) clearTimeout(timer);
+      this.resumes.clear();
     }
   }
 }

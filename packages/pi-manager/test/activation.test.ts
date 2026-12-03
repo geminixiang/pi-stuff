@@ -6,7 +6,7 @@ import activate from "../extensions/index.ts";
 
 type Entry = { type: "custom"; customType: string; data: unknown };
 
-function harness(role?: string) {
+function harness() {
   const hooks = new EventEmitter();
   const events = new EventEmitter();
   const flags: string[] = [];
@@ -24,7 +24,7 @@ function harness(role?: string) {
     events,
     on: hooks.on.bind(hooks),
     registerFlag: (name: string) => flags.push(name),
-    getFlag: (name: string) => (name === "role" ? role : undefined),
+    getFlag: () => undefined,
     registerTool: ({ name }: { name: string }) => tools.push(name),
     registerCommand(name: string, spec: { handler: typeof command }) {
       assert.equal(name, "manager");
@@ -82,13 +82,10 @@ test("manager mode is off by default, changes in place, and follows the session 
   await assert.rejects(app.run("invalid"), /Use \/manager/);
 });
 
-test("a launcher-assigned worker cannot activate manager mode or inherit it", async () => {
-  const worker = harness("worker");
-  await worker.start([{ type: "custom", customType: "pi-manager-enabled", data: true }]);
-  assert.deepEqual(worker.flags, ["role"]);
-  assert.deepEqual(worker.roles, ["worker"]);
-  assert.deepEqual(worker.tools, []);
-  assert.equal(worker.guidelines().length, 1);
-  await assert.rejects(worker.run("on"), /launcher-assigned role/);
-  await assert.rejects(harness("manager").start(), /Expected --role worker/);
+test("no launch role exists: every session is an ordinary agent until /manager on", async () => {
+  const plain = harness();
+  await plain.start([]);
+  assert.deepEqual(plain.flags, []);
+  assert.deepEqual(plain.roles, [undefined]);
+  assert.deepEqual(plain.guidelines(), []);
 });
