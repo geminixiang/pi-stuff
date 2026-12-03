@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, on } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
@@ -116,7 +116,6 @@ test("manager scopes colliding numbers and refuses foreign and ambiguous targets
     (await second.list()).map((worker) => worker.blockId),
     [b],
   );
-  await assert.rejects(manager.adopt({ n: 2, blockId: b, kind: "shell" }), /unmanaged legacy/);
   await assert.rejects(manager.send(2, "hello"), /not uniquely owned/);
   rex.states.set(a, record("idle", 1));
   assert.equal(await manager.send(1, "test。"), "working");
@@ -168,9 +167,9 @@ test("watcher consumes distinct complete replies, deduplicates and re-alerts blo
     rex.push(a, "done", 6);
     await until(() => notices.length === 2);
     assert.equal(notices[0].worker.taskId, 16);
-    assert.match(await readFile(notices[0].report.path, "utf8"), /^first\n/);
-    assert.equal((await readFile(notices[0].report.path, "utf8")).split("\n").length, 302);
-    assert.equal(notices[1].report.text, "second");
+    assert.match(notices[0].reply.text, /^first\n/);
+    assert.equal(notices[0].reply.text.split("\n").length, 302);
+    assert.equal(notices[1].reply.text, "second");
     rex.push(a, "blocked", 7);
     await until(() => notices.some((notice) => notice.reminder));
     const seen = notices.length;
@@ -202,7 +201,8 @@ test("reports clearly mark fallback and resolve the exact Pi transcript entry", 
   const manager = new Manager(rex, owner, dir);
   const fallback = await manager.reply(1);
   assert.equal(fallback.source, "terminal");
-  assert.match(await readFile(fallback.path, "utf8"), /^\[Rex terminal fallback[\s\S]*終/);
+  assert.match(fallback.text, /^\[Rex terminal fallback[\s\S]*終/);
+  await assert.rejects(readdir(join(dir, "manager")), { code: "ENOENT" });
   const session = "00000000-0000-0000-0000-000000000001";
   const project = join(dir, "pi");
   await mkdir(project);

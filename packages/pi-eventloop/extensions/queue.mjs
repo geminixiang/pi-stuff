@@ -15,7 +15,7 @@ function append(file, record) {
 }
 
 export function enqueue(event, file = queuePath()) {
-  if (!event.id || !event.content || !["work", "card", "micro"].includes(event.kind))
+  if (!event.id || !event.content || event.kind !== "work")
     throw new Error("Expected id, kind and content");
   append(file, { event, readyAt: Date.now() });
 }

@@ -4,9 +4,6 @@
   "private": true,
   "description": "Durable background event loop for the Rex manager in Pi",
   "license": "MIT",
-  "bin": {
-    "pi-eventloop": "./extensions/enqueue.mjs"
-  },
   "files": [
     "extensions",
     "README.md"

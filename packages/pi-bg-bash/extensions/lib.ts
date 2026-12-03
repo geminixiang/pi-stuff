@@ -268,7 +268,7 @@ export function statusText(running: (JobInfo & { notifyOn?: string })[], now: nu
     }
   }
   if (scheduled) parts.push(`${scheduled} scheduled`);
-  return `Background: ${parts.join(" · ")} | /bg`;
+  return `Background: ${parts.join(" · ")}`;
 }
 
 function shellWords(command: string): string[] {

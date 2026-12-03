@@ -88,10 +88,6 @@ export function tag(owner: string, n: number, kind: Kind, taskId?: number): stri
   return `${prefix}${owner}:${n}:${kind}:${taskId ?? "-"}`;
 }
 
-export function managed(label: string): boolean {
-  return label.startsWith("pi-manager:");
-}
-
 export function tabs(snapshot: View, owner: string): Tab[] {
   const scope = `${prefix}${owner}:`;
   const result: Tab[] = [];
@@ -118,12 +114,6 @@ export function tabs(snapshot: View, owner: string): Tab[] {
     }
   }
   return result;
-}
-
-export function terminalInView(snapshot: View, id: string) {
-  return snapshot.windows
-    .flatMap((window) => window.layers.flatMap((layer) => layer.blocks))
-    .find((item) => item.block_id === id && item.creator_name === terminal);
 }
 
 export class Rex {
@@ -216,14 +206,6 @@ export class Rex {
     );
     if (result.block_ids.length !== 1) throw new Error("Rex did not return one worker block");
     return result.block_ids[0];
-  }
-
-  async label(block: string, label: string) {
-    await this.api(revision, "session.set_block_label", { block_id: block, label });
-  }
-
-  async rename(window: string, label: string) {
-    await this.command(["window", "rename", "-s", this.session, window, label]);
   }
 
   async close(block: string) {

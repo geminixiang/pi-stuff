@@ -22,17 +22,13 @@ function harness(t: TestContext) {
   const hooks = new EventEmitter();
   const events = new EventEmitter();
   const messages: string[] = [];
-  const widgets: string[][] = [];
   let complete = (_ids: string[]) => {};
   const state = { idle: true, waiting: false, draft: "", tools: ["read"] };
   const ctx = {
     hasUI: true,
     isIdle: () => state.idle,
     hasPendingMessages: () => state.waiting,
-    ui: {
-      getEditorText: () => state.draft,
-      setWidget: (_name: string, lines: string[]) => widgets.push(lines),
-    },
+    ui: { getEditorText: () => state.draft },
   };
   const pi = {
     events,
@@ -64,7 +60,6 @@ function harness(t: TestContext) {
     ctx,
     state,
     messages,
-    widgets,
     post,
     complete: (ids: string[]) => complete(ids),
     tick: () => t.mock.timers.tick(100),
@@ -78,13 +73,12 @@ test("manager gates intake, serves drafts and queued human turns first, and ackn
   h.hooks.emit("session_start", {}, h.ctx);
   assert.equal(h.post(work("ignored")), false);
   for (let i = 0; i < 6; i++) enqueue(work(`work-${i}`), h.file);
-  enqueue({ id: "card", kind: "card", content: "A card" }, h.file);
   h.tick();
   assert.equal(h.messages.length, 0);
   h.events.emit("pi-stuff:role", { role: "manager" });
   h.state.draft = "unsent";
   h.tick();
-  assert.equal(h.widgets.length, 0);
+  assert.equal(h.messages.length, 0);
   h.state.draft = "";
   h.state.waiting = true;
   h.tick();
@@ -92,10 +86,9 @@ test("manager gates intake, serves drafts and queued human turns first, and ackn
   h.state.waiting = false;
   h.hooks.emit("input", {});
   h.tick();
-  assert.deepEqual(h.widgets, [["A card"]]);
   assert.equal(h.messages.length, 1);
   assert.ok(h.messages[0].includes("work-4"));
-  assert.ok(!h.messages[0].includes("work-5") && !h.messages[0].includes("A card"));
+  assert.ok(!h.messages[0].includes("work-5"));
   h.complete(["work-0", "work-5", "unknown"]);
   assert.equal(pending(h.file).length, 6);
   h.hooks.emit("agent_settled", { aborted: false });
@@ -107,7 +100,7 @@ test("manager gates intake, serves drafts and queued human turns first, and ackn
   assert.equal(pending(h.file).length, 5);
 });
 
-test("aborted runs remain pending, and microtasks yield to older work after the cap", (t) => {
+test("aborted runs remain pending", (t) => {
   const h = harness(t);
   h.events.emit("pi-stuff:role", { role: "manager" });
   h.hooks.emit("session_start", {}, h.ctx);
@@ -119,24 +112,6 @@ test("aborted runs remain pending, and microtasks yield to older work after the 
     pending(h.file).map((row) => row.id),
     ["one"],
   );
-  t.mock.timers.tick(1000);
-  h.post(work("older"));
-  const ran: string[] = [];
-  h.events.on("pi-stuff:eventloop:microtask", (event: Event) => {
-    ran.push(event.id);
-    h.post({ kind: "micro", id: `micro-${ran.length}`, content: "next" });
-  });
-  h.post({ kind: "micro", id: "micro-0", content: "first" });
-  assert.ok(pending(h.file).some((event) => event.id === "micro-0"));
-  h.complete(["one"]);
-  h.hooks.emit("agent_settled", { aborted: false });
-  assert.deepEqual(ran, ["micro-0", "micro-1", "micro-2"]);
-  assert.deepEqual(
-    pending(h.file).map((row) => row.id),
-    ["older", "micro-3"],
-  );
-  h.tick();
-  assert.match(h.messages.at(-1)!, /older/);
 });
 
 test("retry eligibility does not block ready work, and a late ack wins over retry", (t) => {
@@ -163,28 +138,6 @@ test("retry eligibility does not block ready work, and a late ack wins over retr
   assert.deepEqual(
     pending(h.file).map((event) => event.id),
     ["ready"],
-  );
-});
-
-test("microtasks accepted during a turn still run after that turn aborts", (t) => {
-  const h = harness(t);
-  h.hooks.emit("session_start", {}, h.ctx);
-  h.events.emit("pi-stuff:role", { role: "manager" });
-  h.post(work("interrupted"));
-  h.tick();
-  h.post({ id: "durable", kind: "micro", content: "deferred callback" });
-  h.hooks.emit("agent_settled", { aborted: true });
-  assert.deepEqual(
-    pending(h.file).map((event) => event.id),
-    ["durable", "interrupted"],
-  );
-  const ran: string[] = [];
-  h.events.on("pi-stuff:eventloop:microtask", (event: Event) => ran.push(event.id));
-  h.tick();
-  assert.deepEqual(ran, ["durable"]);
-  assert.deepEqual(
-    pending(h.file).map((event) => event.id),
-    ["interrupted"],
   );
 });
 
@@ -221,11 +174,12 @@ test("backlog summaries acknowledge only the represented ready work, after settl
   const h = harness(t);
   h.hooks.emit("session_start", {}, h.ctx);
   h.events.emit("pi-stuff:role", { role: "manager" });
-  const github = Array.from({ length: 23 }, (_, i) => work("github:" + i));
+  const github = Array.from({ length: 23 }, (_, i) => ({
+    ...work("github:" + i),
+    source: "github-notification",
+  }));
   for (const event of github) h.post(event);
   h.post({ ...work("other"), source: "other" });
-  h.post({ ...work("micro"), kind: "micro" });
-  h.post(work("github:behind-micro"));
   h.tick();
   const [summary, other] = JSON.parse(h.messages[0].split("\n").at(-1)!);
   assert.equal(summary.source, "github-notification");
@@ -235,10 +189,10 @@ test("backlog summaries acknowledge only the represented ready work, after settl
     github.map(({ id }) => id),
   );
   assert.equal(other.id, "other");
-  h.post(work("github:late"));
-  h.complete([summary.id, "github:0", "github:late", "github:behind-micro"]);
+  h.post({ ...work("github:late"), source: "github-notification" });
+  h.complete([summary.id, "github:0", "github:late"]);
   h.hooks.emit("agent_settled", { aborted: true });
-  assert.equal(pending(h.file).length, 27);
+  assert.equal(pending(h.file).length, 25);
   t.mock.timers.tick(1000);
   const retrySummary = h.messages
     .flatMap((message) => JSON.parse(message.split("\n").at(-1)!))
@@ -260,6 +214,8 @@ test("a resent event ID keeps its first delivery, before and after acknowledgeme
   ack(["same"], h.file);
   enqueue({ id: "same", kind: "work", content: "third" }, h.file);
   assert.deepEqual(pending(h.file), []);
+  for (const kind of ["card", "micro"])
+    assert.throws(() => enqueue({ id: kind, kind, content: kind }, h.file), /Expected/);
 });
 
 test("unacknowledged work backs off exponentially, then blocks and wakes the manager once", (t) => {

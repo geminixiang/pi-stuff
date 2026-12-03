@@ -9,10 +9,6 @@ export interface Reply {
   text: string;
   source: ReplySource;
 }
-export interface Report extends Reply {
-  path: string;
-  at: string;
-}
 export type Journal =
   | { session: string; entry: string }
   | { text: string; source: "stop-hook" | "agy-stream" };
@@ -203,21 +199,4 @@ export async function piReply(
   ).flat();
   if (files.length !== 1) return;
   return optionalFile(() => readPi(files[0], { ...options, session: id }));
-}
-
-export async function saveReport(dir: string, reply: Reply, at: string): Promise<Report> {
-  const path = await privateWrite(dir, `${stamp()}-${reply.source}.md`, reply.text);
-  return { ...reply, path, at };
-}
-
-export async function lastReport(dir: string): Promise<Report | undefined> {
-  const name = (await names(dir, ".md")).at(-1);
-  if (!name) return;
-  const path = join(dir, name);
-  const at = new Date(Number(name.split("-")[0])).toISOString();
-  const source = (
-    ["pi-transcript", "stop-hook", "agy-stream", "terminal", "unavailable"] as const
-  ).find((item) => name.endsWith(`-${item}.md`));
-  if (!source) return;
-  return { path, at, source, text: await readFile(path, "utf8") };
 }

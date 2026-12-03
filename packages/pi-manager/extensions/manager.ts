@@ -1,28 +1,18 @@
 import { realpath, stat } from "node:fs/promises";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   blockPattern,
-  managed,
   Rex,
   tabs as owned,
   tag,
-  terminalInView,
   type Kind,
   type RexEvent,
   type Status,
   type Tab,
 } from "./rex.ts";
-import {
-  fromJournal,
-  journalNames,
-  lastReport,
-  piReply,
-  saveReport,
-  type Reply,
-  type Report,
-} from "./replies.ts";
+import { fromJournal, journalNames, piReply, type Reply } from "./replies.ts";
 import { launchCommand, lineWorker, workerJournal } from "./worker.ts";
 
 export type Worker = Omit<Tab, "windowId"> & { state: string };
@@ -31,7 +21,7 @@ export interface Notice {
   state: string;
   kind?: string;
   reason?: string;
-  report: Report;
+  reply: Reply;
   reminder: boolean;
   checkpoint: Checkpoint;
 }
@@ -46,7 +36,6 @@ const reportable = new Set(["done", "blocked", "error"]);
 const bootable = new Set(["idle", "done", "error"]);
 const alert = 5 * 60_000;
 const finalState = (code: number) => (code === 0 ? "done" : "error");
-const id = (block: string) => block.slice(6);
 
 function unique(tabs: Tab[]) {
   const counts = new Map<number, number>();
@@ -59,21 +48,16 @@ function worker({ windowId: _window, ...tab }: Tab, state: string): Worker {
 }
 
 export class Manager {
-  readonly root: string;
   constructor(
     readonly rex: Rex,
     readonly owner: string,
     private readonly agentDir = getAgentDir(),
   ) {
     if (!blockPattern.test(owner)) throw new Error("A full Rex manager pane ID is required");
-    this.root = resolve(agentDir, "manager", id(owner));
   }
 
   journal(tab: Tab) {
     return workerJournal(this.agentDir, tab.blockId);
-  }
-  reports(tab: Tab) {
-    return join(this.root, "reports", id(tab.blockId));
   }
   async view() {
     return this.rex.snapshot();
@@ -136,35 +120,6 @@ export class Manager {
     if (!label.trim() || name.length > 128 || /\p{Cc}/u.test(name))
       throw new Error("Invalid Rex window label");
     return name;
-  }
-
-  async adopt(args: { n: number; blockId: string; kind: Kind; taskId?: number }) {
-    const view = await this.view();
-    if (owned(view, this.owner).some((tab) => tab.n === args.n))
-      throw new Error(`Tab ${args.n} already exists`);
-    const match = terminalInView(view, args.blockId);
-    if (
-      !match ||
-      args.blockId === this.owner ||
-      managed(match.label) ||
-      match.label.startsWith("manager:block:")
-    ) {
-      throw new Error(
-        "Provide the full ID of a verified unmanaged legacy terminal in this session",
-      );
-    }
-    await this.rex.label(args.blockId, tag(this.owner, args.n, args.kind, args.taskId));
-    return this.current(await this.tab(args.n));
-  }
-
-  async rename(n: number, label: string) {
-    const tab = await this.tab(n);
-    const window = (await this.view()).windows.find((entry) => entry.window_id === tab.windowId);
-    if (!window || window.layers.flatMap((layer) => layer.blocks).length !== 1) {
-      throw new Error("Refusing to rename a shared window");
-    }
-    await this.rex.rename(tab.windowId, this.windowLabel(n, label));
-    return this.current(await this.tab(n));
   }
 
   async close(n: number) {
@@ -250,19 +205,7 @@ export class Manager {
   }
 
   async reply(n: number) {
-    const tab = await this.tab(n);
-    const previous = await lastReport(this.reports(tab));
-    const resolved = await this.resolveReply(tab);
-    if (previous?.text.trimEnd() === resolved.text.trimEnd() && previous.source === resolved.source)
-      return previous;
-    if (
-      previous &&
-      (resolved.source === "terminal" || resolved.source === "unavailable") &&
-      previous.source !== "terminal" &&
-      previous.source !== "unavailable"
-    )
-      return previous;
-    return saveReport(this.reports(tab), resolved, new Date().toISOString());
+    return this.resolveReply(await this.tab(n));
   }
 }
 
@@ -380,7 +323,6 @@ export class Watcher {
       if (entry) this.cursors.set(block, entry);
     }
     const reply = await this.manager.resolveReply(tab, status, entry, !consume);
-    const report = await saveReport(this.manager.reports(tab), reply, status.updated_at);
     const checkpoint = {
       blockId: block,
       signature: signature(status),
@@ -410,7 +352,7 @@ export class Watcher {
       kind: status.kind,
       reason,
       reminder,
-      report,
+      reply,
       checkpoint,
     });
   }

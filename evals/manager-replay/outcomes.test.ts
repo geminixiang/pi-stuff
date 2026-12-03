@@ -159,8 +159,8 @@ test("a plain Pi worker reports completion from its own session file", async (t)
   w.rex.push("done", 100);
   await until(() => w.notices.length === 1);
   assert.equal(w.notices[0].state, "done");
-  assert.equal(w.notices[0].report.source, "pi-transcript");
-  assert.equal(w.notices[0].report.text, "migration finished");
+  assert.equal(w.notices[0].reply.source, "pi-transcript");
+  assert.equal(w.notices[0].reply.text, "migration finished");
 });
 
 test("a provider error in the session becomes an error event, and nothing is resumed", async (t) => {
@@ -209,5 +209,5 @@ test("a restarted worker is read from its own session, and late events from the 
   await until(() => w.notices.length === 1);
   await wait(40);
   assert.equal(w.notices.length, 1);
-  assert.equal(w.notices[0].report.text, "new process: finished");
+  assert.equal(w.notices[0].reply.text, "new process: finished");
 });
