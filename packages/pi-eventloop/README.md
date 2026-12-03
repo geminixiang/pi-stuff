@@ -10,4 +10,6 @@ A backlog digest reduces scheduling overhead without discarding the individual e
 
 The scheduler waits for Pi to settle and leaves the editor alone while a draft exists. It does not preempt an in-flight request.
 
+With `/manager on` the loop also reads the manager subscription of [mgrd](../mgrd). Its purpose is to stop interrupting the user: only urgent events start a turn (or steer into a running one). General and low events are added to the session without starting a turn, so the next natural turn, a user prompt or an urgent event, carries them; the status line counts them until then. Events are acknowledged once they are handed to Pi. An interrupted or failed turn does not resend them, because they are already in the session. When mgrd is unreachable the status line says so and the loop retries every 10 seconds, launchd's default `ThrottleInterval` before it restarts a crashed job.
+
 This package was tested with Pi 1.7, including its explicit aborted-run signal.

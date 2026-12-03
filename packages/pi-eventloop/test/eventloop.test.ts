@@ -28,7 +28,7 @@ function harness(t: TestContext) {
     hasUI: true,
     isIdle: () => state.idle,
     hasPendingMessages: () => state.waiting,
-    ui: { getEditorText: () => state.draft },
+    ui: { getEditorText: () => state.draft, setStatus: () => {} },
   };
   const pi = {
     events,
@@ -42,7 +42,13 @@ function harness(t: TestContext) {
       complete = (ids) => tool.execute("call", { ids });
     },
   } as unknown as ExtensionAPI;
-  eventloop(pi);
+  eventloop(
+    pi,
+    (_method, _path, signal) =>
+      new Promise((_resolve, reject) =>
+        signal.addEventListener("abort", () => reject(new Error("aborted"))),
+      ),
+  );
   const post = (event: Event) => {
     let accepted = false;
     events.emit("pi-stuff:eventloop:enqueue", {

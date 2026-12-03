@@ -25,22 +25,32 @@ for (const scenario of scenarios.filter(({ inbox }) => inbox))
     const hooks = new EventEmitter();
     let batch;
     let ack;
-    eventloop({
-      events: bus,
-      on: hooks.on.bind(hooks),
-      registerTool: ({ execute }) => {
-        ack = (ids) => execute("call", { ids });
+    eventloop(
+      {
+        events: bus,
+        on: hooks.on.bind(hooks),
+        registerTool: ({ execute }) => {
+          ack = (ids) => execute("call", { ids });
+        },
+        getActiveTools: () => [],
+        setActiveTools() {},
+        sendMessage: ({ content }) => {
+          batch = JSON.parse(content.split("\n").at(-1));
+        },
       },
-      getActiveTools: () => [],
-      setActiveTools() {},
-      sendMessage: ({ content }) => {
-        batch = JSON.parse(content.split("\n").at(-1));
-      },
-    });
+      (_method, _path, signal) =>
+        new Promise((_resolve, reject) =>
+          signal.addEventListener("abort", () => reject(new Error("aborted"))),
+        ),
+    );
     hooks.emit(
       "session_start",
       {},
-      { isIdle: () => true, hasPendingMessages: () => false, ui: { getEditorText: () => "" } },
+      {
+        isIdle: () => true,
+        hasPendingMessages: () => false,
+        ui: { getEditorText: () => "", setStatus() {} },
+      },
     );
     bus.emit("pi-stuff:role", { role: "manager" });
     for (const event of await inboxEvents(join(dir, "seen"), scenario.inbox)) {

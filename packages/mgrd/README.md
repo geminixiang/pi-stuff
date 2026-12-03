@@ -11,6 +11,12 @@ The manager's local event store. External events reach the manager through one i
 - mgrd is the only process that opens the database. Readers go through mgrd, which keeps a single writer and lets WAL serve inspection with the `sqlite3` shell.
 - Binary mode, batches and authentication are not accepted: no connector sends them and the socket is loopback only. Bridges translate facts and do not classify events; priority belongs to the subscriber.
 
+## Subscription
+
+The manager is the only subscriber, with one cursor. `GET /subscriptions/manager/events` waits until there are events after the cursor and returns each with a level; `POST /subscriptions/manager/ack` with `{"seq": n}` moves the cursor. A new database starts the cursor after the events already stored, so a fresh subscriber is not flooded with history.
+
+Levels come from rules, not from bridges. `PUT /subscriptions/manager/rules` stores a list of `{"level": "urgent" | "general" | "low", "filter": …}` where the filter uses the [CloudEvents Subscriptions](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md#3241-filter-dialects) dialects `exact`, `prefix`, `all` and `any` over context and extension attributes. The first matching rule wins and anything else is general, so an unexpected event is never silenced. Rules are local data in `state.db` because they name the user's own channels; they are not part of this repository. Rules are evaluated in code when events are read; the other dialects have no use yet.
+
 ## Run as a launch agent (macOS)
 
 ```xml
