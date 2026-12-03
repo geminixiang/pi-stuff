@@ -8,6 +8,6 @@ Work delivered without acknowledgement is retried with exponential backoff and s
 
 A backlog digest reduces scheduling overhead without discarding the individual entries. Its acknowledgement is scoped to the delivered snapshot so a manager cannot accidentally clear work that arrived during the turn.
 
-The scheduler waits for Pi to settle and leaves the editor alone while a draft exists. It does not preempt an in-flight request. Cards use a widget instead of model context; a headless client does not consume cards. Microtasks use the same durable intake and run as synchronous extension callbacks; tasks that need more time should enqueue normal work so the manager can yield.
+The scheduler waits for Pi to settle and leaves the editor alone while a draft exists. It does not preempt an in-flight request.
 
 This package was tested with Pi 1.7, including its explicit aborted-run signal.

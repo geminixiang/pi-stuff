@@ -941,7 +941,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           content: [
             {
               type: "text" as const,
-              text: `Waiting for approval of ${job.id} (${reason}): ${job.command}\nNothing has been run. Approve with bash_bg_approve or /bg approve ${job.id}. Deny with /bg deny ${job.id}.`,
+              text: `Waiting for approval of ${job.id} (${reason}): ${job.command}\nNothing has been run. Approve or deny with bash_bg_approve.`,
             },
           ],
           details: { id: job.id, state: job.state, approval: "pending" as const },
@@ -1323,43 +1323,6 @@ export function createBgBash(options: BgBashOptions = {}) {
           ],
           details: { id: job.id, pid: job.pid, state, approval: "approve" },
         };
-      },
-    });
-
-    pi.registerCommand("bg", {
-      description:
-        "Background bash jobs: /bg [list|all] | /bg log <id> | /bg kill <id|all> | /bg approve <id> | /bg deny <id>",
-      handler: async (args, ctx) => {
-        lastCtx = ctx;
-        const [sub = "list", arg] = args.trim().split(/\s+/).filter(Boolean);
-        let text: string;
-        if (sub === "list") text = output(undefined, 0);
-        else if (sub === "all") text = output(undefined, 0, true);
-        else if (sub === "log" && arg)
-          text = jobs.has(arg) ? output(arg, OUTPUT_DEFAULT_LINES) : `No background job ${arg}`;
-        else if (sub === "kill" && arg) {
-          const killed = killTargets(arg)
-            .filter((j) => kill(j))
-            .map((j) => j.id);
-          text = killed.length ? `Stopping ${killed.join(", ")}` : `Nothing to stop for ${arg}`;
-        } else if ((sub === "approve" || sub === "deny") && arg) {
-          const job = jobs.get(arg);
-          if (!job || job.state !== "waiting_for_approval")
-            text = job ? `Job ${arg} is ${job.state}, not waiting for approval.` : `No background job ${arg}`;
-          else if (sub === "deny") {
-            denyApproval(job);
-            text = `Denied ${job.id}: ${job.command}`;
-          } else {
-            const state = await launchApproved(job);
-            text =
-              state === "running"
-                ? `Approved and started ${job.id} (pid ${job.pid}).`
-                : state === "scheduled"
-                  ? `Approved ${job.id}. It stays scheduled.`
-                  : `Approved ${job.id}.`;
-          }
-        } else text = "Usage: /bg [list|all] | /bg log <id> | /bg kill <id|all> | /bg approve <id> | /bg deny <id>";
-        ctx.ui.notify(text, "info");
       },
     });
   };

@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { Manager, Watcher, type Checkpoint, type Notice } from "./manager.ts";
 import { object } from "./replies.ts";
-import { blockId, blockPattern, kind, Rex, tabNumber } from "./rex.ts";
+import { blockPattern, kind, Rex, tabNumber } from "./rex.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
 const tab = Type.Object({ n: tabNumber });
@@ -89,15 +89,7 @@ export default function (pi: ExtensionAPI) {
 function registerManager(pi: ExtensionAPI, manager: Manager) {
   let active: { controller: AbortController; done: Promise<void> } | undefined;
   let pending = Promise.resolve();
-  const names = [
-    "worker_new",
-    "worker_list",
-    "worker_send",
-    "worker_rename",
-    "worker_close",
-    "worker_adopt",
-    "worker_reply",
-  ];
+  const names = ["worker_new", "worker_list", "worker_send", "worker_close", "worker_reply"];
   function requireActive() {
     if (!active) throw new Error("Manager mode is off");
   }
@@ -114,7 +106,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
   }
 
   function notify(notice: Notice) {
-    const { worker, report, reminder, state, kind, reason, checkpoint } = notice;
+    const { worker, reply, reminder, state, kind, reason, checkpoint } = notice;
     const blocked =
       state === "blocked" && (kind === "permission" || kind === "auth" || kind === "question")
         ? ` (${kind})`
@@ -123,12 +115,12 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     const summary = (
       urgent && reason
         ? reason
-        : report.text.split("\n").find((line) => line.trim() && !line.startsWith("#"))
+        : reply.text.split("\n").find((line) => line.trim() && !line.startsWith("#"))
     )
       ?.trim()
       .replace(/\s+/g, " ")
       .slice(0, 160);
-    const content = `Worker ${worker.n} ${worker.label}: ${reminder ? "still " : ""}${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · report=${report.path} (${report.source})`;
+    const content = `Worker ${worker.n} ${worker.label}: ${reminder ? "still " : ""}${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}`;
     const signature = createHash("sha256").update(checkpoint.signature).digest("hex").slice(0, 16);
     const revision = reminder ? `${signature}:${checkpoint.at}` : signature;
     let accepted = false;
@@ -221,18 +213,6 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     },
   });
   pi.registerTool({
-    name: "worker_rename",
-    label: "Rename worker",
-    description: "Rename an owned worker's window.",
-    parameters: Type.Object({ n: tabNumber, label: Type.String() }),
-    async execute(_id, { n, label }, signal) {
-      return mutate(async () => {
-        signal?.throwIfAborted();
-        return result(await manager.rename(n, label));
-      });
-    },
-  });
-  pi.registerTool({
     name: "worker_close",
     label: "Close worker",
     description: "Close an owned worker's terminal block.",
@@ -245,33 +225,14 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     },
   });
   pi.registerTool({
-    name: "worker_adopt",
-    label: "Adopt worker",
-    description: "Register a verified legacy terminal without restarting it.",
-    parameters: Type.Object({ n: tabNumber, blockId, kind, taskId: Type.Optional(tabNumber) }),
-    async execute(_id, args, signal) {
-      return mutate(async () => {
-        signal?.throwIfAborted();
-        return result(await manager.adopt(args));
-      });
-    },
-  });
-  pi.registerTool({
     name: "worker_reply",
     label: "Worker reply",
     description: "Read the latest full reply or a marked Rex terminal fallback.",
     parameters: tab,
     async execute(_id, { n }) {
       requireActive();
-      const { text: reply, ...report } = await manager.reply(n);
-      return {
-        content: text(
-          Buffer.byteLength(reply) > 32_768
-            ? `Read the full ${report.source} report: ${report.path}`
-            : reply,
-        ),
-        details: report,
-      };
+      const reply = await manager.reply(n);
+      return { content: text(reply.text), details: { source: reply.source } };
     },
   });
   return { start, stop };

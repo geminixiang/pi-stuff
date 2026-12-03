@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import eventloop from "../../packages/pi-eventloop/extensions/index.ts";
-import { pending } from "../../packages/pi-eventloop/extensions/queue.mjs";
+import { pending } from "../../packages/pi-eventloop/extensions/queue.ts";
 import { inboxEvents, inboxMetrics } from "./inbox.mjs";
 import { check } from "./replay.mjs";
 

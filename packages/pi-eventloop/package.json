@@ -4,15 +4,12 @@
   "private": true,
   "description": "Durable background event loop for the Rex manager in Pi",
   "license": "MIT",
-  "bin": {
-    "pi-eventloop": "./extensions/enqueue.mjs"
-  },
   "files": [
     "extensions",
     "README.md"
   ],
   "type": "module",
-  "exports": "./extensions/queue.mjs",
+  "exports": "./extensions/queue.ts",
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts"

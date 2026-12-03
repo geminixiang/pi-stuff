@@ -70,7 +70,7 @@ test("bash_bg returns immediately and notifies with exit code and output", async
   );
   assert.ok(Date.now() - started < 200);
   assert.match(r.content[0].text, /Started bg1/);
-  assert.match(x.status["bg-bash"]!, /^Background: running: bg1 demo \(\d+s uptime\) \| \/bg$/);
+  assert.match(x.status["bg-bash"]!, /^Background: running: bg1 demo \(\d+s uptime\)$/);
   await waitFor(x, () => x.sent.length === 1);
   const { msg, opts } = x.sent[0];
   assert.equal(msg.customType, "bg-bash");
@@ -125,12 +125,9 @@ test("notify:false stays quiet; shutdown kills without notifying", async () => {
   assert.match(list.content[0].text, /bg2 \[killed/);
 });
 
-test("/bg command lists, logs and handles unknown ids", async () => {
+test("no /bg command is registered", async () => {
   const x = harness();
-  await x.h.session_start({}, x.ctx);
-  await x.cmds.bg.handler("", x.ctx);
-  await x.cmds.bg.handler("log nope", x.ctx);
-  assert.deepEqual(x.notes, ["No background jobs.", "No background job nope"]);
+  assert.equal(x.cmds.bg, undefined);
 });
 
 test("helpers", () => {
@@ -158,14 +155,14 @@ test("statusText names each running job with its age", () => {
     startedAt: now - 34 * 60_000,
   };
   const b = { ...base, id: "bg5", command: "npm   run    build", startedAt: now - 5_000 };
-  assert.equal(statusText([a], now), "Background: running: bg3 fer-issues 09Z hourly check (34m uptime) | /bg");
+  assert.equal(statusText([a], now), "Background: running: bg3 fer-issues 09Z hourly check (34m uptime)");
   assert.equal(
     statusText([a, b], now),
-    "Background: 2 running | /bg",
+    "Background: 2 running",
   );
   assert.equal(
     statusText([{ ...a, notifyOn: "EVENT" }], now, 1),
-    "Background: watching: bg3 fer-issues 09Z hourly check (34m uptime) · 1 scheduled | /bg",
+    "Background: watching: bg3 fer-issues 09Z hourly check (34m uptime) · 1 scheduled",
   );
 });
 
@@ -370,7 +367,7 @@ test("scheduled jobs are listed, start later, and can be cancelled", async () =>
   const b = await run(x.tools.bash_bg, { command: "echo never", at: "+1h" }, x.ctx);
   assert.match(a.content[0].text, /Scheduled bg1/);
   assert.match(b.content[0].text, /Scheduled bg2/);
-  assert.match(x.status["bg-bash"]!, /^Background: 2 scheduled \| \/bg$/);
+  assert.match(x.status["bg-bash"]!, /^Background: 2 scheduled$/);
   const list = (await run(x.tools.bash_bg_output, {}, x.ctx)).content[0].text;
   assert.match(list, /bg1 \[scheduled \d{4}-/);
   assert.match((await run(x.tools.bash_bg_kill, { id: "bg2" }, x.ctx)).content[0].text, /bg2/);
