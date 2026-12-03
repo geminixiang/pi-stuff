@@ -15,8 +15,32 @@ export type Chat = { title?: string; network?: string };
 
 export const excerptLimit = 200;
 
+const entities: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+export function plainText(html: string) {
+  return html
+    .replace(/<br\s*\/?>|<\/(p|div|li|blockquote|h\d)>/gi, " ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, name: string) =>
+      name[0] === "#"
+        ? String.fromCodePoint(
+            Number(name[1] === "x" || name[1] === "X" ? `0${name.slice(1)}` : name.slice(1)),
+          )
+        : (entities[name.toLowerCase()] ?? match),
+    );
+}
+
 export function messageEvent(message: Message, chat: Chat | undefined): QueuedEvent {
-  const text = (message.text ?? "").replace(/\s+/g, " ").trim();
+  const text = plainText(message.text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
   const sender = message.isSender ? "me" : (message.senderName ?? message.senderID ?? "unknown");
   return {
     id: `beeper:${message.chatID}:${message.id}`,
