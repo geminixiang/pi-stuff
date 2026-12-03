@@ -4,23 +4,22 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import type { Resume, Status } from "./rex.ts";
 
-export type ReplySource = "pi-transcript" | "stop-hook" | "agy-stream" | "terminal" | "unavailable";
-export type Outcome =
-  | { kind: "transient"; attempt: number; retryAt: string; error: string }
-  | { kind: "blocked"; attempts: number; error: string };
+export const replySources = [
+  "pi-transcript",
+  "claude-transcript",
+  "codex-rollout",
+  "terminal",
+  "unavailable",
+] as const;
+export type ReplySource = (typeof replySources)[number];
 export interface Reply {
   text: string;
   source: ReplySource;
-  outcome?: Outcome;
-  incarnation?: string;
 }
 export interface Report extends Reply {
   path: string;
   at: string;
 }
-export type Journal =
-  | { session: string; entry: string; outcome?: Outcome }
-  | { text: string; source: "stop-hook" | "agy-stream" };
 
 export const restartBackoff = { initialMs: 30_000, multiplier: 2, maximumMs: 600_000 };
 export const restartLimit = 5;
@@ -29,8 +28,6 @@ export const restartDelay = (failures: number) =>
     restartBackoff.initialMs * restartBackoff.multiplier ** (failures - 1),
     restartBackoff.maximumMs,
   );
-export const incarnation = `${Date.now()}-${randomUUID()}`;
-export const incarnationStart = (value: string) => Number(value.split("-", 1)[0]);
 
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -49,33 +46,6 @@ function stamp() {
   return `${Date.now()}-${process.hrtime.bigint().toString().padStart(24, "0")}-${randomUUID()}`;
 }
 
-export function recordReply(dir: string, entry: Journal, from = incarnation) {
-  return privateWrite(dir, `${stamp()}.json`, JSON.stringify({ ...entry, incarnation: from }));
-}
-
-function outcomeOf(value: unknown): Outcome | undefined {
-  if (!object(value) || typeof value.error !== "string") return;
-  if (
-    value.kind === "transient" &&
-    typeof value.attempt === "number" &&
-    typeof value.retryAt === "string"
-  )
-    return {
-      kind: "transient",
-      attempt: value.attempt,
-      retryAt: value.retryAt,
-      error: value.error,
-    };
-  if (value.kind === "blocked" && typeof value.attempts === "number")
-    return { kind: "blocked", attempts: value.attempts, error: value.error };
-}
-
-function describe(outcome: Outcome) {
-  return outcome.kind === "transient"
-    ? `Run ended with a provider error (attempt ${outcome.attempt}/${restartLimit}); the worker resumes automatically at ${outcome.retryAt}. Error: ${outcome.error}`
-    : `Run failed ${outcome.attempts} consecutive times; automatic resume stopped and the task is not finished. It needs a decision before it continues. Last error: ${outcome.error}`;
-}
-
 async function names(dir: string, extension: string) {
   try {
     return (await readdir(dir)).filter((name) => name.endsWith(extension)).sort();
@@ -84,8 +54,6 @@ async function names(dir: string, extension: string) {
     throw error;
   }
 }
-
-export const journalNames = (dir: string) => names(dir, ".json");
 
 function textOf(entry: unknown, role: string) {
   if (
@@ -168,27 +136,7 @@ async function optionalFile<T>(fn: () => Promise<T>) {
   }
 }
 
-export async function fromJournal(dir: string, name: string): Promise<Reply | undefined> {
-  const data = parse(await readFile(join(dir, name), "utf8"));
-  if (!object(data)) return;
-  const stamped = typeof data.incarnation === "string" ? { incarnation: data.incarnation } : {};
-  if (
-    typeof data.text === "string" &&
-    data.text.trim() &&
-    (data.source === "agy-stream" || data.source === "stop-hook")
-  ) {
-    return { text: data.text, source: data.source, ...stamped };
-  }
-  if (typeof data.session !== "string" || typeof data.entry !== "string") return;
-  const outcome = outcomeOf(data.outcome);
-  if (outcome) return { text: describe(outcome), source: "pi-transcript", outcome, ...stamped };
-  const session = data.session;
-  const entry = data.entry;
-  const text = await optionalFile(() => readPi(session, { entry }));
-  if (text !== undefined) return { text, source: "pi-transcript", ...stamped };
-}
-
-export async function legacyPi(
+export async function piReply(
   records: Resume[],
   owner?: Status["owner"],
   options: Parameters<typeof readPi>[1] = {},
@@ -240,9 +188,78 @@ export async function lastReport(dir: string): Promise<Report | undefined> {
   if (!name) return;
   const path = join(dir, name);
   const at = new Date(Number(name.split("-")[0])).toISOString();
-  const source = (
-    ["pi-transcript", "stop-hook", "agy-stream", "terminal", "unavailable"] as const
-  ).find((item) => name.endsWith(`-${item}.md`));
+  const source = replySources.find((item) => name.endsWith(`-${item}.md`));
   if (!source) return;
   return { path, at, source, text: await readFile(path, "utf8") };
+}
+
+async function lines(path: string) {
+  const text = await optionalFile(() => readFile(path, "utf8"));
+  return (text ?? "").split("\n").flatMap((line) => {
+    const value = parse(line);
+    return object(value) ? [value] : [];
+  });
+}
+
+export async function claudeReply(records: Resume[], owner?: Status["owner"]) {
+  const record = records.find(
+    (entry) =>
+      entry.program === "claude" &&
+      (!owner || entry.owner.pid === owner.pid) &&
+      entry.command.includes("--resume"),
+  );
+  const id = record?.command[record.command.indexOf("--resume") + 1];
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return;
+  const root = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
+  const folders = (await optionalFile(() => readdir(root, { withFileTypes: true }))) ?? [];
+  for (const folder of folders.filter((item) => item.isDirectory())) {
+    const entries = await lines(join(root, folder.name, `${id}.jsonl`));
+    const last = entries.findLast(
+      (entry) => entry.type === "assistant" && textOf({ ...entry, type: "message" }, "assistant"),
+    );
+    if (!last) continue;
+    return {
+      text: textOf({ ...last, type: "message" }, "assistant")!,
+      error: last.isApiErrorMessage === true,
+    };
+  }
+}
+
+export async function codexReply(cwd: string, since: number) {
+  const root = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions");
+  const days = [0, 1].map((offset) => {
+    const day = new Date(Date.now() - offset * 86_400_000);
+    return join(
+      root,
+      String(day.getFullYear()),
+      String(day.getMonth() + 1).padStart(2, "0"),
+      String(day.getDate()).padStart(2, "0"),
+    );
+  });
+  const files = (
+    await Promise.all(
+      days.map(async (dir) =>
+        (await names(dir, ".jsonl"))
+          .filter((name) => name.startsWith("rollout-"))
+          .map((name) => join(dir, name)),
+      ),
+    )
+  ).flat();
+  let found: { at: number; text: string } | undefined;
+  for (const file of files) {
+    const entries = await lines(file);
+    const meta = entries.find((entry) => entry.type === "session_meta");
+    if (!object(meta?.payload) || meta.payload.cwd !== cwd) continue;
+    const at = Date.parse(String(meta.payload.timestamp));
+    if (!(at >= since) || (found && found.at > at)) continue;
+    const done = entries.findLast(
+      (entry) =>
+        entry.type === "event_msg" &&
+        object(entry.payload) &&
+        entry.payload.type === "task_complete" &&
+        typeof entry.payload.last_agent_message === "string",
+    );
+    if (done && object(done.payload)) found = { at, text: String(done.payload.last_agent_message) };
+  }
+  return found?.text;
 }

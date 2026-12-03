@@ -36,6 +36,7 @@ const status = Type.Object({
 export type Status = Static<typeof status>;
 const exit = Type.Object({ exit_code: Type.Integer(), error: Type.Optional(Type.String()) });
 const resume = Type.Object({
+  program: Type.Optional(Type.String()),
   command: Type.Array(Type.String()),
   owner: recordOwner,
   reported_at: Type.String(),
@@ -193,6 +194,36 @@ export class Rex {
       "process",
     );
     return result.last_exit?.exit_code;
+  }
+
+  async child(block: string) {
+    const result = await this.method(
+      Type.Object({
+        child: Type.Union([Type.Object({ pid: Type.Integer(), cwd: Type.String() }), Type.Null()]),
+      }),
+      block,
+      "process",
+    );
+    return result.child ?? undefined;
+  }
+
+  started(pid: number) {
+    return new Promise<number | undefined>((done) => {
+      const child = spawn("ps", ["-o", "etime=", "-p", String(pid)], {
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      const out: Buffer[] = [];
+      child.stdout.on("data", (part: Buffer) => out.push(part));
+      child.on("error", () => done(undefined));
+      child.on("close", () => {
+        const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(
+          Buffer.concat(out).toString().trim(),
+        );
+        if (!match) return done(undefined);
+        const [days, hours, minutes, seconds] = match.slice(1).map((part) => Number(part ?? 0));
+        done(Date.now() - (((days * 24 + hours) * 60 + minutes) * 60 + seconds + 1) * 1000);
+      });
+    });
   }
 
   async resume(block: string) {

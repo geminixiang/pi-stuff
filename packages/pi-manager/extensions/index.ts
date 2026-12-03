@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { registerWorkerReply } from "./pi-reply.ts";
 import { isAbsolute, resolve } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -23,17 +22,9 @@ function checkpoints(ctx: ExtensionContext) {
       blockPattern.test(data.blockId) &&
       typeof data.signature === "string" &&
       typeof data.at === "number" &&
-      Number.isFinite(data.at) &&
-      (data.cursor === undefined || typeof data.cursor === "string") &&
-      (data.incarnation === undefined || typeof data.incarnation === "string")
+      Number.isFinite(data.at)
     ) {
-      result.push({
-        blockId: data.blockId,
-        signature: data.signature,
-        at: data.at,
-        cursor: data.cursor,
-        incarnation: data.incarnation,
-      });
+      result.push({ blockId: data.blockId, signature: data.signature, at: data.at });
     }
   }
   return result;
@@ -42,18 +33,6 @@ function checkpoints(ctx: ExtensionContext) {
 const managerKey = "pi-manager-enabled";
 
 export default function (pi: ExtensionAPI) {
-  pi.registerFlag("role", {
-    description: "Launcher-assigned worker identity: worker",
-    type: "string",
-  });
-  registerWorkerReply(pi);
-  const worker = () => pi.getFlag("role") === "worker";
-  pi.on("before_agent_start", (event) => {
-    if (!worker()) return;
-    event.systemPromptOptions.promptGuidelines.push(
-      "You are a worker, not a manager. Work on the assigned task and report to your manager. Do not dispatch workers.",
-    );
-  });
   let enabled = false;
   let controls: ReturnType<typeof registerManager> | undefined;
 
@@ -61,7 +40,7 @@ export default function (pi: ExtensionAPI) {
     enabled = next;
     const stopping: Promise<unknown>[] = [];
     pi.events.emit("pi-stuff:role", {
-      role: next ? "manager" : worker() ? "worker" : undefined,
+      role: next ? "manager" : undefined,
       waitUntil: (done: Promise<unknown>) => stopping.push(done),
     });
     if (next) {
@@ -77,13 +56,10 @@ export default function (pi: ExtensionAPI) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
-    const role = pi.getFlag("role");
-    if (role !== undefined && role !== "" && role !== "worker")
-      throw new Error("Expected --role worker; use /manager on to activate manager mode");
     const entry = ctx.sessionManager
       .getEntries()
       .findLast((entry) => entry.type === "custom" && entry.customType === managerKey);
-    await apply(!role && entry?.type === "custom" && entry.data === true, ctx);
+    await apply(entry?.type === "custom" && entry.data === true, ctx);
   });
   pi.on("session_shutdown", async () => {
     enabled = false;
@@ -94,8 +70,6 @@ export default function (pi: ExtensionAPI) {
     async handler(args, ctx) {
       const action = args.trim();
       if (action && action !== "on" && action !== "off") throw new Error("Use /manager [on|off]");
-      if (action === "on" && (worker() || pi.getFlag("role")))
-        throw new Error("Manager mode requires a session without a launcher-assigned role");
       if (action && enabled !== (action === "on")) {
         const next = action === "on";
         pi.appendEntry(managerKey, next);
