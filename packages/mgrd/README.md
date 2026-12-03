@@ -17,7 +17,7 @@ The manager is the only subscriber, with one cursor. `GET /subscriptions/manager
 
 Levels come from rules, not from bridges. `PUT /subscriptions/manager/rules` stores a list of `{"level": "urgent" | "general" | "low", "filter": …}` where the filter uses the [CloudEvents Subscriptions](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md#3241-filter-dialects) dialects `exact`, `prefix`, `all` and `any` over context and extension attributes. The first matching rule wins and anything else is general, so an unexpected event is never silenced. Rules are local data in `state.db` because they name the user's own channels; they are not part of this repository. Rules are evaluated in code when events are read; the other dialects have no use yet. Change rules through `PUT`, not by editing `state.db`: mgrd is the only writer, and the endpoint validates what it stores.
 
-Filters have no `not`, so exceptions go first. A bridge reports the user's own messages too (`sender` is `me` for Beeper), so a rule list that makes direct messages urgent should start with one that makes the user's own messages low:
+Filters have no `not`, so exceptions go first. A bridge reports the user's own messages too (`sender` is `me` for Beeper), so a rule list that makes direct messages urgent should start with one that makes the user's own messages low, and a bridge failure must be matched before the catch-all for its source, or the outage notice would be silenced:
 
 ```json
 [
@@ -28,6 +28,7 @@ Filters have no `not`, so exceptions go first. A bridge reports the user's own m
       "any": [{ "exact": { "chattype": "single" } }, { "exact": { "mentionsme": true } }]
     }
   },
+  { "level": "urgent", "filter": { "exact": { "type": "com.beeper.bridge.failed" } } },
   { "level": "low", "filter": { "exact": { "source": "beeper" } } }
 ]
 ```
