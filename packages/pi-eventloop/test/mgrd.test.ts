@@ -14,11 +14,12 @@ const pulled = (seq: number, level: Pulled["level"]): Pulled => ({
   event: { id: `e${seq}`, source: "beeper" },
 });
 
-function scripted(batches: Pulled[][]) {
-  const acks: number[] = [];
+function scripted(batches: Pulled[][], failAcks = 0) {
+  const acks: unknown[] = [];
   const transport: Transport = (method, _path, signal, body) => {
     if (method === "POST") {
-      acks.push((JSON.parse(body!) as { seq: number }).seq);
+      if (failAcks-- > 0) return Promise.reject(new Error("ECONNRESET"));
+      acks.push(JSON.parse(body!));
       return Promise.resolve({ status: 204, body: "" });
     }
     const next = batches.shift();
@@ -31,20 +32,24 @@ function scripted(batches: Pulled[][]) {
 }
 
 async function settle() {
-  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
-function harness(t: { after: (fn: () => void) => void }, transport: Transport, idle = true) {
+function harness(
+  t: { after: (fn: () => void) => void },
+  transport: Transport,
+  state = { idle: true },
+) {
   const dir = mkdtempSync(join(tmpdir(), "eventloop-"));
   const saved = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   const hooks = new EventEmitter();
   const events = new EventEmitter();
-  const sent: { type: string; options: unknown }[] = [];
+  const sent: [string, unknown][] = [];
   const status = new Map<string, string | undefined>();
   const ctx = {
     hasUI: true,
-    isIdle: () => idle,
+    isIdle: () => state.idle,
     hasPendingMessages: () => false,
     ui: {
       getEditorText: () => "",
@@ -57,7 +62,7 @@ function harness(t: { after: (fn: () => void) => void }, transport: Transport, i
     setActiveTools: () => {},
     on: hooks.on.bind(hooks),
     sendMessage: ({ customType }: { customType: string }, options: unknown) =>
-      sent.push({ type: customType, options }),
+      sent.push([customType, options]),
     registerTool: () => {},
   } as unknown as ExtensionAPI;
   eventloop(pi, transport);
@@ -79,28 +84,54 @@ test("only urgent events start a turn; general and low wait for the next natural
   ]);
   const h = harness(t, transport);
   await settle();
-  assert.deepEqual(
-    h.sent.map(({ type, options }) => [type, options]),
-    [
-      ["manager-general", { deliverAs: "followUp", triggerTurn: false }],
-      ["manager-low", { deliverAs: "followUp", triggerTurn: false }],
-      ["manager-urgent", { deliverAs: "followUp", triggerTurn: true }],
-    ],
-  );
-  assert.deepEqual(acks, [3, 4]);
+  assert.deepEqual(h.sent, [
+    ["manager-general", { deliverAs: "followUp", triggerTurn: false }],
+    ["manager-low", { deliverAs: "followUp", triggerTurn: false }],
+    ["manager-urgent", { deliverAs: "followUp", triggerTurn: true }],
+  ]);
+  assert.deepEqual(acks, [{ seq: 3 }, { seq: 4, turn: { mode: "turn", events: 1 } }]);
   assert.equal(h.status.get("manager-events"), "events: 1 general · 2 low");
   h.hooks.emit("agent_start", {});
   assert.equal(h.status.get("manager-events"), undefined);
 });
 
 test("an urgent event during a run steers into it", async (t) => {
-  const { transport } = scripted([[pulled(1, "urgent")]]);
-  const h = harness(t, transport, false);
+  const { transport, acks } = scripted([[pulled(1, "urgent")]]);
+  const h = harness(t, transport, { idle: false });
+  h.hooks.emit("agent_start", {});
   await settle();
-  assert.deepEqual(
-    h.sent.map(({ options }) => options),
-    [{ deliverAs: "steer" }],
-  );
+  assert.deepEqual(h.sent, [["manager-urgent", { deliverAs: "steer", triggerTurn: true }]]);
+  assert.deepEqual(acks, [{ seq: 1, turn: { mode: "steer", events: 1 } }]);
+});
+
+test("an urgent event during compaction waits until Pi is idle and is acknowledged only then", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const state = { idle: false };
+  const { transport, acks } = scripted([[pulled(1, "urgent"), pulled(2, "low")]]);
+  const h = harness(t, transport, state);
+  await settle();
+  t.mock.timers.tick(500);
+  await settle();
+  assert.deepEqual([h.sent, acks], [[], []]);
+  state.idle = true;
+  t.mock.timers.tick(100);
+  await settle();
+  assert.deepEqual(h.sent, [
+    ["manager-urgent", { deliverAs: "followUp", triggerTurn: true }],
+    ["manager-low", { deliverAs: "followUp", triggerTurn: false }],
+  ]);
+  assert.deepEqual(acks, [{ seq: 2, turn: { mode: "turn", events: 1 } }]);
+});
+
+test("a failed ack is retried without delivering the same events again", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { transport, acks } = scripted([[pulled(1, "urgent")]], 1);
+  const h = harness(t, transport);
+  await settle();
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.equal(h.sent.length, 1);
+  assert.deepEqual(acks, [{ seq: 1, turn: { mode: "turn", events: 1 } }]);
 });
 
 test("an unreachable mgrd is reported once and retried", async (t) => {
@@ -110,7 +141,7 @@ test("an unreachable mgrd is reported once and retried", async (t) => {
   const controller = new AbortController();
   const done = subscribe(
     controller.signal,
-    () => {},
+    async () => undefined,
     (up) => states.push(up),
     () => {
       calls++;

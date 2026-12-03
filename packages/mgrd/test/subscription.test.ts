@@ -141,3 +141,55 @@ test("a new subscription starts after the events already stored", () => {
   );
   fresh.close();
 });
+
+test("levels are kept as first classified and opened turns are counted per day", () => {
+  const fresh = openStore(":memory:");
+  fresh.setRules([{ level: "low", filter: { exact: { source: "beeper" } } }]);
+  const day = Date.parse("2026-12-03T12:00:00");
+  fresh.add(JSON.stringify(message("a")));
+  fresh.add(JSON.stringify(message("b", { chattype: "single" })));
+  assert.deepEqual(
+    fresh.pending(day).map(({ level }) => level),
+    ["low", "low"],
+  );
+  fresh.setRules([{ level: "urgent", filter: { exact: { chattype: "single" } } }]);
+  assert.deepEqual(
+    fresh.pending(day + 1).map(({ level }) => level),
+    ["low", "low"],
+  );
+  fresh.add(JSON.stringify(message("c", { chattype: "single" })));
+  assert.deepEqual(
+    fresh.pending(day + 2).map(({ level }) => level),
+    ["low", "low", "urgent"],
+  );
+  fresh.ack(3, { mode: "turn", events: 1 }, day + 3);
+  fresh.ack(3, { mode: "steer", events: 1 }, day + 4);
+  assert.deepEqual(
+    fresh.db
+      .prepare("SELECT * FROM daily")
+      .all()
+      .map((row) => ({ ...row })),
+    [{ day: "2026-12-03", turns: 1, steers: 1, urgent: 1, general: 0, low: 2 }],
+  );
+  fresh.close();
+});
+
+test("an ack reports the opened turn and rejects a malformed one", async () => {
+  assert.equal(
+    (await json("POST", "/ack", { seq: 1, turn: { mode: "nap", events: 1 } })).status,
+    400,
+  );
+  assert.equal(
+    (await json("POST", "/ack", { seq: 1, turn: { mode: "turn", events: 0 } })).status,
+    400,
+  );
+  const before = (store.db.prepare("SELECT count(*) AS n FROM turns").get() as { n: number }).n;
+  assert.equal(
+    (await json("POST", "/ack", { seq: 1, turn: { mode: "turn", events: 2 } })).status,
+    204,
+  );
+  assert.equal(
+    (store.db.prepare("SELECT count(*) AS n FROM turns").get() as { n: number }).n,
+    before + 1,
+  );
+});

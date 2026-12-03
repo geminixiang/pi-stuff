@@ -74,9 +74,23 @@ export function createIngress(store: Store) {
     if (route === `POST ${subscription}/ack`) {
       const parsed = await body(request, response, "application/json");
       if (!parsed) return;
-      const seq = (parsed.value as { seq?: unknown } | null)?.seq;
+      const { seq, turn } = (parsed.value ?? {}) as { seq?: unknown; turn?: unknown };
       if (!Number.isSafeInteger(seq)) return reply(response, 400, "seq must be an integer");
-      store.ack(seq as number);
+      const opened = turn as { mode?: unknown; events?: unknown } | undefined;
+      if (
+        opened !== undefined &&
+        !(
+          (opened?.mode === "turn" || opened?.mode === "steer") &&
+          Number.isSafeInteger(opened.events) &&
+          (opened.events as number) > 0
+        )
+      )
+        return reply(
+          response,
+          400,
+          "turn needs a mode of turn or steer and a positive event count",
+        );
+      store.ack(seq as number, opened as { mode: "turn" | "steer"; events: number } | undefined);
       return reply(response, 204);
     }
     if (route === `GET ${subscription}/rules`) return json(response, store.rules());

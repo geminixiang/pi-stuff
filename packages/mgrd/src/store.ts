@@ -43,6 +43,30 @@ export function openStore(path = statePath) {
       rules TEXT NOT NULL CHECK (json_valid(rules)),
       cursor INTEGER NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS classified (
+      seq INTEGER PRIMARY KEY REFERENCES events (seq),
+      level TEXT NOT NULL CHECK (level IN ('urgent', 'general', 'low')),
+      at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS turns (
+      at INTEGER NOT NULL,
+      mode TEXT NOT NULL CHECK (mode IN ('turn', 'steer')),
+      events INTEGER NOT NULL CHECK (events > 0)
+    ) STRICT;
+    CREATE VIEW IF NOT EXISTS daily AS
+      SELECT day, sum(turns) AS turns, sum(steers) AS steers,
+        sum(urgent) AS urgent, sum(general) AS general, sum(low) AS low
+      FROM (
+        SELECT date(at / 1000, 'unixepoch', 'localtime') AS day,
+          sum(mode = 'turn') AS turns, sum(mode = 'steer') AS steers,
+          0 AS urgent, 0 AS general, 0 AS low
+        FROM turns GROUP BY day
+        UNION ALL
+        SELECT date(at / 1000, 'unixepoch', 'localtime'), 0, 0,
+          sum(level = 'urgent'), sum(level = 'general'), sum(level = 'low')
+        FROM classified GROUP BY 1
+      )
+      GROUP BY day ORDER BY day;
     INSERT OR IGNORE INTO subscription VALUES (
       'manager', '[]', coalesce((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0)
     );
@@ -57,6 +81,11 @@ export function openStore(path = statePath) {
     "UPDATE subscription SET cursor = max(cursor, min(?, coalesce((SELECT max(seq) FROM events), cursor)))",
   );
   const readRules = db.prepare("SELECT rules FROM subscription");
+  const record = db.prepare(
+    "INSERT INTO classified (seq, level, at) VALUES (?, ?, ?) ON CONFLICT (seq) DO NOTHING",
+  );
+  const levelOf = db.prepare("SELECT level FROM classified WHERE seq = ?");
+  const turn = db.prepare("INSERT INTO turns (at, mode, events) VALUES (?, ?, ?)");
   const writeRules = db.prepare("UPDATE subscription SET rules = ?");
   const waiting = new Set<() => void>();
   return {
@@ -66,15 +95,24 @@ export function openStore(path = statePath) {
       if (seq !== undefined) for (const wake of waiting) wake();
       return seq;
     },
-    pending() {
+    pending(now = Date.now()) {
       const rules = parseRules(JSON.parse(readRules.get()!.rules as string));
       return (after.all() as { seq: number; event: string }[]).map(({ seq, event }) => {
         const value = JSON.parse(event) as Record<string, unknown>;
-        return { seq, level: classify(rules, value) as Level, event: value };
+        record.run(seq, classify(rules, value), now);
+        return { seq, level: levelOf.get(seq)!.level as Level, event: value };
       });
     },
-    ack(seq: number) {
-      advance.run(seq);
+    ack(seq: number, opened?: { mode: "turn" | "steer"; events: number }, now = Date.now()) {
+      db.exec("BEGIN");
+      try {
+        advance.run(seq);
+        if (opened) turn.run(now, opened.mode, opened.events);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
     },
     rules() {
       return JSON.parse(readRules.get()!.rules as string) as unknown;

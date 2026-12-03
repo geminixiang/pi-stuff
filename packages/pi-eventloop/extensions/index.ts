@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { subscribe, type Pulled, type Transport } from "./mgrd.ts";
+import { pause, subscribe, type Pulled, type Transport, type Turn } from "./mgrd.ts";
 import { ack, enqueue, fail, pending, queuePath, type QueuedEvent } from "./queue.ts";
 
 export type Event = QueuedEvent;
@@ -54,6 +54,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   const file = queuePath();
   const counts = { general: 0, low: 0 };
   let subscription: AbortController | undefined;
+  let running = false;
 
   function status() {
     const text =
@@ -63,7 +64,8 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     ctx?.ui.setStatus("manager-events", text);
   }
 
-  function deliver(events: Pulled[]) {
+  async function deliver(events: Pulled[], signal: AbortSignal): Promise<Turn | undefined> {
+    let turn: Turn | undefined;
     for (const level of ["urgent", "general", "low"] as const) {
       const batch = events.filter((pulled) => pulled.level === level).map(({ event }) => event);
       if (!batch.length) continue;
@@ -72,20 +74,25 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
         display: false,
         content: `${instructions[level]}\n${JSON.stringify(batch)}`,
       };
-      if (level === "urgent")
-        pi.sendMessage(
-          message,
-          ctx?.isIdle() === false
-            ? { deliverAs: "steer" }
-            : { deliverAs: "followUp", triggerTurn: true },
-        );
-      else {
+      if (level === "urgent") {
+        while (!running && ctx?.isIdle() !== true) {
+          if (signal.aborted) return;
+          await pause(poll, signal);
+        }
+        turn = { mode: running ? "steer" : "turn", events: batch.length };
+        pi.sendMessage(message, {
+          deliverAs: running ? "steer" : "followUp",
+          triggerTurn: true,
+        });
+      } else {
         pi.sendMessage(message, { deliverAs: "followUp", triggerTurn: false });
         counts[level] += batch.length;
       }
     }
     status();
+    return turn;
   }
+
   const batch = 5;
   const poll = 100;
   let manager = false;
@@ -191,6 +198,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     stop();
   });
   pi.on("agent_start", () => {
+    running = true;
     counts.general = counts.low = 0;
     status();
   });
@@ -198,6 +206,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     nextAt = Date.now() + poll;
   });
   pi.on("agent_settled", (event) => {
+    running = false;
     if (!active.length) return;
     const aborted = "aborted" in event && event.aborted === true;
     if (!aborted) {
