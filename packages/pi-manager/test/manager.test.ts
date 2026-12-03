@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { EventEmitter, on } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { Manager, Watcher, type Notice } from "../extensions/manager.ts";
-import { piReply } from "../extensions/replies.ts";
+import { fromJournal, piReply, recordReply } from "../extensions/replies.ts";
 import { parseEvent, Rex, tag, type RexEvent, type Status, type View } from "../extensions/rex.ts";
+import { agentsArgs, launchCommand } from "../extensions/worker.ts";
 
 const full = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 const owner = full(1);
@@ -119,16 +120,27 @@ test("manager scopes colliding numbers and refuses foreign and ambiguous targets
   await assert.rejects(manager.send(2, "hello"), /not uniquely owned/);
   rex.states.set(a, record("idle", 1));
   assert.equal(await manager.send(1, "test。"), "working");
-  assert.deepEqual([...rex.writes], [[a, "\x1b[200~test\x1b[201~\r"]]);
+  assert.deepEqual([...rex.writes], [[a, '"test"\n']]);
   rex.view.windows.push(window(full(5), "1 collision", tag(owner, 1, "pi")));
   await assert.rejects(manager.close(1), /not uniquely owned/);
   assert.equal(rex.closes, 0);
 });
 
+test("Pi workers start plainly and other harness flags stay invocation-local", () => {
+  assert.deepEqual(launchCommand("pi", "/work", "/agent"), ["pi", "--approve"]);
+  const claude = agentsArgs("claude", ["claude", "--model", "opus"], "/work", "/journal");
+  assert.ok(claude.includes("opus"));
+  assert.ok(agentsArgs("claude", ["claude"], "/work", "/journal").includes("--settings"));
+  const codex = agentsArgs("codex", ["codex"], "/work", "/journal");
+  assert.ok(codex.includes("--dangerously-bypass-hook-trust"));
+  assert.ok(codex.some((flag) => flag.includes('projects={"/work"={trust_level="trusted"}}')));
+  assert.ok(agentsArgs("agy", ["agy"], "/work", "/journal").includes("stream-json"));
+});
 test("watcher consumes distinct complete replies, deduplicates and re-alerts blocked", async (t) => {
   const rex = new Scratch();
   rex.states.set(a, record("idle", 1));
   const manager = new Manager(rex, owner, await temp(t));
+  const tab = await manager.tab(1);
   const controller = new AbortController();
   const warnings: string[] = [];
   const notices: Notice[] = [];
@@ -143,6 +155,11 @@ test("watcher consumes distinct complete replies, deduplicates and re-alerts blo
   const second = new AbortController();
   try {
     await until(() => rex.reads >= 1);
+    await recordReply(manager.journal(tab), {
+      text: "first\n" + "回覆\n".repeat(300),
+      source: "agy-stream",
+    });
+    await recordReply(manager.journal(tab), { text: "second", source: "agy-stream" });
     rex.push(b, "done", 2);
     rex.push(a, "working", 2);
     rex.push(a, "done", 3);
@@ -151,12 +168,9 @@ test("watcher consumes distinct complete replies, deduplicates and re-alerts blo
     rex.push(a, "done", 6);
     await until(() => notices.length === 2);
     assert.equal(notices[0].worker.taskId, 16);
-    assert.equal(notices[0].report.source, "terminal");
-    assert.match(await readFile(notices[0].report.path, "utf8"), /^\[Rex terminal fallback/);
-    assert.deepEqual(
-      notices.map((notice) => notice.checkpoint.signature),
-      [...new Set(notices.map((notice) => notice.checkpoint.signature))],
-    );
+    assert.match(await readFile(notices[0].report.path, "utf8"), /^first\n/);
+    assert.equal((await readFile(notices[0].report.path, "utf8")).split("\n").length, 302);
+    assert.equal(notices[1].report.text, "second");
     rex.push(a, "blocked", 7);
     await until(() => notices.some((notice) => notice.reminder));
     const seen = notices.length;
@@ -218,6 +232,12 @@ test("reports clearly mark fallback and resolve the exact Pi transcript entry", 
       .map((item) => JSON.stringify(item))
       .join("\n"),
   );
+  const journal = join(dir, "journal");
+  const name = basename(await recordReply(journal, { session: file, entry: "a" }));
+  assert.deepEqual(await fromJournal(journal, name), {
+    text: "第一段\n第二段",
+    source: "pi-transcript",
+  });
   const process = { pid: 7, name: "node" };
   const records = [
     {

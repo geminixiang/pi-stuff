@@ -22,9 +22,15 @@ function checkpoints(ctx: ExtensionContext) {
       blockPattern.test(data.blockId) &&
       typeof data.signature === "string" &&
       typeof data.at === "number" &&
-      Number.isFinite(data.at)
+      Number.isFinite(data.at) &&
+      (data.cursor === undefined || typeof data.cursor === "string")
     ) {
-      result.push({ blockId: data.blockId, signature: data.signature, at: data.at });
+      result.push({
+        blockId: data.blockId,
+        signature: data.signature,
+        at: data.at,
+        cursor: data.cursor,
+      });
     }
   }
   return result;

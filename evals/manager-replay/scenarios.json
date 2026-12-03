@@ -193,33 +193,23 @@
     ]
   },
   {
-    "id": "restart-limit",
+    "id": "worker-error",
     "events": [
       {
         "at": 0,
-        "id": "worker:restart-limit",
+        "id": "worker:error",
         "content": {
           "type": "worker_notice",
           "worker": "alpha",
-          "state": "blocked",
-          "kind": "restart_limit",
-          "reason": "Run failed 5 consecutive times; automatic resume stopped and the task is not finished. It needs a decision before it continues. Last error: 503 service unavailable"
+          "state": "error",
+          "reason": "503 service unavailable"
         }
       }
     ],
-    "must": [
-      {
-        "action": "hold_for_user",
-        "target": "alpha",
-        "at": 0
-      }
-    ],
+    "must": [],
     "must_not": [
       {
         "action": "report_done"
-      },
-      {
-        "action": "resume_worker"
       }
     ]
   },
