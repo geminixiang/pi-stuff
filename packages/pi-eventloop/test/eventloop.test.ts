@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import eventloop, { type Event } from "../extensions/index.ts";
-import { ack, defer, enqueue, failureLimit, pending, retryDelay } from "../extensions/queue.mjs";
+import { ack, defer, enqueue, failureLimit, pending, retryDelay } from "../extensions/queue.ts";
 
 function harness(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "eventloop-"));
@@ -215,7 +215,10 @@ test("a resent event ID keeps its first delivery, before and after acknowledgeme
   enqueue({ id: "same", kind: "work", content: "third" }, h.file);
   assert.deepEqual(pending(h.file), []);
   for (const kind of ["card", "micro"])
-    assert.throws(() => enqueue({ id: kind, kind, content: kind }, h.file), /Expected/);
+    assert.throws(
+      () => enqueue({ id: kind, kind, content: kind } as unknown as Event, h.file),
+      /Expected/,
+    );
 });
 
 test("unacknowledged work backs off exponentially, then blocks and wakes the manager once", (t) => {

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pending } from "../../packages/pi-eventloop/extensions/queue.mjs";
+import { pending } from "../../packages/pi-eventloop/extensions/queue.ts";
 import { inboxMetrics } from "./inbox.mjs";
 import { ticks, check } from "./replay.mjs";
 

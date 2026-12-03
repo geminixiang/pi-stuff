@@ -1,14 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { ack, defer, enqueue, fail, pending, queuePath } from "./queue.mjs";
+import { ack, defer, enqueue, fail, pending, queuePath, type QueuedEvent } from "./queue.ts";
 
-export type Event = {
-  id: string;
-  kind: "work";
-  content: string;
-  source?: string;
-};
+export type Event = QueuedEvent;
 type Submission = { event: Event; accept: () => void };
 type Delivery = { event: Event; ids: string[] };
 const backlogThreshold = 20;
