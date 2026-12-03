@@ -94,6 +94,7 @@ test("polls participating notifications with since, honors headers, and preserve
       ["human", "urgent"],
       ["bot", "digest"],
       ["agent", "digest"],
+      ["self", "digest"],
       ["comment", "digest"],
     ],
   );
@@ -230,8 +231,8 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\nX-Poll-Interval: 60\\r\\n\\r\\n' + JS
     assert.deepEqual(
       manager.notices.map(({ customType, level }) => [customType, level]),
       [
-        ["github-notification", "urgent"],
-        ["github-notification", "digest"],
+        ["github", "urgent"],
+        ["github", "digest"],
       ],
     );
     await contender.startup();
@@ -303,14 +304,14 @@ async function firstNotice(manager: ReturnType<typeof session>) {
   return manager.notices[0];
 }
 
-test("a polling error is queued with an event ID instead of an anonymous digest", async (t) => {
+test("a polling error is queued as a bridge state event", async (t) => {
   await isolated(t, (dir) => dir);
   const manager = session("manager");
   try {
     manager.role("manager");
     await manager.startup();
     const notice = await firstNotice(manager);
-    assert.match(notice?.eventId ?? "", /^github:error:\d+$/);
+    assert.match(notice?.eventId ?? "", /^github:state:failed:\d{4}-[^:]+:\d\d:\d\d\.\d+Z$/);
     assert.match(notice.summary, /GitHub inbox/);
   } finally {
     await manager.shutdown();
@@ -324,7 +325,7 @@ test("a collector crash is queued as an event, not only shown in the UI", async 
     manager.role("manager");
     await manager.startup();
     const notice = await firstNotice(manager);
-    assert.match(notice?.eventId ?? "", /^github:stopped:\d+$/);
+    assert.match(notice?.eventId ?? "", /^github:state:failed:.+Z:stopped$/);
     assert.match(manager.messages.at(-1) ?? "", /GitHub inbox stopped/);
   } finally {
     await manager.shutdown();

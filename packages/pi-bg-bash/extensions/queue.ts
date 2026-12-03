@@ -13,6 +13,9 @@ type Notice = {
   details: Record<string, unknown>;
   reference?: string;
   eventId?: string;
+  type?: string;
+  time?: string;
+  ref?: Record<string, string>;
   level: Level;
   canSteer?: () => boolean;
   wakeIfIdle?: boolean;
@@ -111,7 +114,15 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
     if (notice.eventId) {
       let accepted = false;
       pi.events?.emit("pi-stuff:eventloop:enqueue", {
-        event: { id: notice.eventId, source: notice.customType, kind: "work", content: notice.content },
+        event: {
+          id: notice.eventId,
+          source: notice.customType,
+          kind: "work",
+          ...(notice.type && { type: notice.type }),
+          ...(notice.time && { time: notice.time }),
+          ...(notice.ref && { ref: notice.ref }),
+          content: notice.content,
+        },
         accept: () => { accepted = true; },
       });
       if (accepted) return;

@@ -102,6 +102,7 @@ type Notice = {
   level: "urgent" | "digest";
   summary: string;
   reason: string;
+  time?: string;
   url?: string;
   content?: string;
 };
@@ -189,7 +190,6 @@ export function createGitHubInbox(state = seenPath(), get: Request = request) {
           if (seen.has(key)) continue;
           seen.add(key);
           keys.push(key);
-          if (reason === "author" || reason === "subscribed") continue;
           const subject = record(item.subject);
           let urgent = reason === "review_requested" || reason === "assign";
           if (reason === "mention") {
@@ -212,6 +212,7 @@ export function createGitHubInbox(state = seenPath(), get: Request = request) {
             id,
             eventId: `github:${key}`,
             reason,
+            time: updated,
             url,
             level: urgent ? "urgent" : "digest",
             summary: oneLine(
@@ -250,12 +251,27 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
   let context: ExtensionContext | undefined;
   let manager = false;
   let collecting = false;
+  let connectedAt = new Date().toISOString();
   let running: { controller: AbortController; done: Promise<void> } | undefined;
 
   async function stop() {
     const current = running;
     current?.controller.abort();
     await current?.done;
+  }
+
+  function report(name: "connected" | "failed", text: string, suffix = "") {
+    const summary = oneLine(text);
+    enqueue({
+      customType: "github",
+      level: "digest",
+      summary,
+      content: summary,
+      eventId: `github:state:${name}:${connectedAt}${suffix}`,
+      type: "bridge.state",
+      time: new Date().toISOString(),
+      details: {},
+    });
   }
 
   function start() {
@@ -277,34 +293,31 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
         migrateState(join(homedir(), ".pi", "gh-notif-seen.txt"), state);
         const poll = createGitHubInbox(state);
         collecting = true;
-        let lastError: string | undefined;
+        let failing = false;
         while (!signal.aborted) {
           const { interval, error } = await poll(signal, (notices) => {
-            for (const { level, summary, content, url, eventId, ...details } of notices) {
+            for (const { level, summary, content, url, eventId, time, ...details } of notices) {
               enqueue({
-                customType: "github-notification",
+                customType: "github",
                 level,
                 summary,
                 content: content ?? (url ? `${summary}\n${url}` : summary),
                 reference: url,
                 eventId,
+                type: "notification",
+                time,
+                ref: url ? { url } : undefined,
                 details,
               });
             }
           });
           if (signal.aborted) break;
-          if (error && error !== lastError) {
-            const summary = oneLine(`GitHub inbox: ${error}`);
-            enqueue({
-              customType: "github-notification",
-              level: "digest",
-              summary,
-              content: summary,
-              eventId: `github:error:${Date.now()}`,
-              details: {},
-            });
+          if (error && !failing) report("failed", `GitHub inbox: ${error}`);
+          else if (!error && failing) {
+            connectedAt = new Date().toISOString();
+            report("connected", "GitHub inbox recovered");
           }
-          lastError = error;
+          failing = Boolean(error);
           await sleep(interval * 1000, undefined, { signal, ref: false });
         }
       } finally {
@@ -315,14 +328,7 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
         if (signal.aborted) return;
         const summary = oneLine(`GitHub inbox stopped: ${String(error)}`);
         if (ctx.hasUI) ctx.ui.notify(summary, "error");
-        enqueue({
-          customType: "github-notification",
-          level: "digest",
-          summary,
-          content: summary,
-          eventId: `github:stopped:${Date.now()}`,
-          details: {},
-        });
+        report("failed", summary, ":stopped");
       })
       .finally(() => {
         collecting = false;
