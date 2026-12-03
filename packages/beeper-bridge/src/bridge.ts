@@ -1,5 +1,3 @@
-import type { QueuedEvent } from "../../pi-eventloop/extensions/queue.ts";
-
 export type Message = {
   id: string;
   chatID: string;
@@ -9,9 +7,10 @@ export type Message = {
   timestamp?: string;
   text?: string;
   isSender?: boolean;
+  mentions?: unknown;
 };
 
-export type Chat = { title?: string; network?: string };
+export type Chat = { title?: string; network?: string; type?: string };
 
 export const excerptLimit = 200;
 
@@ -37,47 +36,89 @@ export function plainText(html: string) {
     );
 }
 
-export function messageEvent(message: Message, chat: Chat | undefined): QueuedEvent {
+export type CloudEvent = {
+  specversion: "1.0";
+  id: string;
+  source: "beeper";
+  type: string;
+  time: string | undefined;
+  subject?: string;
+  network?: string;
+  chattype?: string;
+  sender?: string;
+  mentionsme?: boolean;
+  data: Record<string, unknown>;
+};
+
+const source = "beeper";
+
+function mentioned(mentions: unknown, self: Set<string>) {
+  if (!Array.isArray(mentions)) return false;
+  return mentions.some((mention) => {
+    const id =
+      typeof mention === "string"
+        ? mention
+        : ((mention as { id?: unknown; userID?: unknown } | null)?.id ??
+          (mention as { userID?: unknown } | null)?.userID);
+    if (typeof id !== "string") return false;
+    const lower = id.toLowerCase();
+    return [...self].some((user) => lower === user || lower.includes(`_${user}:`));
+  });
+}
+
+export function messageEvent(
+  message: Message,
+  chat: Chat | undefined,
+  self: Set<string> = new Set(),
+): CloudEvent {
   const text = plainText(message.text ?? "")
     .replace(/\s+/g, " ")
     .trim();
-  const sender = message.isSender ? "me" : (message.senderName ?? message.senderID ?? "unknown");
   return {
-    id: `beeper:${message.chatID}:${message.id}`,
-    kind: "work",
-    source: "beeper",
-    type: "message",
+    specversion: "1.0",
+    id: `${message.chatID}:${message.id}`,
+    source,
+    type: "com.beeper.message",
     time: message.timestamp,
-    ref: { account: message.accountID, chat: message.chatID, message: message.id },
-    content: `${chat?.network ?? "unknown"} · ${chat?.title ?? "unknown"} · ${sender}: ${
-      text.length > excerptLimit ? `${text.slice(0, excerptLimit)}…` : text
-    }`,
+    subject: chat?.title,
+    network: chat?.network,
+    chattype: chat?.type,
+    sender: message.isSender ? "me" : (message.senderName ?? message.senderID),
+    mentionsme: mentioned(message.mentions, self),
+    data: {
+      account: message.accountID,
+      chat: message.chatID,
+      message: message.id,
+      excerpt: text.length > excerptLimit ? `${text.slice(0, excerptLimit)}…` : text,
+    },
   };
 }
 
-export function connectedEvent(now: Date): QueuedEvent {
+export function connectedEvent(now: Date): CloudEvent {
   return {
-    id: `beeper:state:connected:${now.toISOString()}`,
-    kind: "work",
-    source: "beeper",
-    type: "bridge.state",
+    specversion: "1.0",
+    id: `state:connected:${now.toISOString()}`,
+    source,
+    type: "com.beeper.bridge.connected",
     time: now.toISOString(),
-    content:
-      "Beeper bridge connected. Messages sent since the previous beeper event may be missing.",
+    data: { note: "Messages sent since the previous beeper event may be missing." },
   };
 }
 
 export function failedEvent(
-  lastConnected: string | undefined,
+  connectedID: string | undefined,
   reason: string,
   now: Date,
-): QueuedEvent {
+): CloudEvent {
   return {
-    id: `beeper:state:failed:${lastConnected ?? "never"}`,
-    kind: "work",
-    source: "beeper",
-    type: "bridge.state",
+    specversion: "1.0",
+    id: `state:failed:${connectedID ?? "never"}`,
+    source,
+    type: "com.beeper.bridge.failed",
     time: now.toISOString(),
-    content: `Beeper bridge failed: ${reason}. It restarts automatically; messages are not collected until a connected event follows.`,
+    data: {
+      reason,
+      note: "The bridge restarts automatically; messages are not collected until a connected event follows.",
+    },
   };
 }
