@@ -51,7 +51,8 @@ export function buildEnv(
   base: NodeJS.ProcessEnv,
   overrides?: Record<string, string>,
 ): NodeJS.ProcessEnv {
-  return { ...base, ...DEFAULT_ENV, ...overrides };
+  const inherited = Object.fromEntries(Object.entries(base).filter(([key]) => !key.startsWith("REX_")));
+  return { ...inherited, ...DEFAULT_ENV, ...overrides };
 }
 
 const ANSI_RE =

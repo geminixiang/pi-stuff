@@ -300,6 +300,7 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
               level: "digest",
               summary,
               content: summary,
+              eventId: `github:error:${Date.now()}`,
               details: {},
             });
           }
@@ -311,8 +312,17 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
       }
     })()
       .catch((error: unknown) => {
-        if (!signal.aborted && ctx.hasUI)
-          ctx.ui.notify(`GitHub inbox stopped: ${String(error)}`, "error");
+        if (signal.aborted) return;
+        const summary = oneLine(`GitHub inbox stopped: ${String(error)}`);
+        if (ctx.hasUI) ctx.ui.notify(summary, "error");
+        enqueue({
+          customType: "github-notification",
+          level: "digest",
+          summary,
+          content: summary,
+          eventId: `github:stopped:${Date.now()}`,
+          details: {},
+        });
       })
       .finally(() => {
         collecting = false;

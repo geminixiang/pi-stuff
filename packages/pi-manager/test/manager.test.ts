@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter, on } from "node:events";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
 import { Manager, Watcher, type Notice } from "../extensions/manager.ts";
 import { fromJournal, piReply, recordReply } from "../extensions/replies.ts";
@@ -135,7 +137,7 @@ test("Pi workers start plainly and other harness flags stay invocation-local", (
   assert.ok(codex.some((flag) => flag.includes('projects={"/work"={trust_level="trusted"}}')));
   assert.ok(agentsArgs("agy", ["agy"], "/work", "/journal").includes("stream-json"));
 });
-test("watcher consumes distinct complete replies, deduplicates and re-alerts blocked", async (t) => {
+test("watcher consumes distinct complete replies and reports blocked only once", async (t) => {
   const rex = new Scratch();
   rex.states.set(a, record("idle", 1));
   const manager = new Manager(rex, owner, await temp(t));
@@ -147,8 +149,6 @@ test("watcher consumes distinct complete replies, deduplicates and re-alerts blo
     manager,
     (event) => notices.push(event),
     (warning) => warnings.push(warning),
-    [],
-    50,
   ).run(controller.signal);
   let restored: Promise<void> | undefined;
   const second = new AbortController();
@@ -171,7 +171,16 @@ test("watcher consumes distinct complete replies, deduplicates and re-alerts blo
     assert.equal(notices[0].reply.text.split("\n").length, 302);
     assert.equal(notices[1].reply.text, "second");
     rex.push(a, "blocked", 7);
-    await until(() => notices.some((notice) => notice.reminder));
+    await until(() => notices.length === 3);
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    t.mock.timers.tick(6 * 60_000);
+    rex.push(a, "blocked", 7);
+    await wait(50);
+    t.mock.timers.reset();
+    assert.deepEqual(
+      notices.map((notice) => notice.state),
+      ["done", "done", "blocked"],
+    );
     const seen = notices.length;
     controller.abort();
     await watch;
@@ -276,4 +285,41 @@ test("only root program status and terminal exit events are actionable", () => {
     parseEvent(event("program_status_changed", { id: "", record: { state: "done" } })),
     undefined,
   );
+});
+
+test("a headless harness child does not inherit the worker block's Rex variables", async (t) => {
+  const dir = await temp(t);
+  const fake = join(dir, "claude");
+  const seen = join(dir, "env.json");
+  await writeFile(
+    fake,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env).filter((key) => key.startsWith("REX_"))));
+process.stdin.once("data", () => process.stdout.write(JSON.stringify({ type: "result", result: "ok" }) + "\\n"));
+`,
+    { mode: 0o700 },
+  );
+  const child = spawn(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../extensions/worker.ts", import.meta.url)),
+      "run",
+      "claude",
+      dir,
+      dir,
+      fake,
+    ],
+    {
+      cwd: dir,
+      env: { ...process.env, REX_BLOCK: full(9), REX_SERVER: "unix:///nowhere" },
+      stdio: ["pipe", "pipe", "inherit"],
+    },
+  );
+  child.stdin.write('"hi"\n');
+  const output: Buffer[] = [];
+  child.stdout.on("data", (part: Buffer) => output.push(part));
+  await until(() => Buffer.concat(output).toString().includes("state=done"));
+  child.kill();
+  assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), []);
 });

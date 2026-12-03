@@ -32,9 +32,12 @@ function harness() {
     },
     appendEntry: (customType: string, data: unknown) =>
       entries.push({ type: "custom", customType, data }),
+    getActiveTools: () => [],
+    setActiveTools: () => {},
   } as unknown as ExtensionAPI);
   const promptGuidelines: string[] = [];
   return {
+    events,
     flags,
     roles,
     tools,
@@ -88,4 +91,26 @@ test("no launch role exists: every session is an ordinary agent until /manager o
   assert.deepEqual(plain.flags, []);
   assert.deepEqual(plain.roles, [undefined]);
   assert.deepEqual(plain.guidelines(), []);
+});
+
+test("a watcher failure becomes a queued event, not only a UI notice", async (t) => {
+  const saved = { block: process.env.REX_BLOCK, path: process.env.PATH };
+  process.env.REX_BLOCK = "block:00000000-0000-0000-0000-000000000001";
+  process.env.PATH = "/nonexistent";
+  const app = harness();
+  const queued: { id: string; content: string }[] = [];
+  app.events.on("pi-stuff:eventloop:enqueue", ({ event }) => queued.push(event));
+  t.after(async () => {
+    await app.run("off");
+    process.env.PATH = saved.path;
+    if (saved.block === undefined) delete process.env.REX_BLOCK;
+    else process.env.REX_BLOCK = saved.block;
+  });
+  await app.start([]);
+  await app.run("on");
+  const deadline = Date.now() + 2000;
+  while (!queued.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+  assert.match(queued[0]?.id ?? "", /^collector:worker:\d+$/);
+  assert.match(queued[0].content, /Worker watcher error/);
+  assert.ok(app.messages.some((message) => /pi-manager:/.test(message)));
 });
