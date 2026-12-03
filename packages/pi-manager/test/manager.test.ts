@@ -234,10 +234,11 @@ test("reports clearly mark fallback and resolve the exact Pi transcript entry", 
       .join("\n"),
   );
   const journal = join(dir, "journal");
-  const name = basename(await recordReply(journal, { session: file, entry: "a" }));
+  const name = basename(await recordReply(journal, { session: file, entry: "a" }, "1-first"));
   assert.deepEqual(await fromJournal(journal, name), {
     text: "第一段\n第二段",
     source: "pi-transcript",
+    incarnation: "1-first",
   });
   const process = { pid: 7, name: "node" };
   const records = [

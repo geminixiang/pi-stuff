@@ -16,6 +16,7 @@ import {
 } from "./rex.ts";
 import {
   fromJournal,
+  incarnationStart,
   journalNames,
   lastReport,
   legacyPi,
@@ -40,6 +41,7 @@ export interface Checkpoint {
   signature: string;
   at: number;
   cursor?: string;
+  incarnation?: string;
 }
 export type Confirmation = "working" | "queued" | "already_finished";
 const reportable = new Set(["done", "blocked", "error"]);
@@ -280,6 +282,7 @@ export class Watcher {
   private blocked = new Map<string, number>();
   private saved = new Map<string, Checkpoint>();
   private cursors = new Map<string, string>();
+  private incarnations = new Map<string, string>();
 
   constructor(
     private manager: Manager,
@@ -291,6 +294,7 @@ export class Watcher {
     for (const entry of checkpoints) {
       this.saved.set(entry.blockId, entry);
       if (entry.cursor) this.cursors.set(entry.blockId, entry.cursor);
+      if (entry.incarnation) this.incarnations.set(entry.blockId, entry.incarnation);
     }
   }
 
@@ -369,24 +373,35 @@ export class Watcher {
     if (!tab) return;
     let entry: string | undefined;
     if (consume) {
+      const journal = this.manager.journal(tab);
       const old = this.cursors.get(block) ?? "";
-      entry = (await journalNames(this.manager.journal(tab))).find((name) => name > old);
-      if (entry) this.cursors.set(block, entry);
+      for (const name of (await journalNames(journal)).filter((name) => name > old)) {
+        this.cursors.set(block, name);
+        const latest = this.incarnations.get(block);
+        const stamped = (await fromJournal(journal, name))?.incarnation;
+        if (stamped && latest && incarnationStart(stamped) < incarnationStart(latest)) continue;
+        if (stamped) this.incarnations.set(block, stamped);
+        entry = name;
+        break;
+      }
     }
     const reply = await this.manager.resolveReply(tab, status, entry, !consume);
-    const report = await saveReport(this.manager.reports(tab), reply, status.updated_at);
     const checkpoint = {
       blockId: block,
       signature: signature(status),
       at: Date.now(),
       cursor: this.cursors.get(block),
+      incarnation: this.incarnations.get(block),
     };
     this.saved.set(block, checkpoint);
+    if (reply.outcome?.kind === "transient") return;
+    const report = await saveReport(this.manager.reports(tab), reply, status.updated_at);
+    const restarted = reply.outcome?.kind === "blocked";
     this.emit({
-      worker: worker(tab, status.state),
-      state: status.state,
-      kind: status.kind,
-      reason: status.msg,
+      worker: worker(tab, restarted ? "blocked" : status.state),
+      state: restarted ? "blocked" : status.state,
+      kind: restarted ? "restart_limit" : status.kind,
+      reason: restarted ? report.text : status.msg,
       reminder,
       report,
       checkpoint,
