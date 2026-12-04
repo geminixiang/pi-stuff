@@ -341,7 +341,7 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
   pi.events?.on("pi-stuff:role", (state) => {
     if (!state || typeof state !== "object") return;
     manager = "role" in state && state.role === "manager" &&
-      (!("name" in state) || state.name === "manager");
+      (!("name" in state) || state.name === undefined || state.name === "manager");
     if (manager) start();
     else {
       const done = stop();

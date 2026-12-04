@@ -133,7 +133,7 @@ test("manager scopes colliding numbers and refuses foreign and ambiguous targets
   assert.equal(rex.closes, 0);
 });
 
-test("new worker numbers are reserved across owners and survive lost block labels", async (t) => {
+test("creation checks tab numbers already used anywhere in the worker session", async (t) => {
   const rex = new Scratch();
   rex.view.windows = [
     window(b, "renamed window", tag(foreign, 7, "shell")),

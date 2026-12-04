@@ -1,6 +1,6 @@
 # pi-manager
 
-Use `/manager on` to activate manager mode in the current Pi session, `/manager off` to release its resources, and `/manager` to check its status. The setting follows the session on reload or resume, not the terminal. New sessions start off. Pi only creates a resumable session file after the first conversation message. There is no launch role; manager mode is never inferred from Rex labels.
+Use `/manager on <name>` to activate manager mode and bind the Pi session to that subscription and Rex worker owner. Without a name, `/manager on` uses `manager`. Use `/manager off` to release its resources, and `/manager` to check its status. The setting follows the session on reload or resume, not the terminal. New sessions start off. Pi only creates a resumable session file after the first conversation message. There is no launch role; manager mode is never inferred from Rex labels.
 
 Load pi-eventloop with pi-manager so worker completions are delivered by the manager event loop. Rex labels record ownership. Multiple managers can share the worker session without sharing ownership.
 

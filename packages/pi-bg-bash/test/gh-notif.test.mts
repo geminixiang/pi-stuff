@@ -164,7 +164,7 @@ function session(id: string) {
     messages,
     async role(role?: string, name?: string) {
       const stopping: Promise<unknown>[] = [];
-      events.emit("pi-stuff:role", { role, ...(name !== undefined && { name }), waitUntil: (done: Promise<unknown>) => stopping.push(done) });
+      events.emit("pi-stuff:role", { role, name, waitUntil: (done: Promise<unknown>) => stopping.push(done) });
       await Promise.all(stopping);
     },
     startup: () => hooks.get("session_start")?.({}, context),
@@ -173,7 +173,7 @@ function session(id: string) {
   };
 }
 
-test("only the default manager polls; switching to another name releases the lock", async (t) => {
+test("an undefined name is the default inbox owner; switching to another name releases the lock", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gh-inbox-command-"));
   const state = join(dir, "gh-notif-seen.txt");
   t.after(() => rm(dir, { recursive: true, force: true }));

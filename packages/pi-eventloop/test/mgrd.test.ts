@@ -67,7 +67,7 @@ function harness(
   } as unknown as ExtensionAPI;
   eventloop(pi, transport);
   hooks.emit("session_start", {}, ctx);
-  events.emit("pi-stuff:role", { role: "manager" });
+  events.emit("pi-stuff:role", { role: "manager", name: undefined });
   t.after(() => {
     events.emit("pi-stuff:role", { role: "worker" });
     if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;

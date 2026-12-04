@@ -51,7 +51,7 @@ To restore ownership or transfer a verified worker, build its label from the rec
 rex block rename -s worker <verified-block> 'pi-manager:v1:<name>:<tab>:<harness>:<task-or-dash>'
 ```
 
-Omitting `<verified-block>` can rename your own pane. Verify the result in `worker_list` without sending a test message.
+Omitting `<verified-block>` can rename your own pane. Verify the result in `worker_list` without sending a test message. The preflight tab-number check cannot reserve a number against concurrent creates. If you find a duplicate, stop using that number and verify the owner and block ID of each worker before acting. If it happens, open an ADR before changing how numbers are allocated.
 
 pi-tasks enforces part of this: setting a task `running` parks the same tab's other running task as `todo`. Nothing is injected before a run; overdue and stale tasks come from the sweep below.
 
