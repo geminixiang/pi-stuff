@@ -49,20 +49,6 @@ function deliveries(work: Event[]): Delivery[] {
   });
 }
 
-function latest(events: Pulled[]): Pulled[] {
-  const last = new Map<string, number>();
-  const key = ({ event }: Pulled) =>
-    typeof event.subject === "string" ? JSON.stringify([event.source, event.subject]) : undefined;
-  for (const pulled of events) {
-    const subject = key(pulled);
-    if (subject !== undefined) last.set(subject, Math.max(last.get(subject) ?? 0, pulled.seq));
-  }
-  return events.filter((pulled) => {
-    const subject = key(pulled);
-    return subject === undefined || last.get(subject) === pulled.seq;
-  });
-}
-
 function mgrdStatus(name: string, state: Availability) {
   if (state === true) return undefined;
   if (state === false) return "mgrd unavailable";
@@ -95,10 +81,9 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
 
   async function deliver(events: Pulled[], signal: AbortSignal): Promise<Turn | undefined> {
     let turn: Turn | undefined;
-    const current = latest(events);
     for (const level of ["urgent", "general", "low"] as const) {
       if (signal.aborted) return;
-      const batch = current.filter((pulled) => pulled.level === level).map(({ event }) => event);
+      const batch = events.filter((pulled) => pulled.level === level).map(({ event }) => event);
       if (!batch.length) continue;
       const message = {
         customType: `manager-${level}`,
@@ -161,13 +146,9 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     );
   }
 
-  function start() {
+  function listen() {
     if (subscription || !ctx || !name) return;
     const current = name;
-    if (current === "manager") {
-      timer = setInterval(pump, poll);
-      timer.unref();
-    }
     subscription = new AbortController();
     void subscribe(
       subscription.signal,
@@ -181,11 +162,24 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     );
   }
 
-  function stop() {
+  function unlisten() {
     subscription?.abort();
     subscription = undefined;
     rejected = false;
     ctx?.ui.setStatus("manager-mgrd", undefined);
+  }
+
+  function start() {
+    if (subscription || !ctx || !name) return;
+    if (name === "manager") {
+      timer = setInterval(pump, poll);
+      timer.unref();
+    }
+    listen();
+  }
+
+  function stop() {
+    unlisten();
     counts.general = counts.low = 0;
     status();
     clearInterval(timer);
@@ -216,7 +210,12 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
           ? state.name
           : "manager"
         : undefined;
-    if (next === name && !rejected) return;
+    if (next === name) {
+      if (!rejected) return;
+      unlisten();
+      listen();
+      return;
+    }
     stop();
     name = next;
     const tools = pi.getActiveTools().filter((tool) => tool !== "eventloop_ack");
