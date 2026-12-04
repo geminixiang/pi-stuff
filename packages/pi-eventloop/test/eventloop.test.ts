@@ -74,6 +74,27 @@ function harness(t: TestContext) {
 
 const work = (id: string): Event => ({ id, kind: "work", content: id });
 
+test("named managers neither read nor write the default manager's queue", (t) => {
+  const h = harness(t);
+  enqueue(work("default-only"), h.file);
+  h.hooks.emit("session_start", {}, h.ctx);
+  h.events.emit("pi-stuff:role", { role: "manager", name: "project" });
+  assert.equal(h.post(work("named-notice")), false);
+  assert.deepEqual(h.state.tools, ["read"]);
+  h.tick();
+  assert.equal(h.messages.length, 0);
+  assert.deepEqual(
+    pending(h.file).map(({ id }) => id),
+    ["default-only"],
+  );
+  h.events.emit("pi-stuff:role", { role: "manager", name: "manager" });
+  assert.equal(h.post(work("default-notice")), true);
+  h.tick();
+  assert.ok(h.messages[0]?.includes("default-only"));
+  assert.ok(h.messages[0]?.includes("default-notice"));
+  h.hooks.emit("session_shutdown");
+});
+
 test("manager gates intake, serves drafts and queued human turns first, and acknowledges only handled IDs", (t) => {
   const h = harness(t);
   h.hooks.emit("session_start", {}, h.ctx);

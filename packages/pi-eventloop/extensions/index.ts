@@ -67,6 +67,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   async function deliver(events: Pulled[], signal: AbortSignal): Promise<Turn | undefined> {
     let turn: Turn | undefined;
     for (const level of ["urgent", "general", "low"] as const) {
+      if (signal.aborted) return;
       const batch = events.filter((pulled) => pulled.level === level).map(({ event }) => event);
       if (!batch.length) continue;
       const message = {
@@ -79,6 +80,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
           if (signal.aborted) return;
           await pause(poll, signal);
         }
+        if (signal.aborted) return;
         turn = { mode: running ? "steer" : "turn", events: batch.length };
         pi.sendMessage(message, {
           deliverAs: running ? "steer" : "followUp",
@@ -95,7 +97,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
 
   const batch = 5;
   const poll = 100;
-  let manager = false;
+  let name: string | undefined;
   let ctx: ExtensionContext | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let active: Delivery[] = [];
@@ -104,7 +106,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
 
   function pump() {
     if (
-      !manager ||
+      name !== "manager" ||
       !ctx ||
       active.length ||
       Date.now() < nextAt ||
@@ -130,14 +132,26 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   }
 
   function start() {
-    if (timer || !ctx || !manager) return;
-    timer = setInterval(pump, poll);
-    timer.unref();
+    if (subscription || !ctx || !name) return;
+    const current = name;
+    if (current === "manager") {
+      timer = setInterval(pump, poll);
+      timer.unref();
+    }
     subscription = new AbortController();
     void subscribe(
       subscription.signal,
+      current,
       deliver,
-      (up) => ctx?.ui.setStatus("manager-mgrd", up ? undefined : "mgrd unavailable"),
+      (state) =>
+        ctx?.ui.setStatus(
+          "manager-mgrd",
+          state === "missing"
+            ? `No mgrd subscription: ${current}`
+            : state
+              ? undefined
+              : "mgrd unavailable",
+        ),
       transport,
     );
   }
@@ -163,28 +177,28 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     defaultActive: false,
     parameters: Type.Object({ ids: Type.Array(Type.String()) }),
     async execute(_id, { ids }) {
-      if (!manager) throw new Error("Manager mode is off");
+      if (name !== "manager") throw new Error("The local event queue belongs to manager");
       const accepted = ids.filter((id) => active.some(({ event }) => event.id === id));
       for (const id of accepted) handled.add(id);
       return { content: [{ type: "text", text: JSON.stringify(accepted) }], details: {} };
     },
   });
   pi.events.on("pi-stuff:role", (state) => {
-    const role = (state as { role?: string }).role;
-    const next = role === "manager";
-    if (next === manager) return;
-    manager = next;
-    const tools = pi.getActiveTools().filter((name) => name !== "eventloop_ack");
-    if (manager) {
-      pi.setActiveTools([...tools, "eventloop_ack"]);
-      start();
-    } else {
-      stop();
-      pi.setActiveTools(tools);
-    }
+    const next =
+      state && typeof state === "object" && "role" in state && state.role === "manager"
+        ? "name" in state && typeof state.name === "string"
+          ? state.name
+          : "manager"
+        : undefined;
+    if (next === name) return;
+    stop();
+    name = next;
+    const tools = pi.getActiveTools().filter((tool) => tool !== "eventloop_ack");
+    pi.setActiveTools(name === "manager" ? [...tools, "eventloop_ack"] : tools);
+    start();
   });
   pi.events.on("pi-stuff:eventloop:enqueue", (data) => {
-    if (!manager) return;
+    if (name !== "manager") return;
     const { event, accept } = data as Submission;
     enqueue(event, file);
     accept();

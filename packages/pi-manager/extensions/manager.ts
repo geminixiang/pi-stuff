@@ -3,9 +3,9 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { delimiter } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import {
-  blockPattern,
+  isManagerName,
   Rex,
-  tabs as owned,
+  tabs,
   tag,
   type Kind,
   type RexEvent,
@@ -51,7 +51,7 @@ export class Manager {
     readonly owner: string,
     private readonly agentDir = getAgentDir(),
   ) {
-    if (!blockPattern.test(owner)) throw new Error("A full Rex manager pane ID is required");
+    if (!isManagerName(owner)) throw new Error("A valid manager name is required");
   }
 
   journal(tab: Tab) {
@@ -61,7 +61,7 @@ export class Manager {
     return this.rex.snapshot();
   }
   async tabs() {
-    return owned(await this.view(), this.owner);
+    return tabs(await this.view(), this.owner);
   }
 
   async tab(n: number) {
@@ -94,7 +94,11 @@ export class Manager {
   async create(args: { n: number; label: string; kind: Kind; cwd: string; taskId?: number }) {
     const cwd = await realpath(args.cwd);
     if (!(await stat(cwd)).isDirectory()) throw new Error("Worker cwd must be a directory");
-    if ((await this.tabs()).some((tab) => tab.n === args.n))
+    const view = await this.view();
+    if (
+      tabs(view).some((tab) => tab.n === args.n) ||
+      view.windows.some((window) => window.label.startsWith(`${args.n} `))
+    )
       throw new Error(`Tab ${args.n} already exists`);
     const command = launchCommand(args.kind, cwd, this.agentDir);
     const path = process.env.PATH?.split(delimiter).filter(Boolean) ?? [];
@@ -245,7 +249,7 @@ export class Watcher {
     if (!reconcile && view.revision <= this.revision) return;
     this.revision = view.revision;
     const previous = this.tabs;
-    this.tabs = new Map(unique(owned(view, this.manager.owner)).map((tab) => [tab.blockId, tab]));
+    this.tabs = new Map(unique(tabs(view, this.manager.owner)).map((tab) => [tab.blockId, tab]));
     for (const block of previous.keys()) {
       if (this.tabs.has(block)) continue;
       this.statuses.delete(block);

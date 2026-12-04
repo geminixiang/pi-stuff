@@ -15,7 +15,7 @@ import {
 } from "../../packages/pi-manager/extensions/rex.ts";
 
 const block = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
-const owner = block(1);
+const owner = "manager";
 const pi = block(3);
 const session = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 

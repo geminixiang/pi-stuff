@@ -5,7 +5,7 @@ description: Use only from a Pi pane started as manager to dispatch workers, rel
 
 # Manager workflow
 
-Use this workflow only in a Pi session that has enabled manager mode with `/manager on`. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. Rex labels are not proof of the role.
+Use this workflow only in a Pi session that has enabled manager mode with `/manager on`. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. Rex labels are not proof of the role. Use one pane per manager name, and turn off the old pane before enabling its replacement with `/manager on <name>`.
 
 The user has limited working memory and does not want to track work. The manager's job is to make every exchange logical, light and fast: the user only reads short status, answers numbered decisions, and reviews what the manager already checked.
 
@@ -41,11 +41,17 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 
 Before a transfer, after a Rex restart, or when `worker_list` no longer lists a worker you dispatched, verify the worker before acting. Block IDs and block labels are current-run handles, not proof of identity.
 
-- **Transfer:** Verify the source worker and check that the destination tab number is available. The receiving manager creates a task in their own store and uses its number in the label. Once `worker_list` shows the worker exactly once for the receiver and no longer for the sender, the sender closes their task and notes who took over.
+- **Transfer:** Verify the source worker and confirm that its tab number identifies only that worker in the shared session. The receiving manager creates a task in their own store and uses its number in the label. Once `worker_list` shows the worker exactly once for the receiver and no longer for the sender, the sender closes their task and notes who took over.
 - **Manager pane rebuilt:** Check `worker_list` first. If it already lists the worker, do not rename. If the old block label survives but the list does not show the worker, verify it against the previous list or handoff before restoring ownership.
-- **Worker label lost:** Find the tab number in the window label. For Pi, run `rex block call -s worker -b <block> program_resume_records` and take the ID after `--session` in the recorded `command`. Find that session's transcript and check that its first user message matches the brief you dispatched. Stop if records are empty, candidates are ambiguous, or you cannot confirm the match; do not send to or close an unverified worker.
+- **Worker label lost:** Find the tab number in the window label. For Pi, run `rex block call -s worker -b <block> program_resume_records` and take the ID after `--session` in the recorded `command`. Find the transcript by session ID in Pi's sessions directory and check that its first user message matches the brief you dispatched. Stop if records are empty, candidates are ambiguous, or you cannot confirm the match; do not send to or close an unverified worker.
 
-To restore ownership or transfer a verified worker, inspect the Rex block label of a same-harness worker still listed by the manager taking ownership. Use that label, changing only the tab and task numbers; if no reference label is available, stop. Run `rex block rename -s worker <verified-block> <label>`: omitting `<verified-block>` can rename your own pane. Verify the result in `worker_list` without sending a test message.
+To restore ownership or transfer a verified worker, build its label from the receiving manager's name, the verified tab and harness, and the receiving task number (or `-` if untracked). No reference worker is needed:
+
+```sh
+rex block rename -s worker <verified-block> 'pi-manager:v1:<name>:<tab>:<harness>:<task-or-dash>'
+```
+
+Omitting `<verified-block>` can rename your own pane. Verify the result in `worker_list` without sending a test message.
 
 pi-tasks enforces part of this: setting a task `running` parks the same tab's other running task as `todo`. Nothing is injected before a run; overdue and stale tasks come from the sweep below.
 

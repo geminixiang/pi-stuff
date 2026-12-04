@@ -339,10 +339,14 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
   }
 
   pi.events?.on("pi-stuff:role", (state) => {
-    const { role, waitUntil } = state as { role?: string; waitUntil: (done: Promise<void>) => void };
-    manager = role === "manager";
+    if (!state || typeof state !== "object") return;
+    manager = "role" in state && state.role === "manager" &&
+      (!("name" in state) || state.name === "manager");
     if (manager) start();
-    else waitUntil(stop());
+    else {
+      const done = stop();
+      if ("waitUntil" in state && typeof state.waitUntil === "function") state.waitUntil(done);
+    }
   });
   pi.on("session_start", (_event, ctx) => {
     context = ctx;
@@ -360,7 +364,7 @@ export function registerGitHubInbox(pi: ExtensionAPI, enqueue: ReturnType<typeof
       const status = collecting ? "running" : running ? "waiting for the seen-file lock" : "stopped";
       ctx.ui.notify(manager
         ? `GitHub inbox ${status} in this session.`
-        : "GitHub notifications are only available in a manager session. Use gh CLI here.", "info");
+        : "GitHub inbox is only collected by the manager subscription. Use gh CLI here.", "info");
     },
   });
 }
