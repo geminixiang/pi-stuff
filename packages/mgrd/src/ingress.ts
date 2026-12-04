@@ -5,7 +5,7 @@ import type { Store } from "./store.ts";
 export { port };
 const maxBytes = 1 << 20;
 const constraintFailed = 19;
-const subscription = "/subscriptions/manager";
+const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules)$/;
 
 async function read(request: IncomingMessage) {
   const chunks: Buffer[] = [];
@@ -56,60 +56,69 @@ async function ingest(store: Store, request: IncomingMessage, response: ServerRe
   }
 }
 
-async function pull(store: Store, request: IncomingMessage, response: ServerResponse) {
+async function pull(store: Store, name: string, response: ServerResponse) {
   const closed = new AbortController();
   response.on("close", () => closed.abort());
   while (!closed.signal.aborted) {
-    const events = store.pending();
+    const events = store.pending(name);
+    if (!events) return reply(response, 404);
     if (events.length) return json(response, { events });
     await store.wait(closed.signal);
   }
 }
 
+async function acknowledge(
+  store: Store,
+  name: string,
+  request: IncomingMessage,
+  response: ServerResponse,
+) {
+  const parsed = await body(request, response, "application/json");
+  if (!parsed) return;
+  const { seq, turn } = (parsed.value ?? {}) as { seq?: unknown; turn?: unknown };
+  if (!Number.isSafeInteger(seq)) return reply(response, 400, "seq must be an integer");
+  const opened = turn as { mode?: unknown; events?: unknown } | undefined;
+  if (
+    opened !== undefined &&
+    !(
+      (opened?.mode === "turn" || opened?.mode === "steer") &&
+      Number.isSafeInteger(opened.events) &&
+      (opened.events as number) > 0
+    )
+  )
+    return reply(response, 400, "turn needs a mode of turn or steer and a positive event count");
+  const found = store.ack(
+    name,
+    seq as number,
+    opened as { mode: "turn" | "steer"; events: number } | undefined,
+  );
+  reply(response, found ? 204 : 404);
+}
+
 export function createIngress(store: Store) {
   return createServer(async (request, response) => {
-    const route = `${request.method} ${request.url}`;
-    if (route === "POST /events") return ingest(store, request, response);
-    if (route === `GET ${subscription}/events`) return pull(store, request, response);
-    if (route === `POST ${subscription}/ack`) {
-      const parsed = await body(request, response, "application/json");
-      if (!parsed) return;
-      const { seq, turn } = (parsed.value ?? {}) as { seq?: unknown; turn?: unknown };
-      if (!Number.isSafeInteger(seq)) return reply(response, 400, "seq must be an integer");
-      const opened = turn as { mode?: unknown; events?: unknown } | undefined;
-      if (
-        opened !== undefined &&
-        !(
-          (opened?.mode === "turn" || opened?.mode === "steer") &&
-          Number.isSafeInteger(opened.events) &&
-          (opened.events as number) > 0
-        )
-      )
-        return reply(
-          response,
-          400,
-          "turn needs a mode of turn or steer and a positive event count",
-        );
-      store.ack(seq as number, opened as { mode: "turn" | "steer"; events: number } | undefined);
-      return reply(response, 204);
+    if (request.url === "/events")
+      return request.method === "POST" ? ingest(store, request, response) : reply(response, 405);
+    const match = subscriptionPath.exec(request.url ?? "");
+    if (!match) return reply(response, 404);
+    const [, name, resource] = match;
+    const route = `${request.method} ${resource}`;
+    if (route === "GET events") return pull(store, name, response);
+    if (route === "POST ack") return acknowledge(store, name, request, response);
+    if (route === "GET rules") {
+      const rules = store.rules(name);
+      return rules === undefined ? reply(response, 404) : json(response, rules);
     }
-    if (route === `GET ${subscription}/rules`) return json(response, store.rules());
-    if (route === `PUT ${subscription}/rules`) {
+    if (route === "PUT rules") {
       const parsed = await body(request, response, "application/json");
       if (!parsed) return;
       try {
-        store.setRules(parsed.value);
+        store.setRules(name, parsed.value);
       } catch (error) {
         return reply(response, 400, (error as Error).message);
       }
       return reply(response, 204);
     }
-    const known = [
-      "/events",
-      `${subscription}/events`,
-      `${subscription}/ack`,
-      `${subscription}/rules`,
-    ];
-    reply(response, known.includes(request.url ?? "") ? 405 : 404);
+    reply(response, 405);
   });
 }
