@@ -73,8 +73,8 @@ test("manager mode is off by default, changes in place, and follows the session 
   await app.run("on");
   await app.run("on");
   assert.equal(app.entries().length, 1);
-  assert.deepEqual(app.roles, [undefined, "manager"]);
-  assert.deepEqual(app.names, [undefined, "manager"]);
+  assert.deepEqual(app.roles, [undefined, "manager", "manager"]);
+  assert.deepEqual(app.names, [undefined, "manager", "manager"]);
   assert.deepEqual(app.tools, []);
   const resumed = harness();
   await resumed.start(app.entries());

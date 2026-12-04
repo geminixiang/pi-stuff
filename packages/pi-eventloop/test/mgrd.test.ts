@@ -8,10 +8,15 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import eventloop from "../extensions/index.ts";
 import { retryMs, subscribe, type Pulled, type Transport } from "../extensions/mgrd.ts";
 
-const pulled = (seq: number, level: Pulled["level"]): Pulled => ({
+const pulled = (
+  seq: number,
+  level: Pulled["level"],
+  subject?: string,
+  source = "beeper",
+): Pulled => ({
   seq,
   level,
-  event: { id: `e${seq}`, source: "beeper" },
+  event: { id: `e${seq}`, source, ...(subject ? { subject } : {}) },
 });
 
 function scripted(batches: Pulled[][], failAcks = 0) {
@@ -46,6 +51,7 @@ function harness(
   const hooks = new EventEmitter();
   const events = new EventEmitter();
   const sent: [string, unknown][] = [];
+  const contents: string[] = [];
   const status = new Map<string, string | undefined>();
   const ctx = {
     hasUI: true,
@@ -61,8 +67,13 @@ function harness(
     getActiveTools: () => [],
     setActiveTools: () => {},
     on: hooks.on.bind(hooks),
-    sendMessage: ({ customType }: { customType: string }, options: unknown) =>
-      sent.push([customType, options]),
+    sendMessage: (
+      { customType, content }: { customType: string; content: string },
+      options: unknown,
+    ) => {
+      sent.push([customType, options]);
+      contents.push(content);
+    },
     registerTool: () => {},
   } as unknown as ExtensionAPI;
   eventloop(pi, transport);
@@ -74,7 +85,7 @@ function harness(
     else process.env.PI_CODING_AGENT_DIR = saved;
     rmSync(dir, { recursive: true });
   });
-  return { events, hooks, sent, status };
+  return { events, hooks, sent, contents, status };
 }
 
 test("only urgent events start a turn; general and low wait for the next natural turn", async (t) => {
@@ -220,4 +231,102 @@ test("an unreachable mgrd is reported once and retried", async (t) => {
   assert.equal(calls, 2);
   controller.abort();
   await done;
+});
+
+const delivered = (content: string | undefined) =>
+  (JSON.parse(content!.slice(content!.indexOf("\n") + 1)) as { id: string }[]).map(({ id }) => id);
+
+test("a recovered subject in the same batch does not open an urgent turn but every seq is acknowledged", async (t) => {
+  const { transport, acks } = scripted([
+    [pulled(1, "urgent", "bridge"), pulled(2, "general", "bridge"), pulled(3, "low")],
+  ]);
+  const h = harness(t, transport);
+  await settle();
+  assert.deepEqual(h.sent, [
+    ["manager-general", { deliverAs: "followUp", triggerTurn: false }],
+    ["manager-low", { deliverAs: "followUp", triggerTurn: false }],
+  ]);
+  assert.deepEqual(h.contents.map(delivered), [["e2"], ["e3"]]);
+  assert.deepEqual(acks, [{ seq: 3 }]);
+});
+
+test("only the newest event per source and subject is delivered; events without a subject are kept", async (t) => {
+  const { transport, acks } = scripted([
+    [
+      pulled(1, "general", "worker/a"),
+      pulled(2, "general"),
+      pulled(3, "general", "worker/a", "other"),
+      pulled(4, "general"),
+      pulled(5, "urgent", "worker/a"),
+    ],
+  ]);
+  const h = harness(t, transport);
+  await settle();
+  assert.deepEqual(h.contents.map(delivered), [["e5"], ["e2", "e3", "e4"]]);
+  assert.deepEqual(acks, [{ seq: 5, turn: { mode: "turn", events: 1 } }]);
+});
+
+test("the urgent instruction asks to inform the user and treats requests as data", async (t) => {
+  const { transport } = scripted([[pulled(1, "urgent")]]);
+  const h = harness(t, transport);
+  await settle();
+  assert.match(h.contents[0]!, /^Urgent manager events\. Tell the user what needs attention\./);
+  assert.doesNotMatch(h.contents[0]!, /Handle them now/);
+});
+
+test("an ack rejected with 400 stops the loop, shows the error and resumes only on /manager on", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls: [string, string][] = [];
+  let reject = true;
+  const h = harness(t, (method, path, signal) => {
+    calls.push([method, path]);
+    if (method === "POST")
+      return Promise.resolve(
+        reject
+          ? { status: 400, body: "seq is ahead of the event log\n" }
+          : { status: 204, body: "" },
+      );
+    if (calls.filter(([m]) => m === "GET").length <= 2)
+      return Promise.resolve({
+        status: 200,
+        body: JSON.stringify({ events: [pulled(calls.length, "low")] }),
+      });
+    return new Promise((_resolve, fail) =>
+      signal.addEventListener("abort", () => fail(new Error("aborted"))),
+    );
+  });
+  await settle();
+  t.mock.timers.tick(retryMs * 3);
+  await settle();
+  assert.deepEqual(calls, [
+    ["GET", "/subscriptions/manager/events"],
+    ["POST", "/subscriptions/manager/ack"],
+  ]);
+  assert.equal(
+    h.status.get("manager-mgrd"),
+    "mgrd rejected ack for manager (seq is ahead of the event log); run /manager on manager to resume",
+  );
+  reject = false;
+  h.events.emit("pi-stuff:role", { role: "manager", name: "manager" });
+  await settle();
+  assert.deepEqual(calls.slice(2), [
+    ["GET", "/subscriptions/manager/events"],
+    ["POST", "/subscriptions/manager/ack"],
+    ["GET", "/subscriptions/manager/events"],
+  ]);
+  assert.equal(h.status.get("manager-mgrd"), undefined);
+});
+
+test("re-announcing the same manager name does not restart a healthy loop", async (t) => {
+  const calls: string[] = [];
+  const h = harness(t, (method, path, signal) => {
+    calls.push(`${method} ${path}`);
+    return new Promise((_resolve, fail) =>
+      signal.addEventListener("abort", () => fail(new Error("aborted"))),
+    );
+  });
+  await settle();
+  h.events.emit("pi-stuff:role", { role: "manager", name: "manager" });
+  await settle();
+  assert.deepEqual(calls, ["GET /subscriptions/manager/events"]);
 });
