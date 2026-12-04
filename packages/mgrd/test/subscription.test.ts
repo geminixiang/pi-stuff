@@ -123,28 +123,99 @@ test("a long poll waits for new events, labels them, and the cursor moves on ack
   );
 });
 
-test("an ack past the newest event covers only stored events and needs an integer", async () => {
+test("an ahead ack stays rejected and an exact ack stays idempotent after appends", async () => {
+  const cursor = store.db.prepare("SELECT cursor FROM subscription WHERE name = 'manager'");
+  const turns = store.db.prepare("SELECT count(*) AS n FROM turns");
+  const initialCursor = cursor.get()?.cursor;
+  const initialTurns = turns.get()?.n;
+  assert.ok(typeof initialTurns === "number");
+  const [first] = await pull();
+  assert.equal(first.event.id, "m3");
+  const ahead = { seq: first.seq + 10, turn: { mode: "turn", events: 1 } };
   assert.equal((await json("POST", "/ack", { seq: "x" })).status, 400);
-  assert.equal((await json("POST", "/ack", { seq: 1e9 })).status, 204);
-  await post(message("m4"));
+  assert.equal((await json("POST", "/ack", ahead)).status, 400);
+  assert.equal((await post(message("m4"))).status, 201);
+  assert.equal((await json("POST", "/ack", ahead)).status, 400);
+  assert.equal(cursor.get()?.cursor, initialCursor);
+  assert.equal(turns.get()?.n, initialTurns);
   assert.deepEqual(
     (await pull()).map(({ event }) => event.id),
-    ["m4"],
+    ["m3", "m4"],
+  );
+
+  const valid = { ...ahead, seq: first.seq };
+  assert.equal((await json("POST", "/ack", valid)).status, 204);
+  assert.equal((await post(message("m5"))).status, 201);
+  assert.equal((await json("POST", "/ack", valid)).status, 204);
+  assert.equal(cursor.get()?.cursor, first.seq);
+  assert.equal(turns.get()?.n, initialTurns + 1);
+  const pending = await pull();
+  assert.deepEqual(
+    pending.map(({ event }) => event.id),
+    ["m4", "m5"],
+  );
+  assert.equal((await json("POST", "/ack", { seq: pending.at(-1)?.seq })).status, 204);
+});
+
+test("a new subscription starts after the events already stored", (t) => {
+  const fresh = openStore(":memory:");
+  t.after(() => fresh.close());
+  fresh.add(JSON.stringify(message("old")));
+  fresh.setRules("area", [fallback]);
+  fresh.add(JSON.stringify(message("new")));
+  assert.deepEqual(
+    fresh.pending("area")?.map(({ event }) => event.id),
+    ["new"],
   );
 });
 
-test("a new subscription starts after the events already stored", () => {
+test("all-unmatched scans advance the cursor without recording classifications or turns", (t) => {
   const fresh = openStore(":memory:");
-  fresh.add(JSON.stringify(message("old")));
-  fresh.setRules("pi-stuff", []);
-  fresh.add(JSON.stringify(message("new")));
-  assert.deepEqual(fresh.pending("pi-stuff"), []);
-  fresh.setRules("pi-stuff", [fallback]);
+  t.after(() => fresh.close());
+  fresh.setRules("area", [{ level: "urgent", filter: { exact: { subject: "worker" } } }]);
+  const cursor = fresh.db.prepare("SELECT cursor FROM subscription WHERE name = 'area'");
+  for (const id of ["a", "b"]) {
+    const seq = fresh.add(JSON.stringify(message(id, { subject: "build" })));
+    assert.deepEqual(fresh.pending("area"), []);
+    assert.equal(cursor.get()?.cursor, seq);
+  }
+  assert.deepEqual(fresh.db.prepare("SELECT * FROM classified").all(), []);
+  assert.deepEqual(fresh.db.prepare("SELECT * FROM turns").all(), []);
+  fresh.setRules("area", [{ level: "urgent", filter: { exact: { subject: "build" } } }]);
+  assert.deepEqual(fresh.pending("area"), []);
+  fresh.add(JSON.stringify(message("c", { subject: "build" })));
   assert.deepEqual(
-    fresh.pending("pi-stuff")!.map(({ event }) => event.id),
-    ["new"],
+    fresh.pending("area")?.map(({ event, level }) => [event.id, level]),
+    [["c", "urgent"]],
   );
-  fresh.close();
+});
+
+test("skipping a nonmatching prefix does not acknowledge a delivery or skip its tail", (t) => {
+  const fresh = openStore(":memory:");
+  t.after(() => fresh.close());
+  fresh.setRules("area", [{ level: "urgent", filter: { exact: { subject: "worker" } } }]);
+  const prefix = fresh.add(JSON.stringify(message("prefix", { subject: "build" })));
+  const delivered = fresh.add(JSON.stringify(message("match", { subject: "worker" })));
+  const tail = fresh.add(JSON.stringify(message("tail", { subject: "build" })));
+  const cursor = fresh.db.prepare("SELECT cursor FROM subscription WHERE name = 'area'");
+  const deliveries = () => fresh.pending("area")?.map(({ event, level }) => [event.id, level]);
+  assert.deepEqual(deliveries(), [["match", "urgent"]]);
+  assert.equal(cursor.get()?.cursor, prefix);
+  fresh.setRules("area", []);
+  assert.deepEqual(deliveries(), [["match", "urgent"]]);
+  assert.equal(cursor.get()?.cursor, prefix);
+  assert.deepEqual(
+    fresh.db
+      .prepare("SELECT seq FROM classified")
+      .all()
+      .map(({ seq }) => seq),
+    [delivered],
+  );
+  assert.ok(typeof delivered === "number");
+  assert.equal(fresh.ack("area", delivered), "ok");
+  assert.deepEqual(deliveries(), []);
+  assert.equal(cursor.get()?.cursor, tail);
+  assert.deepEqual(fresh.db.prepare("SELECT * FROM turns").all(), []);
 });
 
 test("levels are kept as first classified and opened turns are counted per day", () => {
@@ -189,7 +260,7 @@ test("levels are kept as first classified and opened turns are counted per day",
   fresh.close();
 });
 
-test("an ack reports the opened turn and rejects a malformed one", async () => {
+test("an ack rejects a malformed turn", async () => {
   assert.equal(
     (await json("POST", "/ack", { seq: 1, turn: { mode: "nap", events: 1 } })).status,
     400,
@@ -198,15 +269,75 @@ test("an ack reports the opened turn and rejects a malformed one", async () => {
     (await json("POST", "/ack", { seq: 1, turn: { mode: "turn", events: 0 } })).status,
     400,
   );
-  const count = store.db.prepare("SELECT count(*) AS n FROM turns");
-  const before = count.get()?.n;
-  assert.ok(typeof before === "number");
-  const ack = { seq: 1e9, turn: { mode: "turn", events: 2 } };
-  assert.equal((await json("POST", "/ack", ack)).status, 204);
-  assert.equal((await json("POST", "/ack", ack)).status, 204);
-  assert.equal((await json("POST", "/ack", { ...ack, seq: 1 })).status, 204);
-  assert.equal(count.get()?.n, before + 1);
 });
+
+test("an automatic rollback preserves the original ack error", (t) => {
+  const fresh = openStore(":memory:");
+  t.after(() => fresh.close());
+  fresh.add(JSON.stringify(message("a")));
+  fresh.db.exec(`
+    CREATE TRIGGER rollback_turn BEFORE INSERT ON turns
+    BEGIN SELECT raise(ROLLBACK, 'turn insert failed'); END;
+  `);
+  assert.throws(() => fresh.ack("manager", 1, { mode: "turn", events: 1 }), /turn insert failed/);
+  assert.equal(
+    fresh.db.prepare("SELECT cursor FROM subscription WHERE name = 'manager'").get()?.cursor,
+    0,
+  );
+  assert.equal(fresh.ack("manager", 1), "ok");
+});
+
+test(
+  "updating rules does not wake a long poll or deliver already skipped events",
+  { timeout: 2000 },
+  async (t) => {
+    const fresh = openStore(":memory:");
+    const ingress = createIngress(fresh);
+    t.after(() => {
+      ingress.closeAllConnections();
+      ingress.close();
+      fresh.close();
+    });
+    await new Promise<void>((resolve) => ingress.listen(0, "127.0.0.1", resolve));
+    const address = ingress.address();
+    assert.ok(address && typeof address !== "string");
+    const subscription = `http://127.0.0.1:${address.port}/subscriptions/area`;
+    const put = (value: unknown) =>
+      fetch(`${subscription}/rules`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(value),
+      });
+    assert.equal((await put([])).status, 204);
+    for (const id of ["a", "b", "c"]) fresh.add(JSON.stringify(message(id)));
+    let started = () => {};
+    const waiting = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const originalWait = fresh.wait;
+    const wait = t.mock.method(fresh, "wait", (signal: AbortSignal) => {
+      started();
+      return originalWait(signal);
+    });
+    const polling = fetch(`${subscription}/events`, { signal: AbortSignal.timeout(1500) });
+    await waiting;
+    assert.equal(
+      (await put([{ level: "urgent", filter: { prefix: { source: "" } } }])).status,
+      204,
+    );
+    assert.equal(wait.mock.callCount(), 1);
+    const event = message("d");
+    const seq = fresh.add(JSON.stringify(event));
+    assert.deepEqual(await (await polling).json(), { events: [{ seq, level: "urgent", event }] });
+    assert.deepEqual(
+      fresh.db
+        .prepare("SELECT seq FROM classified")
+        .all()
+        .map((row) => row.seq),
+      [seq],
+    );
+  },
+);
 
 test("each subscription has its own rules and cursor and receives every matching event", async () => {
   const other = (method: string, path: string, body?: unknown) =>

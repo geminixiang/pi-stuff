@@ -115,8 +115,9 @@ async function acknowledge(
       return reply(response, 400, "turn needs a mode of turn or steer and a positive event count");
     opened = { mode: turn.mode, events: turn.events };
   }
-  const found = store.ack(name, value.seq, opened);
-  reply(response, found ? 204 : 404);
+  const result = store.ack(name, value.seq, opened);
+  if (result === "ahead") return reply(response, 400, "seq is ahead of the event log");
+  reply(response, result === "ok" ? 204 : 404);
 }
 
 async function handle(store: Store, request: IncomingMessage, response: ServerResponse) {
@@ -152,11 +153,14 @@ export function createIngress(store: Store) {
     try {
       await handle(store, request, response);
     } catch (error) {
-      const disconnected = request.destroyed && !request.complete;
-      if (!disconnected && !sqliteError(error) && !(error instanceof RuleValidationError))
-        throw error;
+      if (request.destroyed && !request.complete) {
+        console.error("mgrd client disconnected during upload");
+        response.destroy();
+        return;
+      }
+      if (!sqliteError(error) && !(error instanceof RuleValidationError)) throw error;
       console.error("mgrd request failed", error);
-      if (!disconnected && !response.destroyed) {
+      if (!response.destroyed) {
         if (response.headersSent) response.destroy();
         else reply(response, 500);
       }

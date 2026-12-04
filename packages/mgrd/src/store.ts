@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { classify, isLevel, parseRules, RuleValidationError } from "./subscription.ts";
+import { classify, isLevel, parseRules } from "./subscription.ts";
 
 export const statePath = join(homedir(), ".local", "share", "manager", "state.db");
 
@@ -58,10 +58,8 @@ function statements(db: DatabaseSync) {
   const after = db.prepare(
     "SELECT seq, event FROM events WHERE seq > (SELECT cursor FROM subscription WHERE name = ?) ORDER BY seq",
   );
-  const advance = db.prepare(
-    `UPDATE subscription SET cursor = min(?, (SELECT max(seq) FROM events))
-     WHERE name = ? AND cursor < min(?, (SELECT max(seq) FROM events))`,
-  );
+  const latest = db.prepare("SELECT coalesce(max(seq), 0) AS seq FROM events");
+  const advance = db.prepare("UPDATE subscription SET cursor = ? WHERE name = ? AND cursor < ?");
   const readRules = db.prepare("SELECT rules FROM subscription WHERE name = ?");
   const record = db.prepare(
     "INSERT INTO classified (subscription, seq, level, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
@@ -90,17 +88,25 @@ function statements(db: DatabaseSync) {
       const stored = rulesOf(name);
       if (stored === undefined) return;
       const rules = parseRules(stored);
-      return after.all(name).flatMap(({ seq, event }) => {
+      let skipped: number | undefined;
+      let matched = false;
+      const events = after.all(name).flatMap(({ seq, event }) => {
         if (typeof seq !== "number" || typeof event !== "string") return [];
         const value: unknown = JSON.parse(event);
         if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
         const saved = levelOf.get(name, seq)?.level;
         const attributes: Record<string, unknown> = { ...value };
         const level = isLevel(saved) ? saved : classify(rules, attributes);
-        if (level === undefined) return [];
+        if (level === undefined) {
+          if (!matched) skipped = seq;
+          return [];
+        }
+        matched = true;
         if (saved === undefined) record.run(name, seq, level, now);
         return [{ seq, level, event: attributes }];
       });
+      if (skipped !== undefined) advance.run(skipped, name, skipped);
+      return events;
     },
     ack(
       name: string,
@@ -110,29 +116,25 @@ function statements(db: DatabaseSync) {
     ) {
       db.exec("BEGIN");
       try {
-        const moved = advance.run(seq, name, seq).changes > 0;
-        const found = moved || readRules.get(name) !== undefined;
-        if (moved && opened) turn.run(name, now, opened.mode, opened.events);
+        const max = latest.get()?.seq;
+        let result: "missing" | "ahead" | "ok";
+        if (!readRules.get(name)) result = "missing";
+        else if (typeof max === "number" && seq > max) result = "ahead";
+        else {
+          const moved = advance.run(seq, name, seq).changes > 0;
+          if (moved && opened) turn.run(name, now, opened.mode, opened.events);
+          result = "ok";
+        }
         db.exec("COMMIT");
-        return found;
+        return result;
       } catch (error) {
-        db.exec("ROLLBACK");
+        if (db.isTransaction) db.exec("ROLLBACK");
         throw error;
       }
     },
     rules: rulesOf,
     setRules(name: string, value: unknown) {
-      const rules = parseRules(value);
-      let encoded: string;
-      try {
-        encoded = JSON.stringify(rules);
-      } catch (error) {
-        if (error instanceof RangeError)
-          throw new RuleValidationError("rules are nested too deeply");
-        throw error;
-      }
-      writeRules.run(name, encoded);
-      for (const wake of waiting) wake();
+      writeRules.run(name, JSON.stringify(parseRules(value)));
     },
     wait(signal: AbortSignal) {
       if (signal.aborted) return Promise.resolve();

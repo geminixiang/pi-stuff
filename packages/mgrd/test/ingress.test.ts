@@ -83,6 +83,23 @@ test("a client disconnect during upload leaves ingress running", async () => {
   assert.equal((await post({ ...event, id: "after-disconnect" })).status, 201);
 });
 
+test(
+  "ingress closes the socket after a client half-closes an incomplete upload",
+  { timeout: 1000 },
+  async (t) => {
+    const socket = createConnection(Number(new URL(url).port), "127.0.0.1");
+    t.after(() => socket.destroy());
+    await once(socket, "connect");
+    const closed = once(socket, "close");
+    socket.resume();
+    socket.end(
+      "POST /events HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/cloudevents+json\r\nContent-Length: 100\r\n\r\n{",
+    );
+    await closed;
+    assert.equal((await post({ ...event, id: "after-fin" })).status, 201);
+  },
+);
+
 test("SQLite failures return 500 rather than validation errors", async () => {
   store.db.exec("PRAGMA query_only = ON");
   try {

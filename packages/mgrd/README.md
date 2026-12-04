@@ -15,17 +15,18 @@ The manager's local event store. External events reach the manager through one i
 
 Each manager is a named subscriber with its own rules and cursor. Following [CloudEvents Subscriptions](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md), only matching events are delivered. The first matching rule sets the level, so put exceptions before broader rules. Keep priority and routing in the subscriber's rules, not in the bridges.
 
-Create or change rules only through `PUT /subscriptions/<name>/rules`, which validates them. Do not edit the database directly. A new name does not exist until its first successful PUT and starts at the end of the event log so it is not flooded with history. The built-in subscriber retains its catch-all on upgrade so existing routing does not change.
+Create or change rules only through `PUT /subscriptions/<name>/rules`, which validates them. Do not edit the database directly. Create a new name through its first successful PUT; it starts with new events, not the existing log. Put a catch-all last if a subscriber should receive everything. The built-in subscriber gets one on upgrade so existing routing does not change.
 
 ## Measuring interruptions
 
-`turns` and `daily` are proxies for interruptions, not proof that the user was looking. Levels are recorded when a matching event is first read and kept on retry rather than recomputing history when rules change. An acknowledgement records a turn or steer only when it moves the cursor. To find overlapping urgent routing, look for the same event marked urgent under multiple names in `classified`.
+`turns` and `daily` are proxies for interruptions, not proof that the user was looking. Updating rules does not replay events the subscriber has already skipped. Unacknowledged deliveries keep their original level on retry. An acknowledgement records a turn or steer only when it moves the cursor, and cannot acknowledge events beyond the current end of the log. To find overlapping urgent routing, look for the same event marked urgent under multiple names in `classified`.
 
 ## Known limits
 
-- Use one session per subscriber name. Two active sessions using the same name can both receive the same event and each open a turn before either acknowledges it.
+- Use one session per subscriber name. Two active sessions using the same name can both receive the same event and independently open a turn, even though only the first acknowledgement counts toward the metric.
 - If two names both make an event urgent, each can open a turn. Assign urgent rules to the manager responsible rather than relying on cross-subscriber suppression.
 - Acknowledgement means an event reached the session, not that a turn already processed it.
+- SQLite uses a synchronous busy timeout: while it waits for a lock, mgrd cannot handle other requests.
 
 ## Schema upgrades
 
