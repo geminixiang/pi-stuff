@@ -12,6 +12,7 @@ function harness() {
   const flags: string[] = [];
   const tools: string[] = [];
   const roles: unknown[] = [];
+  const names: unknown[] = [];
   const messages: string[] = [];
   let entries: Entry[] = [];
   const ctx = {
@@ -19,7 +20,10 @@ function harness() {
     ui: { notify: (message: string) => messages.push(message) },
   };
   let command!: (args: string, context: typeof ctx) => Promise<void>;
-  events.on("pi-stuff:role", ({ role }) => roles.push(role));
+  events.on("pi-stuff:role", ({ role, name }) => {
+    roles.push(role);
+    names.push(name);
+  });
   activate({
     events,
     on: hooks.on.bind(hooks),
@@ -40,6 +44,7 @@ function harness() {
     events,
     flags,
     roles,
+    names,
     tools,
     messages,
     entries: () => entries,
@@ -69,6 +74,7 @@ test("manager mode is off by default, changes in place, and follows the session 
   await app.run("on");
   assert.equal(app.entries().length, 1);
   assert.deepEqual(app.roles, [undefined, "manager"]);
+  assert.deepEqual(app.names, [undefined, "manager"]);
   assert.deepEqual(app.tools, []);
   const resumed = harness();
   await resumed.start(app.entries());
@@ -83,6 +89,27 @@ test("manager mode is off by default, changes in place, and follows the session 
   assert.deepEqual(app.entries(), []);
   assert.equal(app.roles.at(-1), undefined);
   await assert.rejects(app.run("invalid"), /Use \/manager/);
+});
+
+test("a name persists on resume, can change in place, and accepts old entries", async (t) => {
+  const previous = process.env.REX_BLOCK;
+  delete process.env.REX_BLOCK;
+  t.after(() => {
+    if (previous !== undefined) process.env.REX_BLOCK = previous;
+  });
+  const app = harness();
+  await app.start([{ type: "custom", customType: "pi-manager-enabled", data: true }]);
+  await app.run("on project-2");
+  await assert.rejects(app.run("on Bad/Name"), /lowercase/);
+  await assert.rejects(app.run("on two names"), /Use \/manager/);
+  assert.deepEqual(app.names, ["manager", "project-2"]);
+  assert.equal(app.entries().at(-1)?.data, "project-2");
+  const resumed = harness();
+  await resumed.start(app.entries());
+  await resumed.run("");
+  assert.match(resumed.messages.at(-1) ?? "", /project-2/);
+  await resumed.run("on");
+  assert.deepEqual(resumed.names, ["project-2", "manager"]);
 });
 
 test("no launch role exists: every session is an ordinary agent until /manager on", async () => {

@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { Manager, Watcher, type Checkpoint, type Notice } from "./manager.ts";
 import { object } from "./replies.ts";
-import { blockPattern, kind, Rex, tabNumber } from "./rex.ts";
+import { blockPattern, isManagerName, kind, Rex, tabNumber } from "./rex.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
 const tab = Type.Object({ n: tabNumber });
@@ -39,24 +39,21 @@ function checkpoints(ctx: ExtensionContext) {
 const managerKey = "pi-manager-enabled";
 
 export default function (pi: ExtensionAPI) {
-  let enabled = false;
+  let name: string | undefined;
   let controls: ReturnType<typeof registerManager> | undefined;
 
-  async function apply(next: boolean, ctx: ExtensionContext) {
-    enabled = next;
+  async function apply(next: string | undefined, ctx: ExtensionContext) {
+    await controls?.stop();
+    name = next;
     const stopping: Promise<unknown>[] = [];
     pi.events.emit("pi-stuff:role", {
       role: next ? "manager" : undefined,
+      name: next,
       waitUntil: (done: Promise<unknown>) => stopping.push(done),
     });
-    if (next) {
-      const owner = process.env.REX_BLOCK;
-      if (owner && blockPattern.test(owner)) {
-        controls ??= registerManager(pi, new Manager(new Rex("worker"), owner));
-        controls.start(ctx);
-      }
-    } else {
-      if (controls) stopping.push(controls.stop());
+    if (next && process.env.REX_BLOCK && blockPattern.test(process.env.REX_BLOCK)) {
+      controls ??= registerManager(pi);
+      controls.start(ctx, new Manager(new Rex("worker"), next));
     }
     await Promise.all(stopping);
   }
@@ -65,38 +62,53 @@ export default function (pi: ExtensionAPI) {
     const entry = ctx.sessionManager
       .getEntries()
       .findLast((entry) => entry.type === "custom" && entry.customType === managerKey);
-    await apply(entry?.type === "custom" && entry.data === true, ctx);
+    const saved = entry?.type === "custom" ? entry.data : undefined;
+    await apply(saved === true ? "manager" : isManagerName(saved) ? saved : undefined, ctx);
   });
   pi.on("session_shutdown", async () => {
-    enabled = false;
+    name = undefined;
     await controls?.stop();
   });
   pi.registerCommand("manager", {
-    description: "Show manager status or switch this session on/off",
+    description: "Show manager status or switch this session with on [name] or off",
     async handler(args, ctx) {
-      const action = args.trim();
-      if (action && action !== "on" && action !== "off") throw new Error("Use /manager [on|off]");
-      if (action && enabled !== (action === "on")) {
-        const next = action === "on";
-        pi.appendEntry(managerKey, next);
-        await apply(next, ctx);
+      const [action, requested, ...extra] = args.trim().split(/\s+/);
+      if (
+        extra.length ||
+        (action && action !== "on" && action !== "off") ||
+        (requested !== undefined && (action !== "on" || !isManagerName(requested)))
+      )
+        throw new Error(
+          "Use /manager [on [name]|off]; names use lowercase letters, digits and hyphens",
+        );
+      if (action) {
+        const next = action === "on" ? (requested ?? "manager") : undefined;
+        if (name !== next) {
+          pi.appendEntry(managerKey, next ?? false);
+          await apply(next, ctx);
+        }
       }
-      ctx.ui.notify(`Manager is ${enabled ? "on" : "off"} in this session.`, "info");
+      ctx.ui.notify(
+        name ? `Manager is on (${name}) in this session.` : "Manager is off in this session.",
+        "info",
+      );
     },
   });
 }
 
-function registerManager(pi: ExtensionAPI, manager: Manager) {
-  let active: { controller: AbortController; done: Promise<void> } | undefined;
+function registerManager(pi: ExtensionAPI) {
+  let active: { manager: Manager; controller: AbortController; done: Promise<void> } | undefined;
   let pending = Promise.resolve();
   const names = ["worker_new", "worker_list", "worker_send", "worker_close", "worker_reply"];
   function requireActive() {
     if (!active) throw new Error("Manager mode is off");
+    return active.manager;
   }
-  function mutate<T>(fn: () => Promise<T>) {
+  function mutate<T>(fn: (manager: Manager) => Promise<T>) {
+    const current = active;
     const next = pending.then(() => {
-      requireActive();
-      return fn();
+      if (active !== current) throw new Error("Manager changed before the worker operation");
+      return fn(requireActive());
     });
     pending = next.then(
       () => undefined,
@@ -137,7 +149,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     if (accepted) pi.appendEntry(checkpointKey, checkpoint);
   }
 
-  function start(ctx: ExtensionContext) {
+  function start(ctx: ExtensionContext, manager: Manager) {
     if (active) return;
     const controller = new AbortController();
     let lastWarning: string | undefined;
@@ -166,7 +178,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
       },
       checkpoints(ctx),
     );
-    active = { controller, done: watcher.run(controller.signal) };
+    active = { manager, controller, done: watcher.run(controller.signal) };
     pi.setActiveTools([...new Set([...pi.getActiveTools(), ...names])]);
   }
 
@@ -176,7 +188,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     if (!previous) return;
     previous.controller.abort();
     pi.setActiveTools(pi.getActiveTools().filter((name) => !names.includes(name)));
-    await previous.done;
+    await Promise.all([previous.done, pending]);
   }
 
   pi.registerTool({
@@ -192,7 +204,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     }),
     async execute(_id, args, signal, _update, ctx) {
       const cwd = isAbsolute(args.cwd) ? args.cwd : resolve(ctx.cwd, args.cwd);
-      return mutate(async () => {
+      return mutate(async (manager) => {
         signal?.throwIfAborted();
         return result(await manager.create({ ...args, cwd }));
       });
@@ -204,8 +216,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     description: "List workers owned by this manager.",
     parameters: Type.Object({}),
     async execute() {
-      requireActive();
-      return result(await manager.list());
+      return result(await requireActive().list());
     },
   });
   pi.registerTool({
@@ -214,7 +225,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     description: "Send a brief to an owned worker and confirm receipt.",
     parameters: Type.Object({ n: tabNumber, message: Type.String() }),
     async execute(_id, { n, message }, signal) {
-      return mutate(async () => {
+      return mutate(async (manager) => {
         signal?.throwIfAborted();
         return result({ n, confirmation: await manager.send(n, message, signal) });
       });
@@ -226,7 +237,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     description: "Close an owned worker's terminal block.",
     parameters: tab,
     async execute(_id, { n }, signal) {
-      return mutate(async () => {
+      return mutate(async (manager) => {
         signal?.throwIfAborted();
         return result(await manager.close(n));
       });
@@ -238,8 +249,7 @@ function registerManager(pi: ExtensionAPI, manager: Manager) {
     description: "Read the latest full reply or a marked Rex terminal fallback.",
     parameters: tab,
     async execute(_id, { n }) {
-      requireActive();
-      const reply = await manager.reply(n);
+      const reply = await requireActive().reply(n);
       return { content: text(reply.text), details: { source: reply.source } };
     },
   });

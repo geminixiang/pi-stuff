@@ -13,8 +13,8 @@ import { parseEvent, Rex, tag, type RexEvent, type Status, type View } from "../
 import { agentsArgs, launchCommand } from "../extensions/worker.ts";
 
 const full = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
-const owner = full(1);
-const foreign = full(2);
+const owner = "manager";
+const foreign = "project";
 const a = full(3);
 const b = full(4);
 const timestamp = (n: number) => new Date(1_760_000_000_000 + n).toISOString();
@@ -49,10 +49,11 @@ class Scratch extends Rex {
     windows: [
       window(a, "1 mine", tag(owner, 1, "agy", 16)),
       window(b, "1 other", tag(foreign, 1, "shell")),
+      window(full(8), "8 previous format", tag(full(1), 8, "shell")),
     ],
   };
   constructor() {
-    super("s");
+    super("s", "/nonexistent/rex");
   }
   override async snapshot() {
     this.calls++;
@@ -70,6 +71,11 @@ class Scratch extends Rex {
   }
   override async format(block: string) {
     return `full output of ${block}\n終`;
+  }
+  override async create(label: string, key: string) {
+    const id = full(9);
+    this.view.windows.push(window(id, label, key));
+    return id;
   }
   override async close() {
     this.closes++;
@@ -125,6 +131,29 @@ test("manager scopes colliding numbers and refuses foreign and ambiguous targets
   rex.view.windows.push(window(full(5), "1 collision", tag(owner, 1, "pi")));
   await assert.rejects(manager.close(1), /not uniquely owned/);
   assert.equal(rex.closes, 0);
+});
+
+test("creation checks tab numbers already used anywhere in the worker session", async (t) => {
+  const rex = new Scratch();
+  rex.view.windows = [
+    window(b, "renamed window", tag(foreign, 7, "shell")),
+    window(a, "8 recovered", "shell"),
+  ];
+  const dir = await temp(t);
+  const manager = new Manager(rex, owner, dir);
+  const create = (n: number) => manager.create({ label: "new", cwd: dir, kind: "shell", n });
+  await assert.rejects(create(7), /Tab 7 already exists/);
+  await assert.rejects(create(8), /Tab 8 already exists/);
+  const created = await create(9);
+  assert.equal(created.blockId, full(9));
+  assert.deepEqual(
+    (await manager.list()).map(({ n }) => n),
+    [9],
+  );
+  assert.deepEqual(
+    (await new Manager(rex, foreign, dir).list()).map(({ n }) => n),
+    [7],
+  );
 });
 
 test("Pi workers start plainly and other harness flags stay invocation-local", () => {

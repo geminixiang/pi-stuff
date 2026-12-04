@@ -14,9 +14,8 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pending } from "../../packages/pi-eventloop/extensions/queue.ts";
 import { inboxMetrics } from "./inbox.mjs";
-import { ticks, check } from "./replay.mjs";
+import { ticks, check, replayName } from "./replay.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -40,9 +39,6 @@ const home = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
 const provider =
   (values["provider-extension"] && resolve(values["provider-extension"])) ||
   join(home, "npm/node_modules/@router-for-me/pi-cliproxyapi-provider/extensions/index.ts");
-const eventsExtension = fileURLToPath(
-  new URL("../../packages/pi-eventloop/extensions/index.ts", import.meta.url),
-);
 const manager = fileURLToPath(
   new URL("../../packages/pi-manager/extensions/index.ts", import.meta.url),
 );
@@ -75,7 +71,6 @@ async function run(model, scenario, attempt) {
     copyFileSync(configPath, config);
     credentials.push(config);
   }
-  const queue = join(agentDir, "eventloop.jsonl");
   const log = join(dir, "actions.jsonl");
   const child = spawn(
     values.pi,
@@ -101,8 +96,6 @@ async function run(model, scenario, attempt) {
       join(dir, "session.jsonl"),
       "-e",
       provider,
-      "-e",
-      eventsExtension,
       "-e",
       manager,
       "-e",
@@ -154,17 +147,13 @@ async function run(model, scenario, attempt) {
     child.stdin.on("error", (fault) => {
       error = fault;
     });
-    await call("prompt", { message: "/manager on" });
+    await call("prompt", { message: `/manager on ${replayName}` });
     for (const tick of ticks(scenario.events)) {
       const start = replies.length;
       await call("prompt", {
         message: "/replay-tick " + JSON.stringify({ ...tick, inbox: scenario.inbox }),
       });
-      await waitFor(
-        () =>
-          pending(queue).length === 0 &&
-          replies.slice(start).some((row) => row.type === "agent_settled"),
-      );
+      await waitFor(() => replies.slice(start).some((row) => row.type === "agent_settled"));
     }
   } catch (cause) {
     failure = String(cause);
@@ -186,7 +175,7 @@ async function run(model, scenario, attempt) {
     : [];
   if (scenario.inbox) {
     const delivered = replies.flatMap(({ type, message }) =>
-      type === "message_start" && message?.customType === "manager-eventloop"
+      type === "message_start" && message?.customType === "manager-urgent"
         ? JSON.parse(message.content.split("\n").at(-1))
         : [],
     );

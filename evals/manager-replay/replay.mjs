@@ -1,3 +1,5 @@
+export const replayName = "replay";
+
 export class Clock {
   now = 0;
 

@@ -2,11 +2,41 @@ import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { appendFileSync, readFileSync } from "node:fs";
+import eventloop from "../../packages/pi-eventloop/extensions/index.ts";
+import { openStore } from "../../packages/mgrd/src/store.ts";
 import { inboxEvents } from "./inbox.mjs";
-import { Clock } from "./replay.mjs";
+import { Clock, replayName } from "./replay.mjs";
 
 export default function fixture(pi: ExtensionAPI) {
   const clock = new Clock();
+  const store = openStore(":memory:");
+  const path = `/subscriptions/${replayName}`;
+  store.setRules(replayName, [{ level: "urgent", filter: { prefix: { source: "" } } }]);
+  eventloop(pi, async (method, target, signal, body) => {
+    signal.throwIfAborted();
+    if (method === "GET" && target === `${path}/events`) {
+      while (!signal.aborted) {
+        const events = store.pending(replayName);
+        if (events?.length) return { status: 200, body: JSON.stringify({ events }) };
+        await store.wait(signal);
+      }
+      signal.throwIfAborted();
+    }
+    if (method === "POST" && target === `${path}/ack` && body) {
+      const data: unknown = JSON.parse(body);
+      if (
+        data &&
+        typeof data === "object" &&
+        "seq" in data &&
+        typeof data.seq === "number" &&
+        store.ack(replayName, data.seq) === "ok"
+      )
+        return { status: 204, body: "" };
+      return { status: 400, body: "" };
+    }
+    return { status: 404, body: "" };
+  });
+  pi.on("session_shutdown", () => store.close());
   pi.registerFlag("replay-actions", {
     description: "Replay action vocabulary file",
     type: "string",
@@ -23,7 +53,7 @@ export default function fixture(pi: ExtensionAPI) {
       name: "replay_action",
       label: "Record simulated action",
       description:
-        "Record one intended manager action in the simulated world. Nothing is executed outside the simulation. Use the affected entity name as the target. For multiple targets, use comma-separated names sorted alphabetically. If no action is needed, only acknowledge the event.",
+        "Record one intended manager action in the simulated world. Nothing is executed outside the simulation. Use the affected entity name as the target. For multiple targets, use comma-separated names sorted alphabetically. If no action is needed, do not record one.",
       parameters: Type.Object({ action, target: Type.String() }),
       async execute(_id, decision) {
         appendFileSync(log, JSON.stringify({ at: clock.now, ...decision }) + "\n");
@@ -40,10 +70,9 @@ export default function fixture(pi: ExtensionAPI) {
         ? await inboxEvents(join(getAgentDir(), "gh-notif-seen.txt"), inbox)
         : events.map(({ id, content }) => ({ kind: "work", id, content: JSON.stringify(content) }));
       for (const event of work) {
-        pi.events.emit("pi-stuff:eventloop:enqueue", {
-          event,
-          accept() {},
-        });
+        store.add(
+          JSON.stringify({ specversion: "1.0", source: "replay", type: "replay.work", ...event }),
+        );
       }
     },
   });

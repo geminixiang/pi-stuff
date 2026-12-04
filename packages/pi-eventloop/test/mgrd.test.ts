@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import eventloop from "../extensions/index.ts";
-import { subscribe, type Pulled, type Transport } from "../extensions/mgrd.ts";
+import { retryMs, subscribe, type Pulled, type Transport } from "../extensions/mgrd.ts";
 
 const pulled = (seq: number, level: Pulled["level"]): Pulled => ({
   seq,
@@ -67,14 +67,14 @@ function harness(
   } as unknown as ExtensionAPI;
   eventloop(pi, transport);
   hooks.emit("session_start", {}, ctx);
-  events.emit("pi-stuff:role", { role: "manager" });
+  events.emit("pi-stuff:role", { role: "manager", name: undefined });
   t.after(() => {
     events.emit("pi-stuff:role", { role: "worker" });
     if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = saved;
     rmSync(dir, { recursive: true });
   });
-  return { hooks, sent, status };
+  return { events, hooks, sent, status };
 }
 
 test("only urgent events start a turn; general and low wait for the next natural turn", async (t) => {
@@ -134,13 +134,78 @@ test("a failed ack is retried without delivering the same events again", async (
   assert.deepEqual(acks, [{ seq: 1, turn: { mode: "turn", events: 1 } }]);
 });
 
+test("renaming a manager aborts its old poll and sends pull and ack to each matching subscription", async (t) => {
+  const calls: [string, string, unknown][] = [];
+  const signals: AbortSignal[] = [];
+  const got = new Set<string>();
+  const h = harness(t, (method, path, signal, body) => {
+    calls.push([method, path, body ? JSON.parse(body) : undefined]);
+    if (method === "POST") return Promise.resolve({ status: 204, body: "" });
+    if (!got.has(path)) {
+      got.add(path);
+      const event =
+        path === "/subscriptions/manager/events" ? pulled(7, "low") : pulled(2, "general");
+      return Promise.resolve({ status: 200, body: JSON.stringify({ events: [event] }) });
+    }
+    signals.push(signal);
+    return new Promise((resolve) =>
+      signal.addEventListener("abort", () => resolve({ status: 404, body: "" })),
+    );
+  });
+  await settle();
+  h.events.emit("pi-stuff:role", { role: "manager", name: "project" });
+  await settle();
+  assert.equal(signals[0]?.aborted, true);
+  assert.equal(signals[1]?.aborted, false);
+  assert.deepEqual(calls, [
+    ["GET", "/subscriptions/manager/events", undefined],
+    ["POST", "/subscriptions/manager/ack", { seq: 7 }],
+    ["GET", "/subscriptions/manager/events", undefined],
+    ["GET", "/subscriptions/project/events", undefined],
+    ["POST", "/subscriptions/project/ack", { seq: 2 }],
+    ["GET", "/subscriptions/project/events", undefined],
+  ]);
+  assert.deepEqual(
+    h.sent.map(([type]) => type),
+    ["manager-low", "manager-general"],
+  );
+  assert.equal(h.status.get("manager-mgrd"), undefined);
+});
+
+test("a missing named subscription is shown and retried without creating it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls: [string, string][] = [];
+  const h = harness(t, (method, path, signal) => {
+    if (path === "/subscriptions/manager/events")
+      return new Promise((resolve) =>
+        signal.addEventListener("abort", () => resolve({ status: 404, body: "" })),
+      );
+    calls.push([method, path]);
+    return Promise.resolve({ status: 404, body: "" });
+  });
+  h.events.emit("pi-stuff:role", { role: "manager", name: "project" });
+  await settle();
+  assert.equal(h.status.get("manager-mgrd"), "No mgrd subscription: project");
+  t.mock.timers.tick(retryMs - 1);
+  await settle();
+  assert.equal(calls.length, 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(calls, [
+    ["GET", "/subscriptions/project/events"],
+    ["GET", "/subscriptions/project/events"],
+  ]);
+  assert.deepEqual(h.sent, []);
+});
+
 test("an unreachable mgrd is reported once and retried", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const states: boolean[] = [];
+  const states: unknown[] = [];
   let calls = 0;
   const controller = new AbortController();
   const done = subscribe(
     controller.signal,
+    "manager",
     async () => undefined,
     (up) => states.push(up),
     () => {

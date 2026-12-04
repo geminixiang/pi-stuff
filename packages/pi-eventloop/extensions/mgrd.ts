@@ -2,7 +2,7 @@ import { request } from "node:http";
 import { port } from "../../mgrd/src/port.ts";
 
 export const retryMs = 10_000;
-const path = "/subscriptions/manager";
+type Availability = boolean | "missing";
 
 export type Pulled = {
   seq: number;
@@ -46,27 +46,38 @@ export const http: Transport = (method, target, signal, body) =>
 
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    timer.unref();
-    signal.addEventListener("abort", () => {
+    if (signal.aborted) return resolve();
+    const finish = () => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
       resolve();
-    });
+    };
+    const timer = setTimeout(finish, ms);
+    timer.unref();
+    signal.addEventListener("abort", finish, { once: true });
   });
 }
 
 export async function subscribe(
   signal: AbortSignal,
+  name: string,
   deliver: (events: Pulled[], signal: AbortSignal) => Promise<Turn | undefined>,
-  available: (up: boolean) => void,
+  available: (state: Availability) => void,
   transport: Transport = http,
 ) {
+  const path = `/subscriptions/${encodeURIComponent(name)}`;
   let handed = 0;
   let unacked: { seq: number; turn?: Turn } | undefined;
   while (!signal.aborted) {
     try {
       if (!unacked) {
         const response = await transport("GET", `${path}/events`, signal);
+        if (signal.aborted) return;
+        if (response.status === 404) {
+          available("missing");
+          await pause(retryMs, signal);
+          continue;
+        }
         if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
         const { events } = JSON.parse(response.body) as { events: Pulled[] };
         available(true);
@@ -78,6 +89,7 @@ export async function subscribe(
         unacked = { seq, turn };
       }
       const ack = await transport("POST", `${path}/ack`, signal, JSON.stringify(unacked));
+      if (signal.aborted) return;
       if (ack.status !== 204) throw new Error(`mgrd answered ${ack.status}`);
       unacked = undefined;
     } catch {

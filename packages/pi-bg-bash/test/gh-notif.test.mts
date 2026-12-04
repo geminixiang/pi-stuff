@@ -162,9 +162,9 @@ function session(id: string) {
   return {
     notices,
     messages,
-    async role(role?: string) {
+    async role(role?: string, name?: string) {
       const stopping: Promise<unknown>[] = [];
-      events.emit("pi-stuff:role", { role, waitUntil: (done: Promise<unknown>) => stopping.push(done) });
+      events.emit("pi-stuff:role", { role, name, waitUntil: (done: Promise<unknown>) => stopping.push(done) });
       await Promise.all(stopping);
     },
     startup: () => hooks.get("session_start")?.({}, context),
@@ -173,7 +173,7 @@ function session(id: string) {
   };
 }
 
-test("only the manager polls; turning off releases the lock and turning on resumes", async (t) => {
+test("an undefined name is the default inbox owner; switching to another name releases the lock", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "gh-inbox-command-"));
   const state = join(dir, "gh-notif-seen.txt");
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -217,9 +217,9 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\nX-Poll-Interval: 60\\r\\n\\r\\n' + JS
   };
   try {
     await worker.startup();
-    worker.role("worker");
+    await worker.role("manager", "project");
     await worker.run("status");
-    assert.match(worker.messages.at(-1) ?? "", /only available in a manager session.*gh CLI/);
+    assert.match(worker.messages.at(-1) ?? "", /only collected by the manager subscription.*gh CLI/);
     await assert.rejects(readdir(`${state}.lock`), { code: "ENOENT" });
     await assert.rejects(readFile(`${state}.requests`, "utf8"), { code: "ENOENT" });
     await assert.rejects(readFile(state, "utf8"), { code: "ENOENT" });
@@ -242,10 +242,10 @@ process.stdout.write('HTTP/2.0 200 OK\\r\\nX-Poll-Interval: 60\\r\\n\\r\\n' + JS
     await contender.shutdown();
     assert.equal(contender.notices.length, 0);
 
-    await manager.role();
+    await manager.role("manager", "project");
     await assert.rejects(readdir(`${state}.lock`), { code: "ENOENT" });
     await manager.run("status");
-    assert.match(manager.messages.at(-1) ?? "", /only available in a manager session/);
+    assert.match(manager.messages.at(-1) ?? "", /only collected by the manager subscription/);
     await writeFile(`${state}.stage`, "reload");
     await manager.role("manager");
     await ready(4);

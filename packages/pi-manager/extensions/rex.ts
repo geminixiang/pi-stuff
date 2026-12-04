@@ -5,6 +5,10 @@ import { Check } from "typebox/value";
 
 export const kinds = ["pi", "claude", "codex", "agy", "shell"] as const;
 export type Kind = (typeof kinds)[number];
+export function isManagerName(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && !/[^a-z0-9-]/.test(value);
+}
+
 export const blockPattern = /^block:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const number = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 export const blockId = Type.String({ pattern: blockPattern.source });
@@ -88,24 +92,31 @@ export function tag(owner: string, n: number, kind: Kind, taskId?: number): stri
   return `${prefix}${owner}:${n}:${kind}:${taskId ?? "-"}`;
 }
 
-export function tabs(snapshot: View, owner: string): Tab[] {
-  const scope = `${prefix}${owner}:`;
+export function tabs(snapshot: View, owner?: string): Tab[] {
   const result: Tab[] = [];
   for (const window of snapshot.windows) {
     for (const item of window.layers.flatMap((layer) => layer.blocks)) {
-      if (item.creator_name !== terminal || !item.label.startsWith(scope)) continue;
-      const parts = item.label.slice(scope.length).split(":");
-      if (parts.length !== 3 || !/^\d+$/.test(parts[0]) || !Check(kind, parts[1])) continue;
-      const n = Number(parts[0]);
-      const taskId = parts[2] === "-" ? undefined : Number(parts[2]);
+      if (item.creator_name !== terminal || !item.label.startsWith(prefix)) continue;
+      const [name, tab, harness, task, ...extra] = item.label.slice(prefix.length).split(":");
+      if (
+        extra.length ||
+        !isManagerName(name) ||
+        (owner !== undefined && owner !== name) ||
+        !/^\d+$/.test(tab) ||
+        !Check(kind, harness) ||
+        task === undefined
+      )
+        continue;
+      const n = Number(tab);
+      const taskId = task === "-" ? undefined : Number(task);
       if (
         !Check(number, n) ||
-        (taskId !== undefined && (!/^\d+$/.test(parts[2]) || !Check(number, taskId)))
+        (taskId !== undefined && (!/^\d+$/.test(task) || !Check(number, taskId)))
       )
         continue;
       result.push({
         n,
-        kind: parts[1],
+        kind: harness,
         taskId,
         blockId: item.block_id,
         windowId: window.window_id,
