@@ -9,37 +9,57 @@ export type Rule = { level: Level; filter: Filter };
 
 const attribute = /^[a-z0-9]+$/;
 
+export class RuleValidationError extends Error {}
+
+export function isLevel(value: unknown): value is Level {
+  return levels.some((level) => level === value);
+}
+
 function parseFilter(value: unknown): Filter {
   if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new Error("a filter must be an object");
-  const entries = Object.entries(value);
-  if (entries.length !== 1) throw new Error("a filter must have exactly one dialect");
+    throw new RuleValidationError("a filter must be an object");
+  const entries: [string, unknown][] = Object.entries(value);
+  if (entries.length !== 1) throw new RuleValidationError("a filter must have exactly one dialect");
   const [dialect, body] = entries[0];
   if (dialect === "all" || dialect === "any") {
-    if (!Array.isArray(body) || !body.length) throw new Error(`${dialect} needs a non-empty list`);
-    return { [dialect]: body.map(parseFilter) } as Filter;
+    if (!Array.isArray(body) || !body.length)
+      throw new RuleValidationError(`${dialect} needs a non-empty list`);
+    const children = body.map(parseFilter);
+    return dialect === "all" ? { all: children } : { any: children };
   }
   if (dialect !== "exact" && dialect !== "prefix")
-    throw new Error(`unsupported dialect ${dialect}`);
+    throw new RuleValidationError(`unsupported dialect ${dialect}`);
   if (typeof body !== "object" || body === null || Array.isArray(body) || !Object.keys(body).length)
-    throw new Error(`${dialect} needs attributes`);
-  for (const [name, expected] of Object.entries(body)) {
+    throw new RuleValidationError(`${dialect} needs attributes`);
+  const attributes: [string, unknown][] = Object.entries(body);
+  for (const [name] of attributes) {
     if (!attribute.test(name))
-      throw new Error(`attribute ${name} must use lowercase letters and digits`);
-    if (dialect === "prefix" && typeof expected !== "string")
-      throw new Error(`prefix ${name} must be a string`);
+      throw new RuleValidationError(`attribute ${name} must use lowercase letters and digits`);
   }
-  return { [dialect]: body } as Filter;
+  if (dialect === "exact") return { exact: Object.fromEntries(attributes) };
+  return {
+    prefix: Object.fromEntries(
+      attributes.map(([name, expected]) => {
+        if (typeof expected !== "string")
+          throw new RuleValidationError(`prefix ${name} must be a string`);
+        return [name, expected];
+      }),
+    ),
+  };
 }
 
 export function parseRules(value: unknown): Rule[] {
-  if (!Array.isArray(value)) throw new Error("rules must be a list");
-  return value.map((rule) => {
-    const { level, filter } = (rule ?? {}) as { level?: unknown; filter?: unknown };
-    if (!levels.includes(level as Level))
-      throw new Error(`level must be one of ${levels.join(", ")}`);
-    return { level: level as Level, filter: parseFilter(filter) };
-  });
+  if (!Array.isArray(value)) throw new RuleValidationError("rules must be a list");
+  try {
+    return value.map((rule: unknown) => {
+      if (!rule || typeof rule !== "object" || !("level" in rule) || !isLevel(rule.level))
+        throw new RuleValidationError(`level must be one of ${levels.join(", ")}`);
+      return { level: rule.level, filter: parseFilter("filter" in rule ? rule.filter : undefined) };
+    });
+  } catch (error) {
+    if (error instanceof RangeError) throw new RuleValidationError("filters are nested too deeply");
+    throw error;
+  }
 }
 
 export function matches(filter: Filter, event: Record<string, unknown>): boolean {
@@ -53,6 +73,6 @@ export function matches(filter: Filter, event: Record<string, unknown>): boolean
   });
 }
 
-export function classify(rules: Rule[], event: Record<string, unknown>): Level {
-  return rules.find(({ filter }) => matches(filter, event))?.level ?? "general";
+export function classify(rules: Rule[], event: Record<string, unknown>): Level | undefined {
+  return rules.find(({ filter }) => matches(filter, event))?.level;
 }

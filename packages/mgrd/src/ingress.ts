@@ -1,16 +1,31 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { port } from "./port.ts";
 import type { Store } from "./store.ts";
+import { RuleValidationError } from "./subscription.ts";
 
 export { port };
 const maxBytes = 1 << 20;
 const constraintFailed = 19;
 const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules)$/;
 
+function sqliteError(error: unknown): error is Error & { code: "ERR_SQLITE_ERROR" } {
+  return error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR";
+}
+
+function isConstraint(error: unknown) {
+  return (
+    sqliteError(error) &&
+    "errcode" in error &&
+    typeof error.errcode === "number" &&
+    error.errcode % 256 === constraintFailed
+  );
+}
+
 async function read(request: IncomingMessage) {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request as AsyncIterable<Buffer>) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    if (!Buffer.isBuffer(chunk)) throw new TypeError("expected request bytes");
     size += chunk.length;
     if (size > maxBytes) return;
     chunks.push(chunk);
@@ -34,8 +49,10 @@ async function body(request: IncomingMessage, response: ServerResponse, media: s
   const text = await read(request);
   if (text === undefined) return reply(response, 413);
   try {
-    return { text, value: JSON.parse(text) as unknown };
-  } catch {
+    const value: unknown = JSON.parse(text);
+    return { text, value };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return reply(response, 400, "body is not valid JSON");
   }
 }
@@ -49,9 +66,7 @@ async function ingest(store: Store, request: IncomingMessage, response: ServerRe
   try {
     reply(response, store.add(text) === undefined ? 200 : 201);
   } catch (error) {
-    if (((error as { errcode?: number }).errcode ?? 0) % 256 === constraintFailed)
-      return reply(response, 400, "not a valid CloudEvent");
-    reply(response, 500);
+    if (isConstraint(error)) return reply(response, 400, "not a valid CloudEvent");
     throw error;
   }
 }
@@ -75,50 +90,76 @@ async function acknowledge(
 ) {
   const parsed = await body(request, response, "application/json");
   if (!parsed) return;
-  const { seq, turn } = (parsed.value ?? {}) as { seq?: unknown; turn?: unknown };
-  if (!Number.isSafeInteger(seq)) return reply(response, 400, "seq must be an integer");
-  const opened = turn as { mode?: unknown; events?: unknown } | undefined;
+  const value = parsed.value;
   if (
-    opened !== undefined &&
-    !(
-      (opened?.mode === "turn" || opened?.mode === "steer") &&
-      Number.isSafeInteger(opened.events) &&
-      (opened.events as number) > 0
-    )
+    !value ||
+    typeof value !== "object" ||
+    !("seq" in value) ||
+    typeof value.seq !== "number" ||
+    !Number.isSafeInteger(value.seq)
   )
-    return reply(response, 400, "turn needs a mode of turn or steer and a positive event count");
-  const found = store.ack(
-    name,
-    seq as number,
-    opened as { mode: "turn" | "steer"; events: number } | undefined,
-  );
+    return reply(response, 400, "seq must be an integer");
+  const turn = "turn" in value ? value.turn : undefined;
+  let opened: { mode: "turn" | "steer"; events: number } | undefined;
+  if (turn !== undefined) {
+    if (
+      !turn ||
+      typeof turn !== "object" ||
+      !("mode" in turn) ||
+      (turn.mode !== "turn" && turn.mode !== "steer") ||
+      !("events" in turn) ||
+      typeof turn.events !== "number" ||
+      !Number.isSafeInteger(turn.events) ||
+      turn.events <= 0
+    )
+      return reply(response, 400, "turn needs a mode of turn or steer and a positive event count");
+    opened = { mode: turn.mode, events: turn.events };
+  }
+  const found = store.ack(name, value.seq, opened);
   reply(response, found ? 204 : 404);
+}
+
+async function handle(store: Store, request: IncomingMessage, response: ServerResponse) {
+  if (request.url === "/events")
+    return request.method === "POST" ? ingest(store, request, response) : reply(response, 405);
+  const match = subscriptionPath.exec(request.url ?? "");
+  if (!match) return reply(response, 404);
+  const [, name, resource] = match;
+  const route = `${request.method} ${resource}`;
+  if (route === "GET events") return pull(store, name, response);
+  if (route === "POST ack") return acknowledge(store, name, request, response);
+  if (route === "GET rules") {
+    const rules = store.rules(name);
+    return rules === undefined ? reply(response, 404) : json(response, rules);
+  }
+  if (route === "PUT rules") {
+    const parsed = await body(request, response, "application/json");
+    if (!parsed) return;
+    try {
+      store.setRules(name, parsed.value);
+    } catch (error) {
+      if (error instanceof RuleValidationError) return reply(response, 400, error.message);
+      if (isConstraint(error)) return reply(response, 400, "invalid subscription or rules");
+      throw error;
+    }
+    return reply(response, 204);
+  }
+  reply(response, 405);
 }
 
 export function createIngress(store: Store) {
   return createServer(async (request, response) => {
-    if (request.url === "/events")
-      return request.method === "POST" ? ingest(store, request, response) : reply(response, 405);
-    const match = subscriptionPath.exec(request.url ?? "");
-    if (!match) return reply(response, 404);
-    const [, name, resource] = match;
-    const route = `${request.method} ${resource}`;
-    if (route === "GET events") return pull(store, name, response);
-    if (route === "POST ack") return acknowledge(store, name, request, response);
-    if (route === "GET rules") {
-      const rules = store.rules(name);
-      return rules === undefined ? reply(response, 404) : json(response, rules);
-    }
-    if (route === "PUT rules") {
-      const parsed = await body(request, response, "application/json");
-      if (!parsed) return;
-      try {
-        store.setRules(name, parsed.value);
-      } catch (error) {
-        return reply(response, 400, (error as Error).message);
+    try {
+      await handle(store, request, response);
+    } catch (error) {
+      const disconnected = request.destroyed && !request.complete;
+      if (!disconnected && !sqliteError(error) && !(error instanceof RuleValidationError))
+        throw error;
+      console.error("mgrd request failed", error);
+      if (!disconnected && !response.destroyed) {
+        if (response.headersSent) response.destroy();
+        else reply(response, 500);
       }
-      return reply(response, 204);
     }
-    reply(response, 405);
   });
 }

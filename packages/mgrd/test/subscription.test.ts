@@ -52,6 +52,8 @@ const pull = async () =>
     }
   ).events;
 
+const fallback = { level: "general", filter: { prefix: { source: "" } } };
+
 const rules = [
   {
     level: "urgent",
@@ -69,14 +71,14 @@ const rules = [
   },
 ];
 
-test("filters classify into three levels by the first matching rule, defaulting to general", () => {
+test("only the first matching rule assigns a level", () => {
   const parsed = parseRules(rules);
   assert.equal(classify(parsed, message("a", { chattype: "single" })), "urgent");
   assert.equal(classify(parsed, message("b", { mentionsme: true })), "urgent");
   assert.equal(classify(parsed, message("c", { sender: "Monitoring alert" })), "urgent");
   assert.equal(classify(parsed, message("d")), "low");
-  assert.equal(classify(parsed, message("e", { type: "com.beeper.bridge.state" })), "general");
-  assert.equal(classify([], message("f")), "general");
+  assert.equal(classify(parsed, message("e", { type: "com.beeper.bridge.state" })), undefined);
+  assert.equal(classify([], message("f")), undefined);
 });
 
 test("rules are validated before they are stored", async () => {
@@ -136,6 +138,8 @@ test("a new subscription starts after the events already stored", () => {
   fresh.add(JSON.stringify(message("old")));
   fresh.setRules("pi-stuff", []);
   fresh.add(JSON.stringify(message("new")));
+  assert.deepEqual(fresh.pending("pi-stuff"), []);
+  fresh.setRules("pi-stuff", [fallback]);
   assert.deepEqual(
     fresh.pending("pi-stuff")!.map(({ event }) => event.id),
     ["new"],
@@ -163,7 +167,7 @@ test("levels are kept as first classified and opened turns are counted per day",
     fresh.pending("manager", day + 2)!.map(({ level }) => level),
     ["low", "low", "urgent"],
   );
-  fresh.ack("manager", 3, { mode: "turn", events: 1 }, day + 3);
+  fresh.ack("manager", 2, { mode: "turn", events: 1 }, day + 3);
   fresh.ack("manager", 3, { mode: "steer", events: 1 }, day + 4);
   assert.deepEqual(
     fresh.db
@@ -194,15 +198,14 @@ test("an ack reports the opened turn and rejects a malformed one", async () => {
     (await json("POST", "/ack", { seq: 1, turn: { mode: "turn", events: 0 } })).status,
     400,
   );
-  const before = (store.db.prepare("SELECT count(*) AS n FROM turns").get() as { n: number }).n;
-  assert.equal(
-    (await json("POST", "/ack", { seq: 1, turn: { mode: "turn", events: 2 } })).status,
-    204,
-  );
-  assert.equal(
-    (store.db.prepare("SELECT count(*) AS n FROM turns").get() as { n: number }).n,
-    before + 1,
-  );
+  const count = store.db.prepare("SELECT count(*) AS n FROM turns");
+  const before = count.get()?.n;
+  assert.ok(typeof before === "number");
+  const ack = { seq: 1e9, turn: { mode: "turn", events: 2 } };
+  assert.equal((await json("POST", "/ack", ack)).status, 204);
+  assert.equal((await json("POST", "/ack", ack)).status, 204);
+  assert.equal((await json("POST", "/ack", { ...ack, seq: 1 })).status, 204);
+  assert.equal(count.get()?.n, before + 1);
 });
 
 test("each subscription has its own rules and cursor and receives every matching event", async () => {
@@ -230,8 +233,6 @@ test("each subscription has its own rules and cursor and receives every matching
     ).status,
     400,
   );
-  const drain = await pull();
-  if (drain.length) await json("POST", "/ack", { seq: drain.at(-1)!.seq });
   await post(message("s1", { subject: "#pi" }));
   const mine = (await (await other("GET", "/events")).json()) as {
     events: { seq: number; level: string; event: { id: string } }[];
@@ -256,16 +257,29 @@ test("each subscription has its own rules and cursor and receives every matching
   );
   assert.equal((await json("POST", "/ack", { seq: theirs[0].seq })).status, 204);
   await post(message("s2"));
-  const next = (await (await other("GET", "/events")).json()) as {
-    events: { event: { id: string } }[];
-  };
-  assert.deepEqual(
-    next.events.map(({ event }) => event.id),
-    ["s2"],
-  );
+  const next = other("GET", "/events");
   assert.deepEqual(
     (await pull()).map(({ event }) => event.id),
     ["s2"],
+  );
+  await post(message("s3", { subject: "#pi" }));
+  assert.deepEqual(await (await next).json(), {
+    events: [
+      {
+        seq: store.db.prepare("SELECT max(seq) AS seq FROM events").get()?.seq,
+        level: "urgent",
+        event: message("s3", { subject: "#pi" }),
+      },
+    ],
+  });
+  assert.equal(
+    store.db
+      .prepare(`
+    SELECT count(*) AS n FROM classified JOIN events USING (seq)
+    WHERE subscription = 'pi-stuff' AND id = 's2'
+  `)
+      .get()?.n,
+    0,
   );
   const counted = store.db
     .prepare(
@@ -304,7 +318,7 @@ test("a database from the single-subscription schema is upgraded in place", () =
   old.close();
 
   const upgraded = openStore(path);
-  assert.deepEqual(upgraded.rules("manager"), rules);
+  assert.deepEqual(upgraded.rules("manager"), [...rules, fallback]);
   assert.deepEqual(
     upgraded.pending("manager", at)!.map(({ event }) => event.id),
     ["b"],
@@ -334,4 +348,68 @@ test("a database from the single-subscription schema is upgraded in place", () =
   );
   reopened.close();
   rmSync(dir, { recursive: true });
+});
+
+test("v1 manager levels survive upgrade, revert and re-upgrade", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "mgrd-v1-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "state.db");
+  const v1 = openStore(path);
+  v1.setRules("manager", rules);
+  v1.setRules("secondary", []);
+  const inputs = [
+    message("urgent", { mentionsme: true }),
+    message("low"),
+    message("general", { source: "other" }),
+  ];
+  for (const input of inputs) v1.add(JSON.stringify(input));
+  v1.db.exec("PRAGMA user_version = 1");
+  v1.close();
+
+  const expected = inputs.map((input) => classify(parseRules(rules), input) ?? "general");
+  assert.deepEqual(expected, ["urgent", "low", "general"]);
+  const upgraded = openStore(path);
+  assert.equal(upgraded.db.prepare("PRAGMA user_version").get()?.user_version, 2);
+  assert.deepEqual(
+    upgraded.pending("manager")?.map(({ level }) => level),
+    expected,
+  );
+  assert.deepEqual(upgraded.pending("secondary"), []);
+  upgraded.ack("manager", 1, { mode: "turn", events: 1 });
+  const daily = upgraded.db.prepare("SELECT * FROM daily").all();
+  upgraded.close();
+
+  const reverted = new DatabaseSync(path);
+  reverted.exec("PRAGMA user_version = 1");
+  assert.deepEqual(reverted.prepare("SELECT * FROM daily").all(), daily);
+  assert.equal(
+    reverted.prepare("SELECT cursor FROM subscription WHERE name = 'manager'").get()?.cursor,
+    1,
+  );
+  reverted.close();
+
+  const reopened = openStore(path);
+  try {
+    assert.deepEqual(reopened.rules("manager"), [...rules, fallback]);
+    assert.deepEqual(
+      reopened.pending("manager")?.map(({ level }) => level),
+      expected.slice(1),
+    );
+    assert.deepEqual(reopened.db.prepare("SELECT * FROM daily").all(), daily);
+  } finally {
+    reopened.close();
+  }
+});
+
+test("the store refuses a newer database without changing it", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "mgrd-future-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "state.db");
+  const future = new DatabaseSync(path);
+  t.after(() => future.close());
+  future.exec("PRAGMA user_version = 3");
+  assert.throws(() => openStore(path), /unsupported mgrd schema version 3/i);
+  assert.equal(future.prepare("PRAGMA user_version").get()?.user_version, 3);
+  assert.deepEqual(future.prepare("SELECT name FROM sqlite_schema").all(), []);
+  assert.equal(future.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
 });

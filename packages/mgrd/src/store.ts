@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { classify, parseRules, type Level } from "./subscription.ts";
+import { classify, isLevel, parseRules, RuleValidationError } from "./subscription.ts";
 
 export const statePath = join(homedir(), ".local", "share", "manager", "state.db");
 
@@ -13,8 +13,19 @@ const time = "event ->> '$.time'";
 export function openStore(path = statePath) {
   if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    schemaVersion(db);
+    db.exec("PRAGMA journal_mode = WAL");
+    migrate(db);
+    return statements(db);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+const eventsSchema = `
     CREATE TABLE IF NOT EXISTS events (
       seq INTEGER PRIMARY KEY AUTOINCREMENT,
       event TEXT NOT NULL,
@@ -38,8 +49,9 @@ export function openStore(path = statePath) {
         ))
       )
     ) STRICT;
-  `);
-  migrate(db);
+`;
+
+function statements(db: DatabaseSync) {
   const insert = db.prepare(
     "INSERT INTO events (event, received_at) VALUES (?, ?) ON CONFLICT (source, id) DO NOTHING RETURNING seq",
   );
@@ -47,7 +59,8 @@ export function openStore(path = statePath) {
     "SELECT seq, event FROM events WHERE seq > (SELECT cursor FROM subscription WHERE name = ?) ORDER BY seq",
   );
   const advance = db.prepare(
-    "UPDATE subscription SET cursor = max(cursor, min(?, coalesce((SELECT max(seq) FROM events), cursor))) WHERE name = ?",
+    `UPDATE subscription SET cursor = min(?, (SELECT max(seq) FROM events))
+     WHERE name = ? AND cursor < min(?, (SELECT max(seq) FROM events))`,
   );
   const readRules = db.prepare("SELECT rules FROM subscription WHERE name = ?");
   const record = db.prepare(
@@ -61,23 +74,32 @@ export function openStore(path = statePath) {
   const waiting = new Set<() => void>();
   const rulesOf = (name: string) => {
     const row = readRules.get(name);
-    return row && (JSON.parse(row.rules as string) as unknown);
+    if (typeof row?.rules !== "string") return;
+    const value: unknown = JSON.parse(row.rules);
+    return value;
   };
   return {
     db,
     add(event: string, now = Date.now()) {
-      const seq = insert.get(event, now)?.seq as number | undefined;
-      if (seq !== undefined) for (const wake of waiting) wake();
+      const seq = insert.get(event, now)?.seq;
+      if (typeof seq !== "number") return;
+      for (const wake of waiting) wake();
       return seq;
     },
     pending(name: string, now = Date.now()) {
       const stored = rulesOf(name);
       if (stored === undefined) return;
       const rules = parseRules(stored);
-      return (after.all(name) as { seq: number; event: string }[]).map(({ seq, event }) => {
-        const value = JSON.parse(event) as Record<string, unknown>;
-        record.run(name, seq, classify(rules, value), now);
-        return { seq, level: levelOf.get(name, seq)!.level as Level, event: value };
+      return after.all(name).flatMap(({ seq, event }) => {
+        if (typeof seq !== "number" || typeof event !== "string") return [];
+        const value: unknown = JSON.parse(event);
+        if (typeof value !== "object" || value === null || Array.isArray(value)) return [];
+        const saved = levelOf.get(name, seq)?.level;
+        const attributes: Record<string, unknown> = { ...value };
+        const level = isLevel(saved) ? saved : classify(rules, attributes);
+        if (level === undefined) return [];
+        if (saved === undefined) record.run(name, seq, level, now);
+        return [{ seq, level, event: attributes }];
       });
     },
     ack(
@@ -88,8 +110,9 @@ export function openStore(path = statePath) {
     ) {
       db.exec("BEGIN");
       try {
-        const found = advance.run(seq, name).changes > 0;
-        if (found && opened) turn.run(name, now, opened.mode, opened.events);
+        const moved = advance.run(seq, name, seq).changes > 0;
+        const found = moved || readRules.get(name) !== undefined;
+        if (moved && opened) turn.run(name, now, opened.mode, opened.events);
         db.exec("COMMIT");
         return found;
       } catch (error) {
@@ -99,9 +122,20 @@ export function openStore(path = statePath) {
     },
     rules: rulesOf,
     setRules(name: string, value: unknown) {
-      writeRules.run(name, JSON.stringify(parseRules(value)));
+      const rules = parseRules(value);
+      let encoded: string;
+      try {
+        encoded = JSON.stringify(rules);
+      } catch (error) {
+        if (error instanceof RangeError)
+          throw new RuleValidationError("rules are nested too deeply");
+        throw error;
+      }
+      writeRules.run(name, encoded);
+      for (const wake of waiting) wake();
     },
     wait(signal: AbortSignal) {
+      if (signal.aborted) return Promise.resolve();
       return new Promise<void>((resolve) => {
         const wake = () => {
           waiting.delete(wake);
@@ -154,14 +188,23 @@ const schema = `
 `;
 
 const previous = ["subscription", "classified", "turns"];
+const currentVersion = 2;
+const fallback = JSON.stringify({ level: "general", filter: { prefix: { source: "" } } });
+
+function schemaVersion(db: DatabaseSync) {
+  const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  if (typeof version !== "number" || version < 0 || version > currentVersion)
+    throw new Error(`Unsupported mgrd schema version ${version}; expected 0–${currentVersion}`);
+  return version;
+}
 
 function migrate(db: DatabaseSync) {
-  const { user_version: version } = db.prepare("PRAGMA user_version").get() as {
-    user_version: number;
-  };
-  if (version === 0) {
-    db.exec("BEGIN");
-    try {
+  if (schemaVersion(db) === currentVersion) return;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const version = schemaVersion(db);
+    db.exec(eventsSchema);
+    if (version === 0) {
       const upgrading = db
         .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'subscription'")
         .get();
@@ -178,14 +221,20 @@ function migrate(db: DatabaseSync) {
         `);
         for (const table of previous) db.exec(`DROP TABLE ${table}_v0`);
       }
-      db.exec("PRAGMA user_version = 1");
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
     }
+    if (version < currentVersion) {
+      db.prepare(`INSERT OR IGNORE INTO subscription VALUES ('manager', '[]', ${newest})`).run();
+      db.prepare(`
+        UPDATE subscription SET rules = json_insert(rules, '$[#]', json(?))
+        WHERE name = 'manager' AND json(rules -> '$[#-1]') IS NOT json(?)
+      `).run(fallback, fallback);
+      db.exec(`PRAGMA user_version = ${currentVersion}`);
+    }
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
-  db.exec(`INSERT OR IGNORE INTO subscription VALUES ('manager', '[]', ${newest})`);
 }
 
 export type Store = ReturnType<typeof openStore>;
