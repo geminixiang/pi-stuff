@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import type { AddressInfo } from "node:net";
+import { once } from "node:events";
+import type { IncomingMessage } from "node:http";
+import { createConnection, type AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { createIngress } from "../src/ingress.ts";
 import { openStore } from "../src/store.ts";
@@ -65,6 +67,90 @@ test("rejects requests that are not structured CloudEvents", async () => {
   assert.equal((await fetch(url)).status, 405);
   assert.equal((await fetch(url.replace("/events", "/"), { method: "POST" })).status, 404);
   assert.equal((await post("x".repeat((1 << 20) + 1))).status, 413);
+});
+
+test("a client disconnect during upload leaves ingress running", async () => {
+  const socket = createConnection(Number(new URL(url).port), "127.0.0.1");
+  await once(socket, "connect");
+  const incoming = new Promise<IncomingMessage>((resolve) => server.once("request", resolve));
+  socket.write(
+    "POST /events HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/cloudevents+json\r\nContent-Length: 100\r\n\r\n{",
+  );
+  const request = await incoming;
+  const closed = new Promise<void>((resolve) => request.once("close", resolve));
+  socket.destroy();
+  await closed;
+  assert.equal((await post({ ...event, id: "after-disconnect" })).status, 201);
+});
+
+test(
+  "ingress closes the socket after a client half-closes an incomplete upload",
+  { timeout: 1000 },
+  async (t) => {
+    const socket = createConnection(Number(new URL(url).port), "127.0.0.1");
+    t.after(() => socket.destroy());
+    await once(socket, "connect");
+    const closed = once(socket, "close");
+    socket.resume();
+    socket.end(
+      "POST /events HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/cloudevents+json\r\nContent-Length: 100\r\n\r\n{",
+    );
+    await closed;
+    assert.equal((await post({ ...event, id: "after-fin" })).status, 201);
+  },
+);
+
+test("a 20,000-level rule returns 400 without stopping ingress", async () => {
+  const depth = 20_000;
+  const rulesUrl = new URL("/subscriptions/manager/rules", url);
+  const original: unknown = await (await fetch(rulesUrl)).json();
+  const response = await fetch(rulesUrl, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body:
+      '[{"level":"urgent","filter":' +
+      '{"all":['.repeat(depth) +
+      '{"exact":{"source":"test"}}' +
+      "]}".repeat(depth) +
+      "}]",
+  });
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /nested too deeply/);
+  assert.deepEqual(await (await fetch(rulesUrl)).json(), original);
+  assert.equal((await post({ ...event, id: "after-deep-rule" })).status, 201);
+});
+
+test("SQLite failures return 500 rather than validation errors", async () => {
+  store.db.exec("PRAGMA query_only = ON");
+  try {
+    assert.equal((await post({ ...event, id: "write-failure" })).status, 500);
+    const response = await fetch(new URL("/subscriptions/manager/rules", url), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: "[]",
+    });
+    assert.equal(response.status, 500);
+  } finally {
+    store.db.exec("PRAGMA query_only = OFF");
+  }
+  assert.equal((await post({ ...event, id: "write-restored" })).status, 201);
+});
+
+test("a malformed stored rule fails the request without stopping ingress", async () => {
+  store.db.exec("UPDATE subscription SET rules = '{}' WHERE name = 'manager'");
+  try {
+    const rules = await fetch(new URL("/subscriptions/manager/rules", url));
+    assert.equal(rules.status, 200);
+    assert.deepEqual(await rules.json(), {});
+    const response = await fetch(new URL("/subscriptions/manager/events", url));
+    assert.equal(response.status, 500);
+  } finally {
+    store.setRules("manager", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  }
+  assert.equal((await post({ ...event, id: "after-rule-error" })).status, 201);
+  const recovered = await fetch(new URL("/subscriptions/manager/events", url));
+  assert.equal(recovered.status, 200);
+  await recovered.json();
 });
 
 test("the store rejects events with missing or mistyped attributes", async () => {

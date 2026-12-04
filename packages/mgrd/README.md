@@ -13,47 +13,24 @@ The manager's local event store. External events reach the manager through one i
 
 ## Subscription
 
-Each manager is a named subscriber with its own rules and cursor, under `/subscriptions/<name>/`. Several managers can run on one machine, and like separate [Kafka consumer groups](https://kafka.apache.org/documentation/#intro_concepts_and_terms) or separate [CloudEvents subscriptions](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md), every subscriber reads every event and acknowledges on its own; which manager cares about what is expressed in its rules, not in routing code. Sharing one cursor was not an option: whichever session pulled first would take the events from the other.
+Each manager is a named subscriber with its own rules and cursor. Following [CloudEvents Subscriptions](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md), only matching events are delivered. The first matching rule sets the level, so put exceptions before broader rules. Keep priority and routing in the subscriber's rules, not in the bridges.
 
-`GET …/events` waits until there are events after the cursor and returns each with that subscriber's level; `POST …/ack` with `{"seq": n}` moves the cursor. The first `PUT …/rules` for a new name creates the subscriber with its cursor after the events already stored, so a new manager is not flooded with history. `manager` always exists, so the first manager needs no setup. Unknown names answer 404 rather than being created on read, so a typo cannot open a cursor nobody consumes.
-
-Levels come from rules, not from bridges. `PUT …/rules` stores a list of `{"level": "urgent" | "general" | "low", "filter": …}` where the filter uses the [CloudEvents Subscriptions](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md#3241-filter-dialects) dialects `exact`, `prefix`, `all` and `any` over context and extension attributes. The first matching rule wins and anything else is general, so an unexpected event is never silenced. Rules are local data in `state.db` because they name the user's own channels; they are not part of this repository. Rules are evaluated in code when events are read; the other dialects have no use yet. Change rules through `PUT`, not by editing `state.db`: mgrd is the only writer, and the endpoint validates what it stores.
-
-Filters have no `not`, so exceptions go first. A bridge reports the user's own messages too (`sender` is `me` for Beeper), so a rule list that makes direct messages urgent should start with one that makes the user's own messages low, and a bridge failure must be matched before the catch-all for its source, or the outage notice would be silenced:
-
-```json
-[
-  { "level": "low", "filter": { "exact": { "sender": "me" } } },
-  {
-    "level": "urgent",
-    "filter": {
-      "any": [{ "exact": { "chattype": "single" } }, { "exact": { "mentionsme": true } }]
-    }
-  },
-  { "level": "urgent", "filter": { "exact": { "type": "com.beeper.bridge.failed" } } },
-  { "level": "low", "filter": { "exact": { "source": "beeper" } } }
-]
-```
+Create or change rules only through `PUT /subscriptions/<name>/rules`, which validates them. Do not edit the database directly. Create a new name through its first successful PUT; it starts with new events, not the existing log. Put a catch-all last if a subscriber should receive everything. The built-in subscriber gets one on upgrade so existing routing does not change.
 
 ## Measuring interruptions
 
-The point of the levels is how often the user is interrupted, and rules change over time, so the numbers are recorded when they happen instead of being recomputed: an event's level is stored the first time it is read (`classified`), and the subscriber reports each turn it opens or steers into with its acknowledgement (`turns`). The `daily` view gives, per local day and subscriber, the turns opened (`turns`, the interruptions), urgent events steered into a running turn (`steers`), and the events of each level:
-
-```sh
-sqlite3 ~/.local/share/manager/state.db 'SELECT * FROM daily'
-```
-
-The user is one person, so the interruption count is the sum over subscribers for a day. Each subscriber's level is kept separately because their rules differ.
+`turns` and `daily` are proxies for interruptions, not proof that the user was looking. Rule updates never replay events at or behind the cursor; undelivered events ahead of it use the rules in effect when they are delivered, including a previously scanned batch tail or events queued while the subscriber was offline. Unacknowledged deliveries keep their original level on retry. A valid acknowledgement can be retried and counts a turn or steer only when it advances the cursor. An acknowledgement rejected with 400 is an operational error, not a transient failure to retry. To find overlapping urgent routing, look for the same event marked urgent under multiple names in `classified`.
 
 ## Known limits
 
-- One session per subscriber name: two sessions using the same name would split that cursor's events between them.
-- Two managers whose rules both make an event urgent each open a turn. Rules should give urgent levels only to the manager responsible; there is no cross-subscriber suppression until the `daily` numbers show double interruptions.
-- Events are acknowledged once the subscriber hands them to its session. General and low events that no turn has picked up yet stay in that session if the user starts another one.
+- Use one session per subscriber name. Two active sessions using the same name can both receive the same event and independently open a turn, even though only the first acknowledgement counts toward the metric.
+- If two names both make an event urgent, each can open a turn. Assign urgent rules to the manager responsible rather than relying on cross-subscriber suppression.
+- Acknowledgement means an event reached the session, not that a turn already processed it.
+- SQLite uses a synchronous busy timeout: while it waits for a lock, mgrd cannot handle other requests.
 
 ## Schema upgrades
 
-The schema version is SQLite's `user_version`. Opening an older database upgrades it in one transaction, using SQLite's [table rebuild procedure](https://www.sqlite.org/lang_altertable.html#otheralter) because a `CHECK` or primary key cannot be altered in place; rows recorded before subscribers had names belong to `manager`. Back up before restarting mgrd on new code (`sqlite3 state.db ".backup state.db.bak"`): an older mgrd cannot read the upgraded schema, so going back means restoring the backup or rebuilding the old tables from the `manager` rows.
+Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again. If you restore an older database backup, restart each manager’s Pi session or cycle `/manager off` then `/manager on` to discard acknowledgements from the newer database. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
 
 ## Run as a launch agent (macOS)
 
