@@ -218,6 +218,22 @@ test("skipping a nonmatching prefix does not acknowledge a delivery or skip its 
   assert.deepEqual(fresh.db.prepare("SELECT * FROM turns").all(), []);
 });
 
+test("after a rule update an undelivered tail uses the new rules", (t) => {
+  const fresh = openStore(":memory:");
+  t.after(() => fresh.close());
+  fresh.setRules("area", [{ level: "urgent", filter: { exact: { type: "task.ready" } } }]);
+  const task = message("a", { type: "task.ready" });
+  const build = message("b", { type: "build.ready" });
+  const seq = fresh.add(JSON.stringify(task));
+  const tail = fresh.add(JSON.stringify(build));
+  assert.ok(typeof seq === "number" && typeof tail === "number");
+  assert.deepEqual(fresh.pending("area"), [{ seq, level: "urgent", event: task }]);
+  assert.equal(fresh.db.prepare("SELECT level FROM classified WHERE seq = ?").get(tail), undefined);
+  fresh.setRules("area", [{ level: "urgent", filter: { exact: { type: "build.ready" } } }]);
+  assert.equal(fresh.ack("area", seq), "ok");
+  assert.deepEqual(fresh.pending("area"), [{ seq: tail, level: "urgent", event: build }]);
+});
+
 test("levels are kept as first classified and opened turns are counted per day", () => {
   const fresh = openStore(":memory:");
   fresh.setRules("manager", [{ level: "low", filter: { exact: { source: "beeper" } } }]);
@@ -529,6 +545,31 @@ test("v1 manager levels survive upgrade, revert and re-upgrade", (t) => {
     assert.deepEqual(reopened.db.prepare("SELECT * FROM daily").all(), daily);
   } finally {
     reopened.close();
+  }
+});
+
+test("an automatic rollback preserves the original migration error", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "mgrd-migration-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "state.db");
+  const v1 = openStore(path);
+  v1.setRules("manager", []);
+  v1.db.exec(`
+    PRAGMA user_version = 1;
+    CREATE TRIGGER rollback_migration BEFORE UPDATE OF rules ON subscription
+    BEGIN SELECT raise(ROLLBACK, 'rule migration failed'); END;
+  `);
+  v1.close();
+  assert.throws(() => openStore(path), /rule migration failed/);
+  const unchanged = new DatabaseSync(path);
+  try {
+    assert.equal(unchanged.prepare("PRAGMA user_version").get()?.user_version, 1);
+    assert.equal(
+      unchanged.prepare("SELECT rules FROM subscription WHERE name = 'manager'").get()?.rules,
+      "[]",
+    );
+  } finally {
+    unchanged.close();
   }
 });
 

@@ -100,6 +100,26 @@ test(
   },
 );
 
+test("a 20,000-level rule returns 400 without stopping ingress", async () => {
+  const depth = 20_000;
+  const rulesUrl = new URL("/subscriptions/manager/rules", url);
+  const original: unknown = await (await fetch(rulesUrl)).json();
+  const response = await fetch(rulesUrl, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body:
+      '[{"level":"urgent","filter":' +
+      '{"all":['.repeat(depth) +
+      '{"exact":{"source":"test"}}' +
+      "]}".repeat(depth) +
+      "}]",
+  });
+  assert.equal(response.status, 400);
+  assert.match(await response.text(), /nested too deeply/);
+  assert.deepEqual(await (await fetch(rulesUrl)).json(), original);
+  assert.equal((await post({ ...event, id: "after-deep-rule" })).status, 201);
+});
+
 test("SQLite failures return 500 rather than validation errors", async () => {
   store.db.exec("PRAGMA query_only = ON");
   try {
@@ -119,12 +139,18 @@ test("SQLite failures return 500 rather than validation errors", async () => {
 test("a malformed stored rule fails the request without stopping ingress", async () => {
   store.db.exec("UPDATE subscription SET rules = '{}' WHERE name = 'manager'");
   try {
+    const rules = await fetch(new URL("/subscriptions/manager/rules", url));
+    assert.equal(rules.status, 200);
+    assert.deepEqual(await rules.json(), {});
     const response = await fetch(new URL("/subscriptions/manager/events", url));
     assert.equal(response.status, 500);
   } finally {
     store.setRules("manager", [{ level: "general", filter: { prefix: { source: "" } } }]);
   }
   assert.equal((await post({ ...event, id: "after-rule-error" })).status, 201);
+  const recovered = await fetch(new URL("/subscriptions/manager/events", url));
+  assert.equal(recovered.status, 200);
+  await recovered.json();
 });
 
 test("the store rejects events with missing or mistyped attributes", async () => {

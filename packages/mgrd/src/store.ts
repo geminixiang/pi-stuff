@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { classify, isLevel, parseRules } from "./subscription.ts";
+import { classify, isLevel, parseRules, RuleValidationError } from "./subscription.ts";
 
 export const statePath = join(homedir(), ".local", "share", "manager", "state.db");
 
@@ -134,7 +134,16 @@ function statements(db: DatabaseSync) {
     },
     rules: rulesOf,
     setRules(name: string, value: unknown) {
-      writeRules.run(name, JSON.stringify(parseRules(value)));
+      const rules = parseRules(value);
+      let encoded: string;
+      try {
+        encoded = JSON.stringify(rules);
+      } catch (error) {
+        if (error instanceof RangeError)
+          throw new RuleValidationError("rules are nested too deeply");
+        throw error;
+      }
+      writeRules.run(name, encoded);
     },
     wait(signal: AbortSignal) {
       if (signal.aborted) return Promise.resolve();
@@ -234,7 +243,7 @@ function migrate(db: DatabaseSync) {
     }
     db.exec("COMMIT");
   } catch (error) {
-    db.exec("ROLLBACK");
+    if (db.isTransaction) db.exec("ROLLBACK");
     throw error;
   }
 }

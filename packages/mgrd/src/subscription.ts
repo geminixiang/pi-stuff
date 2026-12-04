@@ -50,11 +50,16 @@ function parseFilter(value: unknown): Filter {
 
 export function parseRules(value: unknown): Rule[] {
   if (!Array.isArray(value)) throw new RuleValidationError("rules must be a list");
-  return value.map((rule: unknown) => {
-    if (!rule || typeof rule !== "object" || !("level" in rule) || !isLevel(rule.level))
-      throw new RuleValidationError(`level must be one of ${levels.join(", ")}`);
-    return { level: rule.level, filter: parseFilter("filter" in rule ? rule.filter : undefined) };
-  });
+  try {
+    return value.map((rule: unknown) => {
+      if (!rule || typeof rule !== "object" || !("level" in rule) || !isLevel(rule.level))
+        throw new RuleValidationError(`level must be one of ${levels.join(", ")}`);
+      return { level: rule.level, filter: parseFilter("filter" in rule ? rule.filter : undefined) };
+    });
+  } catch (error) {
+    if (error instanceof RangeError) throw new RuleValidationError("filters are nested too deeply");
+    throw error;
+  }
 }
 
 export function matches(filter: Filter, event: Record<string, unknown>): boolean {

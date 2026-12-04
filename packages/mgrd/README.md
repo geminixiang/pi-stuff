@@ -19,7 +19,7 @@ Create or change rules only through `PUT /subscriptions/<name>/rules`, which val
 
 ## Measuring interruptions
 
-`turns` and `daily` are proxies for interruptions, not proof that the user was looking. Updating rules does not replay events the subscriber has already skipped. Unacknowledged deliveries keep their original level on retry. An acknowledgement records a turn or steer only when it moves the cursor, and cannot acknowledge events beyond the current end of the log. To find overlapping urgent routing, look for the same event marked urgent under multiple names in `classified`.
+`turns` and `daily` are proxies for interruptions, not proof that the user was looking. Rule updates never replay events at or behind the cursor; undelivered events ahead of it use the rules in effect when they are delivered, including a previously scanned batch tail or events queued while the subscriber was offline. Unacknowledged deliveries keep their original level on retry. A valid acknowledgement can be retried and counts a turn or steer only when it advances the cursor. An acknowledgement rejected with 400 is an operational error, not a transient failure to retry. To find overlapping urgent routing, look for the same event marked urgent under multiple names in `classified`.
 
 ## Known limits
 
@@ -30,7 +30,7 @@ Create or change rules only through `PUT /subscriptions/<name>/rules`, which val
 
 ## Schema upgrades
 
-Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again.
+Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again. If you restore an older database backup, restart each manager’s Pi session or cycle `/manager off` then `/manager on` to discard acknowledgements from the newer database. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
 
 ## Run as a launch agent (macOS)
 
