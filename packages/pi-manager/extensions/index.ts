@@ -86,6 +86,8 @@ export default function (pi: ExtensionAPI) {
         if (name !== next) {
           pi.appendEntry(managerKey, next ?? false);
           await apply(next, ctx);
+        } else if (next) {
+          pi.events.emit("pi-stuff:role", { role: "manager", name: next });
         }
       }
       ctx.ui.notify(

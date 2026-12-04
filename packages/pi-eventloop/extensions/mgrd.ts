@@ -2,7 +2,7 @@ import { request } from "node:http";
 import { port } from "../../mgrd/src/port.ts";
 
 export const retryMs = 10_000;
-type Availability = boolean | "missing";
+export type Availability = boolean | "missing" | { rejected: string };
 
 export type Pulled = {
   seq: number;
@@ -90,6 +90,10 @@ export async function subscribe(
       }
       const ack = await transport("POST", `${path}/ack`, signal, JSON.stringify(unacked));
       if (signal.aborted) return;
+      if (ack.status === 400) {
+        available({ rejected: ack.body });
+        return;
+      }
       if (ack.status !== 204) throw new Error(`mgrd answered ${ack.status}`);
       unacked = undefined;
     } catch {
