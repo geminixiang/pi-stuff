@@ -12,4 +12,6 @@ These packages are no longer part of the suite. `pi install git:github.com/gemin
 | `pi-verification` | Ran its checks through `pi-supervisor`, and was never called in the last 60 days. | Run the project's checks with `bash_bg`. |
 | `pi-task-protocol` | Shared types used only by `pi-supervisor` and `pi-verification`. | — |
 | `pi-rex-snap` | Retired at the maintainer's request on 2026-12-02. | — |
+| `pi-cicd-status` | Retired at the maintainer's request on 2026-12-04. | The `cicd-status` skill in [geminixiang/skills](https://github.com/geminixiang/skills). |
+| `pi-jev` | Retired at the maintainer's request on 2026-12-04. | — |
 | `examples/full-workflow` | Walked through `pi-hooks`, `pi-memory`, `pi-supervisor` and `pi-verification`. | — |
