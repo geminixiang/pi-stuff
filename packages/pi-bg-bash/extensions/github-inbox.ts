@@ -95,22 +95,6 @@ function pollInterval(headers: Map<string, string>) {
 }
 
 const seenPath = () => join(getAgentDir(), "gh-notif-seen.txt");
-const ignoredOwnersPath = () => join(getAgentDir(), "gh-notif-ignore.txt");
-
-async function readIgnoredOwners(path: string) {
-  const content = await readFile(path, "utf8").catch((cause: NodeJS.ErrnoException) => {
-    if (cause.code === "ENOENT") return "";
-    throw cause;
-  });
-  return new Set(
-    content
-      .split(/\r?\n/)
-      .map((line) => line.replace(/#.*/, "").trim().toLowerCase())
-      .filter(Boolean),
-  );
-}
-
-const ownerOf = (repo: string) => repo.split("/")[0]?.toLowerCase() ?? "";
 
 type Notice = {
   id: string;
@@ -124,11 +108,7 @@ type Notice = {
 };
 const cursorPrefix = "checkpoint|";
 
-export function createGitHubInbox(
-  state = seenPath(),
-  get: Request = request,
-  ignored = ignoredOwnersPath(),
-) {
+export function createGitHubInbox(state = seenPath(), get: Request = request) {
   const bot = /\[bot\]$/i;
   const agent = /agent[- ]drafted|generated with |follow[- ]?up reminder/i;
   let login: string | undefined;
@@ -159,7 +139,6 @@ export function createGitHubInbox(
         throw cause;
       });
       const seen = new Set(existing.split(/\r?\n/));
-      const ignoredOwners = await readIgnoredOwners(ignored);
       let checkpoint = 0;
       let baseline = 0;
       for (const entry of seen) {
@@ -184,9 +163,7 @@ export function createGitHubInbox(
         const start = Math.floor((Number.isFinite(serverTime) ? serverTime : startedAt) / 1000) * 1000;
         login ??= text(record(checked(await get("/user", signal))).login);
         if (!login) throw new Error("GitHub did not return the current login");
-        const items = (
-          await reconcileGitHub(login, start, async (path) => checked(await get(path, signal)))
-        ).filter(({ url }) => !ignoredOwners.has(ownerOf(new URL(url).pathname.slice(1))));
+        const items = await reconcileGitHub(login, start, async (path) => checked(await get(path, signal)));
         if (items.length) {
           const summary = `GitHub inbox reconciliation: ${items.length} open items need review`;
           const content = [summary, ...items.map(({ title, reasons, url }) => `- [${reasons.join(", ")}] ${oneLine(title)} — ${url}`)].join("\n");
@@ -213,8 +190,6 @@ export function createGitHubInbox(
           if (seen.has(key)) continue;
           seen.add(key);
           keys.push(key);
-          const repo = text(record(item.repository).full_name) ?? "";
-          if (ignoredOwners.has(ownerOf(repo))) continue;
           const subject = record(item.subject);
           let urgent = reason === "review_requested" || reason === "assign";
           if (reason === "mention") {
@@ -231,6 +206,7 @@ export function createGitHubInbox(
           const url = target
             ? `https://github.com/${target[1]}/${target[2] === "pulls" ? "pull" : "issues"}/${target[3]}`
             : undefined;
+          const repo = text(record(item.repository).full_name) ?? "";
           const title = text(subject.title) ?? "";
           notices.push({
             id,

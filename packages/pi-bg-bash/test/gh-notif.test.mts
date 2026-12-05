@@ -137,27 +137,6 @@ test("reconciles current items before checkpointing and watches from the pre-lis
   assert.deepEqual(restarted.notices.map(({ id }) => id), ["new"]);
 });
 
-test("drops notices from ignored owners but still marks them seen", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "gh-ignore-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const state = join(dir, "seen");
-  const ignore = join(dir, "ignore");
-  await writeFile(state, "checkpoint|2026-01-01T00:00:00.000Z\n");
-  await writeFile(ignore, "# weekend\nExample\n");
-  const other = { ...notification("kept", "assign"), repository: { full_name: "acme/tool" } };
-  const get = async (path: string) => {
-    if (path === probe) return reply(200, [], `Last-Modified: ${lastModified}\r\n`);
-    return reply(200, [notification("dropped", "assign"), other]);
-  };
-  const poll = () => createGitHubInbox(state, get, ignore)(new AbortController().signal);
-  const result = await poll();
-  assert.deepEqual(result.notices.map(({ id }) => id), ["kept"]);
-  assert.match(await readFile(state, "utf8"), /^dropped\|2026-01-01T12:00:00Z$/m);
-  await writeFile(ignore, "");
-  await writeFile(state, "checkpoint|2026-01-01T00:00:00.000Z\n");
-  assert.deepEqual((await poll()).notices.map(({ id }) => id), ["dropped", "kept"]);
-});
-
 function session(id: string) {
   const events = new EventEmitter();
   const notices: Parameters<ReturnType<typeof createQueue>>[0][] = [];
