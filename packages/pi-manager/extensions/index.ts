@@ -53,7 +53,7 @@ const statusKey = "pi-manager";
 const usage =
   "Use /manager [on [name]|off|rename <name>]; names use lowercase letters, digits and hyphens";
 const reserved =
-  "The name manager cannot be renamed to or from yet: the local event queue and GitHub inbox belong only to manager, so its GitHub notices and worker reports would silently stop.";
+  "The name manager cannot be renamed to or from yet: worker reports still use a local event queue that belongs only to manager, so they would silently stop.";
 
 function moves(rex: Rex, owned: Tab[], to: string) {
   return owned.map(
