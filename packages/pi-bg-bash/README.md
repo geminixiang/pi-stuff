@@ -2,7 +2,7 @@
 
 Background jobs keep their registry and logs in Pi's agent directory so reload can recover work without modifying the project. The launcher gives its shell wrapper private arguments for exit tracking rather than exporting them to the job. Jobs do not inherit the session's `REX_*` variables, because a job is not a Rex block and should not act on the pane that started it; pass them in `env` when a job really needs them. Notifications redact recognized credentials; raw logs on disk do not.
 
-Awaited jobs can wake the Pi session that started them. During the transition, only the default `manager` uses the local durable queue for job completions and log matches. Other sessions, including other names enabled with `/manager on <name>`, keep their own background-job notifications. GitHub notifications reach the manager through [github-bridge](../github-bridge) instead.
+Awaited jobs can wake the Pi session that started them. During the transition, only the manager named `manager` uses the local durable queue for job completions and log matches. Other sessions, including other names enabled with `/manager on <name>`, keep their own background-job notifications. GitHub notifications reach the manager through [github-bridge](../github-bridge) instead.
 
 State moves forward only when the agent has no copy yet; existing agent state takes precedence. Imported jobs keep their log references because a running process can still be writing to them.
 

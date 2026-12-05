@@ -32,7 +32,7 @@ Renaming a subscription moves its rules, cursor, classifications and turns to th
 
 ## Schema upgrades
 
-Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again. If you restore an older database backup, restart each manager’s Pi session or cycle `/manager off` then `/manager on` to discard acknowledgements from the newer database. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
+Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again. If you restore an older database backup, restart each manager’s Pi session or cycle `/manager off` then `/manager on <name>` with the same name to discard acknowledgements from the newer database. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
 
 ## Run as a launch agent (macOS)
 

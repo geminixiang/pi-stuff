@@ -194,7 +194,10 @@ test("a missing named subscription is shown and retried without creating it", as
   });
   h.events.emit("pi-stuff:role", { role: "manager", name: "project" });
   await settle();
-  assert.equal(h.status.get("manager-mgrd"), "No mgrd subscription: project");
+  assert.equal(
+    h.status.get("manager-mgrd"),
+    "No mgrd subscription: project receives no events until rules are PUT to /subscriptions/project/rules",
+  );
   t.mock.timers.tick(retryMs - 1);
   await settle();
   assert.equal(calls.length, 1);

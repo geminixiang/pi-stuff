@@ -52,7 +52,8 @@ function deliveries(work: Event[]): Delivery[] {
 function mgrdStatus(name: string, state: Availability) {
   if (state === true) return undefined;
   if (state === false) return "mgrd unavailable";
-  if (state === "missing") return `No mgrd subscription: ${name}`;
+  if (state === "missing")
+    return `No mgrd subscription: ${name} receives no events until rules are PUT to /subscriptions/${name}/rules`;
   return `mgrd rejected ack for ${name} (${state.rejected.trim()}); run /manager on ${name} to resume`;
 }
 

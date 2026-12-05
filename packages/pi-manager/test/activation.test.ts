@@ -195,11 +195,14 @@ test("manager mode is off by default, changes in place, and follows the session 
   await app.start();
   await app.run("");
   assert.match(app.messages.at(-1)!, /Manager is off/);
-  await app.run("on");
+  await assert.rejects(app.run("on"), /Use \/manager \[on <name>/);
+  assert.deepEqual(app.entries(), []);
+  assert.deepEqual(app.roles, [undefined]);
+  await app.run("on alpha");
   await app.run("on");
   assert.equal(app.entries().length, 1);
   assert.deepEqual(app.roles, [undefined, "manager", "manager"]);
-  assert.deepEqual(app.names, [undefined, "manager", "manager"]);
+  assert.deepEqual(app.names, [undefined, "alpha", "alpha"]);
   assert.deepEqual(app.tools, []);
   const resumed = harness();
   await resumed.start(app.entries());
@@ -234,7 +237,15 @@ test("a name persists on resume, can change in place, and accepts old entries", 
   await resumed.run("");
   assert.match(resumed.messages.at(-1) ?? "", /project-2/);
   await resumed.run("on");
-  assert.deepEqual(resumed.names, ["project-2", "manager"]);
+  assert.deepEqual(resumed.names, ["project-2", "project-2"]);
+  assert.equal(resumed.entries().at(-1)?.data, "project-2");
+  const legacy = harness();
+  await legacy.start([{ type: "custom", customType: "pi-manager-enabled", data: true }]);
+  await legacy.run("on");
+  assert.deepEqual(legacy.names, ["manager", "manager"]);
+  assert.deepEqual(legacy.entries(), [
+    { type: "custom", customType: "pi-manager-enabled", data: true },
+  ]);
 });
 
 test("no launch role exists: every session is an ordinary agent until /manager on", async () => {
@@ -259,7 +270,7 @@ test("a watcher failure becomes a queued event, not only a UI notice", async (t)
     else process.env.REX_BLOCK = saved.block;
   });
   await app.start([]);
-  await app.run("on");
+  await app.run("on alpha");
   const deadline = Date.now() + 2000;
   while (!queued.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
   assert.match(queued[0]?.id ?? "", /^collector:worker:\d+$/);
@@ -267,7 +278,7 @@ test("a watcher failure becomes a queued event, not only a UI notice", async (t)
   assert.ok(app.messages.some((message) => /pi-manager:/.test(message)));
 });
 
-test("the footer shows the manager name while it is on, including the default", async (t) => {
+test("the footer shows the manager name while it is on", async (t) => {
   const previous = process.env.REX_BLOCK;
   delete process.env.REX_BLOCK;
   t.after(() => {
@@ -275,17 +286,18 @@ test("the footer shows the manager name while it is on, including the default", 
   });
   const app = harness();
   await app.start([]);
-  await app.run("on");
+  await app.run("on alpha");
   await app.run("on project-2");
   await app.run("off");
-  await app.run("on");
+  await assert.rejects(app.run("on"), /Use \/manager/);
+  await app.run("on alpha");
   await app.stop();
   assert.deepEqual(app.statuses, [
     undefined,
-    "manager: manager",
+    "manager: alpha",
     "manager: project-2",
     undefined,
-    "manager: manager",
+    "manager: alpha",
     undefined,
   ]);
 });
@@ -358,7 +370,7 @@ test("rename needs manager mode and cannot involve the name manager yet", async 
   await app.start([]);
   await assert.rejects(app.run("rename beta"), /Turn manager mode on/);
   await assert.rejects(app.run("rename"), /Use \/manager/);
-  await app.run("on");
+  await app.run("on manager");
   await assert.rejects(app.run("rename beta"), /local event queue that belongs only to manager/);
   await app.run("on alpha");
   await assert.rejects(app.run("rename manager"), /local event queue/);
@@ -468,6 +480,28 @@ test("/manager lists every subscription and pane and jumps to the chosen pane", 
     /No pane has manager on\. To take it over, run \/manager on manager/,
   );
   assert.deepEqual(calls().filter((args) => args.includes("focus")).length, 1);
+});
+
+test("choosing this pane's own row explains a missing label only where a label can exist", async (t) => {
+  store.setRules("alpha", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  managerPanes([]);
+  const plain = harness();
+  await plain.start([]);
+  await plain.run("on alpha");
+  plain.choose((shown) => shown.find((line) => line.startsWith("alpha")));
+  await plain.run("");
+  assert.match(plain.messages.at(-1) ?? "", /not running in a Rex block, so it has no pane label/);
+  await plain.stop();
+
+  asPane(t, 60);
+  const pane = harness();
+  started.push(pane);
+  await pane.start([]);
+  await pane.run("on alpha");
+  managerPanes([]);
+  pane.choose((shown) => shown.find((line) => line.startsWith("alpha")));
+  await pane.run("");
+  assert.match(pane.messages.at(-1) ?? "", /its label is missing\. Run \/manager on alpha again/);
 });
 
 test("/manager without a UI prints the list", async () => {
