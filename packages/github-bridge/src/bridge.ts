@@ -63,22 +63,22 @@ function get(path: string, modified?: string) {
         try {
           response = parseResponse(stdout);
         } catch (cause) {
-          reject(cause);
+          reject(new Error(`${cause instanceof Error ? cause.message : String(cause)} (${path})`));
           return;
         }
         const ok = response.status >= 200 && response.status < 300;
         if (!Number.isFinite(response.status))
-          reject(new Error("GitHub request failed (network, timeout or authentication)"));
-        else if (error && ok) reject(new Error("GitHub request did not complete"));
+          reject(new Error(`GitHub request failed (network, timeout or authentication) (${path})`));
+        else if (error && ok) reject(new Error(`GitHub request did not complete (${path})`));
         else resolve(response);
       },
     );
   });
 }
 
-function checked(response: Response) {
+function checked(response: Response, path: string) {
   if (response.status >= 200 && response.status < 300) return response.body;
-  throw new Error(`GitHub request failed (status ${response.status})`);
+  throw new Error(`GitHub request failed (status ${response.status}) (${path.split("?")[0]})`);
 }
 
 function apiPath(url: unknown) {
@@ -92,6 +92,34 @@ function pollInterval(headers: Map<string, string>) {
   return Number.isSafeInteger(value) && value > 0 && value <= 2_147_483 ? value : fallbackInterval;
 }
 
+export function prose(markdown: string) {
+  const kept: string[] = [];
+  let fence: string | undefined;
+  let previousBlank = true;
+  let inCode = false;
+  for (const line of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    const blank = line.trim() === "";
+    if (fence) {
+      if (new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`).test(line)) fence = undefined;
+      continue;
+    }
+    const open = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (open && !(open[0] === "`" && line.slice(line.indexOf(open) + open.length).includes("`"))) {
+      fence = open;
+      continue;
+    }
+    if (/^( {4}|\t)/.test(line) && !blank && (previousBlank || inCode)) {
+      inCode = true;
+      continue;
+    }
+    inCode = false;
+    previousBlank = blank;
+    if (/^ {0,3}>/.test(line)) continue;
+    kept.push(line);
+  }
+  return kept.join("\n").replace(/(`+)(?:(?!\1)[\s\S])+?\1/g, "");
+}
+
 export function commentFacts(comment: unknown, login: string): Facts {
   const value = record(comment);
   const author = record(value.user);
@@ -99,7 +127,7 @@ export function commentFacts(comment: unknown, login: string): Facts {
   if (!name) return {};
   const body = text(value.body) ?? "";
   const bot = author.type === "Bot" || /\[bot\]$/i.test(name);
-  const unquoted = body.replace(/```[\s\S]*?```|`[^`\n]*`|^>.*$/gm, "");
+  const unquoted = prose(body);
   const mentionsme =
     name.toLowerCase() !== login.toLowerCase() &&
     new RegExp(`(^|[^a-z\\d_@-])@${login}(?![a-z\\d_-])`, "i").test(unquoted);
@@ -135,7 +163,7 @@ export function notificationEvent(value: unknown, facts: Facts): CloudEvent | un
   };
 }
 
-export function connectedEvent(now: Date, baseline: boolean): CloudEvent {
+export function connectedEvent(now: Date, baseline?: "missing" | "invalid"): CloudEvent {
   return {
     specversion: "1.0",
     id: `state:connected:${now.toISOString()}`,
@@ -144,7 +172,7 @@ export function connectedEvent(now: Date, baseline: boolean): CloudEvent {
     time: now.toISOString(),
     data: {
       note: baseline
-        ? "No valid checkpoint: a new baseline was recorded and earlier notifications were not forwarded."
+        ? `The checkpoint was ${baseline}: a new baseline starts now and earlier notifications were not forwarded.`
         : "Notifications read on GitHub while the bridge was down are not collected.",
     },
   };
@@ -207,7 +235,7 @@ export function createBridge(paths: Paths) {
   let connected = false;
 
   async function self() {
-    login ??= text(record(checked(await get("/user"))).login);
+    login ??= text(record(checked(await get("/user"), "/user")).login);
     if (!login || !/^[a-z\d-]+$/i.test(login)) throw new Error("Unexpected GitHub login");
     return login;
   }
@@ -217,7 +245,10 @@ export function createBridge(paths: Paths) {
     if (!path) return {};
     const response = await get(path);
     if (response.status === 404 || response.status === 410) return {};
-    return commentFacts(checked(response), await self());
+    const content = checked(response, path);
+    if (!text(record(record(content).user).login))
+      throw new Error(`Unexpected GitHub content (${path.split("?")[0]})`);
+    return commentFacts(content, await self());
   }
 
   async function forward(since: string) {
@@ -229,7 +260,7 @@ export function createBridge(paths: Paths) {
       if (pages.has(next)) throw new Error("GitHub pagination repeats a page");
       pages.add(next);
       const response = await get(next);
-      const body = checked(response);
+      const body = checked(response, next);
       if (!Array.isArray(body)) throw new Error("Unexpected GitHub notifications response");
       for (const item of body) {
         const event = notificationEvent(item, await facts(item));
@@ -243,31 +274,35 @@ export function createBridge(paths: Paths) {
     return events.at(-1)?.time;
   }
 
+  async function announce(baseline?: "missing" | "invalid") {
+    const event = connectedEvent(new Date(), baseline);
+    await post(paths.ingress, event);
+    writeText(paths.connected, event.id.slice("state:connected:".length));
+    connected = true;
+  }
+
   return async function poll() {
-    const probe = await get(`${endpoint}&per_page=1`, modified);
-    let baseline = false;
+    const since = readText(paths.checkpoint);
+    const valid = since !== undefined && Number.isFinite(Date.parse(since));
+    if (!valid) modified = undefined;
+    const probePath = `${endpoint}&per_page=1`;
+    const probe = await get(probePath, modified);
     if (probe.status !== 304) {
-      checked(probe);
-      const since = readText(paths.checkpoint);
-      if (since && Number.isFinite(Date.parse(since))) {
+      checked(probe, probePath);
+      if (valid) {
         const latest = await forward(since);
         if (latest) writeText(paths.checkpoint, latest);
       } else {
         const date = Date.parse(probe.headers.get("date") ?? "");
+        await announce(since === undefined ? "missing" : "invalid");
         writeText(
           paths.checkpoint,
           new Date(Number.isFinite(date) ? date : Date.now()).toISOString(),
         );
-        baseline = true;
       }
       modified = probe.headers.get("last-modified");
     }
-    if (!connected) {
-      const event = connectedEvent(new Date(), baseline);
-      await post(paths.ingress, event);
-      writeText(paths.connected, event.id.slice("state:connected:".length));
-      connected = true;
-    }
+    if (!connected) await announce();
     return pollInterval(probe.headers);
   };
 }

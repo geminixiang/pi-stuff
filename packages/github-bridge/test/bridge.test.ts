@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -103,6 +111,34 @@ test("comment facts are independent: bot is GitHub's author type, mentionsme is 
     facts(false, false),
   );
   assert.deepEqual(commentFacts({ body: "@me" }, "me"), {});
+});
+
+test("a mention counts only outside GitHub quotes and code", () => {
+  const mentions = (body: string) =>
+    commentFacts({ user: { login: "ann" }, body }, "me").mentionsme;
+  for (const body of [
+    "> @me",
+    "   > @me",
+    "```\n@me\n```",
+    "~~~\n@me\n~~~",
+    "  ~~~~ js\n@me\n  ~~~~",
+    "text\n\n    @me code",
+    "\t@me code",
+    "inline `@me` and ``x ` @me``",
+    "```\nunclosed fence\n@me",
+  ])
+    assert.equal(mentions(body), false, body);
+  for (const body of [
+    "> quoted\n\n@me after the quote",
+    "```\ncode\n```\n@me after the fence",
+    "~~~\ncode\n~~~\n@me after the tilde fence",
+    "text\n\n    code\n\n@me after the indented code",
+    "a paragraph\n    @me continues the paragraph",
+    "    > not a quote, but code\n\n@me",
+    "```js inline``` @me",
+  ])
+    assert.equal(mentions(body), true, body);
+  assert.equal(commentFacts({ user: { login: "ann" }, body: null }, "me").mentionsme, false);
 });
 
 test("notification events carry the repository as subject and a reference as data", () => {
@@ -228,7 +264,13 @@ for (const [name, list, comment, error] of [
     "a comment 5xx",
     { status: 200, body: [notification("1", "2026-01-01T12:01:00Z")] },
     { status: 502 },
-    /status 502/,
+    /status 502\) \(\/repos\/example\/project\/issues\/comments\/1\)/,
+  ],
+  [
+    "a comment answer that is not a comment",
+    { status: 200, body: [notification("1", "2026-01-01T12:01:00Z")] },
+    { status: 200, body: { message: "invalid" } },
+    /Unexpected GitHub content \(\/repos\/example\/project\/issues\/comments\/1\)/,
   ],
   [
     "a comment 401",
@@ -276,6 +318,18 @@ for (const [name, list, comment, error] of [
     await assert.rejects(createBridge(env.paths)(), error);
     assert.deepEqual(env.events(), []);
     assert.equal(readFileSync(env.paths.checkpoint, "utf8"), "2026-01-01T12:00:00Z");
+    env.routes({
+      [probe]: { status: 200, headers: { Date: "Thu, 01 Jan 2026 12:31:00 GMT" }, body: [] },
+      [sinceNoon]: { status: 200, body: [notification("1", "2026-01-01T12:01:00Z")] },
+      "/user": { status: 200, body: { login: "me" } },
+      "/repos/example/project/issues/comments/1": {
+        status: 200,
+        body: { user: { login: "ann", type: "User" }, body: "@me" },
+      },
+    });
+    await createBridge(env.paths)();
+    const [first] = env.events().filter(({ type }) => type === "com.github.notification");
+    assert.deepEqual([first?.bot, first?.mentionsme], [false, true]);
   });
 
 async function writeCheckpoint(paths: { checkpoint: string }, time: string) {
@@ -283,15 +337,42 @@ async function writeCheckpoint(paths: { checkpoint: string }, time: string) {
   writeFileSync(paths.checkpoint, time);
 }
 
-test("an invalid checkpoint records a new baseline and says so", async (t) => {
+const notes = (events: Record<string, unknown>[]) =>
+  events
+    .filter(({ type }) => type === "com.github.bridge.connected")
+    .map(({ data }) => String(record(data).note));
+
+test("a checkpoint that breaks while running is announced again before the new baseline", async (t) => {
   const env = await setup(t, {
     [probe]: { status: 200, headers: { Date: "Thu, 01 Jan 2026 12:30:00 GMT" }, body: [] },
   });
+  const poll = createBridge(env.paths);
+  await poll();
   await writeCheckpoint(env.paths, "not a time");
-  await createBridge(env.paths)();
+  await poll();
+  rmSync(env.paths.checkpoint);
+  await poll();
+  const seen = notes(env.events());
+  assert.equal(seen.length, 3);
+  assert.match(seen[0], /checkpoint was missing/);
+  assert.match(seen[1], /checkpoint was invalid/);
+  assert.match(seen[2], /checkpoint was missing/);
   assert.equal(readFileSync(env.paths.checkpoint, "utf8"), "2026-01-01T12:30:00.000Z");
-  assert.match(String(record(env.events()[0].data).note), /new baseline/);
   assert.deepEqual(readdirSync(dirname(env.paths.checkpoint)).sort(), ["checkpoint", "connected"]);
+});
+
+test("a baseline is written only after mgrd accepted the connected event", async (t) => {
+  const env = await setup(t, {
+    [probe]: { status: 200, headers: { Date: "Thu, 01 Jan 2026 12:30:00 GMT" }, body: [] },
+  });
+  const unreachable = { ...env.paths, ingress: "http://127.0.0.1:1/events" };
+  await assert.rejects(createBridge(unreachable)(), /fetch failed/);
+  assert.equal(existsSync(env.paths.checkpoint), false);
+  await createBridge(env.paths)();
+  const seen = notes(env.events());
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /checkpoint was missing/);
+  assert.equal(existsSync(env.paths.checkpoint), true);
 });
 
 test("an unreachable mgrd fails the poll and leaves the checkpoint", async (t) => {
