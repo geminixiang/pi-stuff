@@ -101,6 +101,9 @@ function subscriptionList(value: unknown) {
   );
 }
 
+const rexFailure = (error: unknown): error is Error =>
+  error instanceof Error && !(error instanceof TypeError) && !(error instanceof ReferenceError);
+
 const ownBlock = () =>
   process.env.REX_BLOCK && blockPattern.test(process.env.REX_BLOCK)
     ? process.env.REX_BLOCK
@@ -130,9 +133,8 @@ export default function (pi: ExtensionAPI) {
         }
         await pane.rex.rename(block, `${panePrefix}${next}`);
       } else if (!next && pane) {
-        const previous = pane;
+        await pane.rex.rename(pane.block, pane.original);
         pane = undefined;
-        await previous.rex.rename(previous.block, previous.original);
       }
     } catch (error) {
       if (!(error instanceof Error)) throw error;
@@ -140,21 +142,35 @@ export default function (pi: ExtensionAPI) {
     }
   }
 
-  async function others(target: string) {
+  async function others(target: string, ctx: ExtensionContext) {
+    let found: Pane[];
     try {
-      return (await panes(rex)).filter(
-        (found) => found.name === target && found.blockId !== ownBlock(),
-      );
+      found = await panes(rex);
     } catch (error) {
-      if (!(error instanceof Error)) throw error;
+      if (!rexFailure(error)) throw error;
+      ctx.ui.notify(
+        `Could not check whether another pane has manager ${target} on: ${error.message}`,
+        "warning",
+      );
       return [];
     }
+    return found.filter((each) => each.name === target && each.blockId !== ownBlock());
   }
 
   async function list(ctx: ExtensionContext) {
-    const response = await http("GET", "/subscriptions", AbortSignal.timeout(10_000));
-    if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
-    const subscriptions = subscriptionList(JSON.parse(response.body));
+    const state = name ? `Manager is on (${name}) in this pane.` : "Manager is off in this pane.";
+    let subscriptions: { name: string; backlog: number }[];
+    try {
+      const response = await http("GET", "/subscriptions", AbortSignal.timeout(10_000));
+      if (response.status === 404)
+        throw new Error("mgrd answered 404; restart mgrd so it can list subscriptions");
+      if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
+      subscriptions = subscriptionList(JSON.parse(response.body));
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      ctx.ui.notify(`${state} Could not list managers: ${error.message}`, "warning");
+      return;
+    }
     let found: Pane[] | undefined;
     let unknown = "";
     try {
@@ -177,7 +193,7 @@ export default function (pi: ExtensionAPI) {
               : `${entry.panes.length} panes, same name`,
       ].join(" · ");
     const lines = entries.map(describe);
-    const title = `${name ? `Manager is on (${name}) in this pane.` : "Manager is off in this pane."}${unknown}`;
+    const title = `${state}${unknown}`;
     if (!ctx.hasUI) {
       ctx.ui.notify([title, ...lines].join("\n"), "info");
       return;
@@ -185,6 +201,13 @@ export default function (pi: ExtensionAPI) {
     const choice = await ctx.ui.select(title, lines);
     const picked = choice === undefined ? undefined : entries[lines.indexOf(choice)];
     if (!picked) return;
+    if (found === undefined) {
+      ctx.ui.notify(
+        `Could not check whether a pane has ${picked.name} on; run /manager again later.`,
+        "warning",
+      );
+      return;
+    }
     if (!picked.panes.length) {
       ctx.ui.notify(
         `No pane has ${picked.name} on. To take it over, run /manager on ${picked.name} in a pane.`,
@@ -194,7 +217,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (picked.panes.length > 1)
       ctx.ui.notify(sameName(picked.panes.length, picked.name), "warning");
-    const [target] = picked.panes;
+    const target = picked.panes.find((each) => each.blockId !== ownBlock()) ?? picked.panes[0];
     await new Rex(target.session).focus(target.blockId);
   }
 
@@ -246,7 +269,7 @@ export default function (pi: ExtensionAPI) {
         if (!from) throw new Error("Turn manager mode on before renaming it");
         if (from === requested) throw new Error(`Manager is already named ${from}`);
         if (from === "manager" || requested === "manager") throw new Error(reserved);
-        const holders = await others(requested);
+        const holders = await others(requested, ctx);
         if (holders.length)
           throw new Error(
             `Another pane already has manager ${requested} on; nothing was renamed. ${sameName(holders.length + 1, requested)}`,
@@ -278,7 +301,7 @@ export default function (pi: ExtensionAPI) {
       } else if (action) {
         const next = action === "on" ? (requested ?? "manager") : undefined;
         if (next && name !== next) {
-          const holders = await others(next);
+          const holders = await others(next, ctx);
           if (holders.length)
             ctx.ui.notify(
               `Another pane already has manager ${next} on. ${sameName(holders.length + 1, next)}`,
@@ -289,7 +312,10 @@ export default function (pi: ExtensionAPI) {
           pi.appendEntry(managerKey, next ?? false);
           await apply(next, ctx);
         } else if (next) {
+          await label(next, ctx);
           pi.events.emit("pi-stuff:role", { role: "manager", name: next });
+        } else {
+          await label(undefined, ctx);
         }
       }
       if (!action) return list(ctx);

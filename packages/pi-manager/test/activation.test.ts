@@ -522,3 +522,129 @@ test("a 404 after an earlier rename lists the commands that move the workers", a
   });
   assert.deepEqual(renames(), []);
 });
+
+function asPane(
+  t: { after: (fn: () => Promise<void> | void) => void },
+  n: number,
+  original = "planning",
+) {
+  process.env.REX_BLOCK = block(n);
+  t.after(async () => {
+    rmSync(files.refuse, { force: true });
+    for (const app of started.splice(0)) await app.stop();
+    delete process.env.REX_BLOCK;
+  });
+  writeFileSync(
+    files.inspect,
+    JSON.stringify({ session_id: "manager", block: { label: original } }),
+  );
+}
+
+const started: { stop: () => Promise<void> }[] = [];
+
+const paneLabels = (n: number) =>
+  calls()
+    .filter((args) => args.includes("rename") && args.includes(block(n)))
+    .map((args) => args.at(-1));
+
+test("when Rex cannot list panes, choosing a row does not suggest taking it over", async () => {
+  writeFileSync(files.refuse, "view");
+  const app = harness();
+  await app.start([]);
+  app.choose((shown) => shown.find((line) => line.startsWith("alpha")));
+  await app.run("");
+  assert.match(app.messages.at(-1) ?? "", /Could not check whether a pane has alpha on/);
+  assert.ok(!app.messages.some((message) => /take it over/.test(message)));
+  assert.ok(!calls().some((args) => args.includes("focus")));
+});
+
+test("when Rex cannot list panes, on and rename say the name check was skipped", async () => {
+  writeFileSync(files.refuse, "view");
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  assert.ok(
+    app.messages.some((message) =>
+      /Could not check whether another pane has manager alpha on: Rex is not running/.test(message),
+    ),
+  );
+});
+
+test("turning the same name on again restores a label Rex refused or lost", async (t) => {
+  asPane(t, 50);
+  writeFileSync(files.refuse, block(50));
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  await app.run("on alpha");
+  assert.ok(app.messages.some((message) => /could not label this pane/.test(message)));
+  rmSync(files.refuse);
+  const roles = app.roles.length;
+  await app.run("on alpha");
+  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", "pi-manager:pane:alpha"]);
+  assert.equal(app.roles.length, roles + 1);
+  assert.equal(app.entries().length, 1);
+  await app.run("off");
+  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", "pi-manager:pane:alpha", "planning"]);
+});
+
+test("a failed restore keeps the original label for the next off or shutdown", async (t) => {
+  asPane(t, 50);
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  await app.run("on alpha");
+  writeFileSync(files.refuse, block(50));
+  await app.run("off");
+  rmSync(files.refuse);
+  await app.run("off");
+  await app.run("on beta");
+  writeFileSync(files.refuse, block(50));
+  await app.run("off");
+  rmSync(files.refuse);
+  await app.stop();
+  assert.deepEqual(paneLabels(50), [
+    "pi-manager:pane:alpha",
+    "planning",
+    "planning",
+    "pi-manager:pane:beta",
+    "planning",
+    "planning",
+  ]);
+});
+
+test("a label already carrying the pane prefix is not kept as the original", async (t) => {
+  asPane(t, 50, "pi-manager:pane:stale");
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  await app.run("on alpha");
+  await app.run("off");
+  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", ""]);
+});
+
+test("this pane's own label does not count as another pane with the name", async (t) => {
+  asPane(t, 50);
+  managerPanes([[50, "alpha"]]);
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  await app.run("on alpha");
+  assert.ok(!app.messages.some((message) => /Another pane/.test(message)));
+  await app.run("off");
+});
+
+test("choosing a name held by two panes jumps to the one that is not this pane", async (t) => {
+  asPane(t, 51);
+  store.setRules("beta", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  managerPanes([
+    [51, "beta"],
+    [52, "beta"],
+  ]);
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  app.choose((shown) => shown.find((line) => line.startsWith("beta")));
+  await app.run("");
+  assert.deepEqual(calls().at(-1), ["block", "focus", "-s", "manager", block(52)]);
+});
