@@ -135,13 +135,15 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
     const value = parsed.value;
     if (!value || typeof value !== "object" || !("name" in value) || typeof value.name !== "string")
       return reply(response, 400, "name must be a string");
-    let result;
-    try {
-      result = store.rename(name, value.name);
-    } catch (error) {
-      if (isConstraint(error)) return reply(response, 400, "invalid subscription name");
-      throw error;
-    }
+    const result = store.rename(name, value.name);
+    if (result === "invalid")
+      return reply(response, 400, "names use lowercase letters, digits and hyphens");
+    if (result === "reserved")
+      return reply(
+        response,
+        400,
+        "manager cannot be renamed to or from yet: the local event queue and GitHub inbox belong only to manager",
+      );
     if (result === "exists") return reply(response, 409, `subscription ${value.name} exists`);
     return reply(response, result === "ok" ? 204 : 404);
   }

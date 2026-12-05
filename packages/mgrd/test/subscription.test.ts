@@ -586,7 +586,7 @@ test("the store refuses a newer database without changing it", (t) => {
   assert.equal(future.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
 });
 
-test("a rename moves rules, cursor, classifications and turns in one step", async (t) => {
+async function serve(t: { after: (fn: () => void) => void }) {
   const fresh = openStore(":memory:");
   const ingress = createIngress(fresh);
   await new Promise<void>((resolve) => ingress.listen(0, "127.0.0.1", resolve));
@@ -603,24 +603,33 @@ test("a rename moves rules, cursor, classifications and turns in one step", asyn
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+  const owners = (table: string) =>
+    fresh.db
+      .prepare(`SELECT DISTINCT subscription FROM ${table}`)
+      .all()
+      .map(({ subscription }) => subscription);
+  const snapshot = () =>
+    ["subscription", "classified", "turns"].map((table) =>
+      fresh.db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2`).all(),
+    );
+  return { fresh, url, rename, owners, snapshot };
+}
+
+test("a rename moves rules, cursor, classifications and turns in one step", async (t) => {
+  const { fresh, rename, owners, snapshot } = await serve(t);
   fresh.setRules("area", [fallback]);
   fresh.setRules("taken", [fallback]);
   fresh.add(JSON.stringify(message("a")));
   fresh.add(JSON.stringify(message("b")));
   assert.equal(fresh.pending("area")?.length, 2);
   assert.equal(fresh.ack("area", 1, { mode: "turn", events: 1 }), "ok");
-  const owners = (table: string) =>
-    fresh.db
-      .prepare(`SELECT DISTINCT subscription FROM ${table}`)
-      .all()
-      .map(({ subscription }) => subscription);
+  const before = snapshot();
 
   assert.equal((await rename("area", { name: "taken" })).status, 409);
   assert.equal((await rename("missing", { name: "other" })).status, 404);
   assert.equal((await rename("area", { name: "Bad/Name" })).status, 400);
   assert.equal((await rename("area", { name: 7 })).status, 400);
-  assert.deepEqual(fresh.rules("area"), [fallback]);
-  assert.deepEqual(owners("turns"), ["area"]);
+  assert.deepEqual(snapshot(), before);
 
   assert.equal((await rename("area", { name: "field" })).status, 204);
   assert.equal(fresh.rules("area"), undefined);
@@ -634,22 +643,52 @@ test("a rename moves rules, cursor, classifications and turns in one step", asyn
   assert.equal(fresh.pending("area"), undefined);
 });
 
-test("a failed rename leaves every table unchanged", (t) => {
-  const fresh = openStore(":memory:");
-  t.after(() => fresh.close());
+test("manager cannot be renamed to or from, and the tables stay unchanged", async (t) => {
+  const { fresh, rename, snapshot } = await serve(t);
+  fresh.setRules("area", [fallback]);
+  fresh.add(JSON.stringify(message("a")));
+  fresh.pending("manager");
+  fresh.pending("area");
+  assert.equal(fresh.ack("manager", 1, { mode: "turn", events: 1 }), "ok");
+  const before = snapshot();
+  for (const [from, to] of [
+    ["manager", "field"],
+    ["area", "manager"],
+  ]) {
+    const response = await rename(from, { name: to });
+    assert.equal(response.status, 400);
+    assert.match(
+      await response.text(),
+      /local event queue and GitHub inbox belong only to manager/,
+    );
+  }
+  assert.deepEqual(snapshot(), before);
+});
+
+test("a failed rename transaction answers 500 and leaves every table unchanged", async (t) => {
+  const { fresh, rename, snapshot } = await serve(t);
   fresh.setRules("area", [fallback]);
   fresh.add(JSON.stringify(message("a")));
   fresh.pending("area");
+  assert.equal(fresh.ack("area", 1, { mode: "turn", events: 1 }), "ok");
   fresh.db.exec(`
     CREATE TRIGGER stop_rename BEFORE UPDATE ON turns
     BEGIN SELECT raise(ABORT, 'turn rename failed'); END;
   `);
-  assert.equal(fresh.ack("area", 1, { mode: "turn", events: 1 }), "ok");
+  const before = snapshot();
+  const logged = t.mock.method(console, "error", () => {});
+  assert.equal((await rename("area", { name: "field" })).status, 500);
+  assert.equal(logged.mock.callCount(), 1);
+  assert.deepEqual(snapshot(), before);
   assert.throws(() => fresh.rename("area", "field"), /turn rename failed/);
-  assert.deepEqual(fresh.rules("area"), [fallback]);
-  assert.equal(fresh.rules("field"), undefined);
-  assert.equal(
-    fresh.db.prepare("SELECT count(*) AS n FROM classified WHERE subscription = 'area'").get()?.n,
-    1,
-  );
+  assert.equal(fresh.db.isTransaction, false);
+});
+
+test("a long poll on the old name ends as soon as the subscription is renamed", async (t) => {
+  const { fresh, url, rename } = await serve(t);
+  fresh.setRules("area", [fallback]);
+  const waiting = fetch(`${url}/area/events`);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal((await rename("area", { name: "field" })).status, 204);
+  assert.equal((await waiting).status, 404);
 });

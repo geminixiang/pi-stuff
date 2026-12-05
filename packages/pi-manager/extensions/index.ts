@@ -4,8 +4,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { Manager, Watcher, type Checkpoint, type Notice } from "./manager.ts";
 import { object } from "./replies.ts";
-import { blockPattern, isManagerName, kind, Rex, tabNumber, tabs, tag } from "./rex.ts";
-import { http, type Transport } from "../../pi-eventloop/extensions/mgrd.ts";
+import { blockPattern, isManagerName, kind, Rex, tabNumber, tabs, tag, type Tab } from "./rex.ts";
+import { http } from "../../pi-eventloop/extensions/mgrd.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
 const tab = Type.Object({ n: tabNumber });
@@ -44,33 +44,40 @@ const usage =
 const reserved =
   "The name manager cannot be renamed to or from yet: the local event queue and GitHub inbox belong only to manager, so its GitHub notices and worker reports would silently stop.";
 
-async function renameSubscription(transport: Transport, from: string, to: string) {
-  const response = await transport(
+async function renameSubscription(from: string, to: string) {
+  const response = await http(
     "POST",
     `/subscriptions/${encodeURIComponent(from)}/rename`,
     AbortSignal.timeout(10_000),
     JSON.stringify({ name: to }),
   );
   if (response.status === 204) return;
-  if (response.status === 404) throw new Error(`mgrd has no subscription named ${from}`);
+  if (response.status === 404)
+    throw new Error(
+      `mgrd has no subscription named ${from}. If an earlier rename already succeeded in mgrd, reconnect with /manager on ${to}`,
+    );
   if (response.status === 409) throw new Error(`mgrd already has a subscription named ${to}`);
   throw new Error(`mgrd answered ${response.status}${response.body ? `: ${response.body}` : ""}`);
 }
 
-async function relabel(rex: Rex, from: string, to: string) {
+async function relabel(rex: Rex, owned: Tab[], to: string) {
   const failed: string[] = [];
-  for (const tab of tabs(await rex.snapshot(), from)) {
+  for (const tab of owned) {
     const label = tag(to, tab.n, tab.kind, tab.taskId);
     try {
       await rex.rename(tab.blockId, label);
-    } catch {
-      failed.push(`rex block rename -s ${rex.session} ${tab.blockId} '${label}'`);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      failed.push(
+        `rex block rename -s ${rex.session} ${tab.blockId} '${label}'  # ${error.message.replace(/\s+/g, " ")}`,
+      );
     }
   }
   return failed;
 }
 
-export default function (pi: ExtensionAPI, transport: Transport = http, rex = new Rex("worker")) {
+export default function (pi: ExtensionAPI) {
+  const rex = new Rex("worker");
   let name: string | undefined;
   let controls: ReturnType<typeof registerManager> | undefined;
 
@@ -119,16 +126,18 @@ export default function (pi: ExtensionAPI, transport: Transport = http, rex = ne
         if (!from) throw new Error("Turn manager mode on before renaming it");
         if (from === requested) throw new Error(`Manager is already named ${from}`);
         if (from === "manager" || requested === "manager") throw new Error(reserved);
-        await renameSubscription(transport, from, requested);
-        await controls?.stop();
-        let failed: string[];
+        let owned: Tab[];
         try {
-          failed = await relabel(rex, from, requested);
+          owned = tabs(await rex.snapshot(), from);
         } catch (error) {
-          failed = [
-            `Could not list workers (${error instanceof Error ? error.message : "Rex failed"}); relabel each worker owned by ${from} with rex block rename.`,
-          ];
+          if (!(error instanceof Error)) throw error;
+          throw new Error(
+            `Could not list the workers owned by ${from}; nothing was renamed: ${error.message}`,
+          );
         }
+        await renameSubscription(from, requested);
+        await controls?.stop();
+        const failed = await relabel(rex, owned, requested);
         pi.appendEntry(managerKey, requested);
         await apply(requested, ctx);
         if (failed.length)

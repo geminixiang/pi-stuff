@@ -1,18 +1,102 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { test } from "node:test";
-import activate from "../extensions/index.ts";
-import type { Transport } from "../../pi-eventloop/extensions/mgrd.ts";
-import { Rex, tag, type View } from "../extensions/rex.ts";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, beforeEach, test } from "node:test";
+import { createIngress } from "../../mgrd/src/ingress.ts";
+import { openStore } from "../../mgrd/src/store.ts";
+import { tag } from "../extensions/rex.ts";
+
+const store = openStore(":memory:");
+const server = createIngress(store);
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+const address = server.address();
+assert.ok(address && typeof address === "object");
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const result = nextResolve(specifier, context);
+    return result.url.endsWith("/mgrd/src/port.ts")
+      ? { url: `data:text/javascript,export const port = ${address.port};`, shortCircuit: true }
+      : result;
+  },
+});
+const { default: activate } = await import("../extensions/index.ts");
+
+const dir = mkdtempSync(join(tmpdir(), "pi-manager-rename-"));
+const files = {
+  view: join(dir, "view.json"),
+  log: join(dir, "calls.log"),
+  refuse: join(dir, "refuse"),
+};
+writeFileSync(
+  join(dir, "rex"),
+  `#!/usr/bin/env node
+const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(files.log)}, JSON.stringify(args) + "\\n");
+const refused = existsSync(${JSON.stringify(files.refuse)}) ? readFileSync(${JSON.stringify(files.refuse)}, "utf8") : "";
+if (args.includes("session.view")) {
+  if (refused === "view") { process.stderr.write("Rex is not running"); process.exit(1); }
+  process.stdout.write(readFileSync(${JSON.stringify(files.view)}));
+} else if (args.includes("rename") && refused && refused === args.at(-2)) {
+  process.stderr.write("block not found");
+  process.exit(1);
+}
+`,
+);
+chmodSync(join(dir, "rex"), 0o755);
+writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
+
+const saved = { path: process.env.PATH, block: process.env.REX_BLOCK };
+process.env.PATH = `${dir}:${dirname(process.execPath)}`;
+delete process.env.REX_BLOCK;
+after(() => {
+  process.env.PATH = saved.path;
+  if (saved.block !== undefined) process.env.REX_BLOCK = saved.block;
+  server.close();
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const block = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
+const labels = [tag("alpha", 1, "pi", 5), tag("other", 2, "shell"), tag("alpha", 3, "codex")];
+
+beforeEach(() => {
+  store.db.exec("DELETE FROM turns; DELETE FROM classified; DELETE FROM subscription");
+  store.setRules("alpha", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  writeFileSync(
+    files.view,
+    JSON.stringify({
+      session_id: "worker",
+      revision: 1,
+      windows: labels.map((label, i) => ({
+        window_id: `window-${i}`,
+        label: `${i + 1} task`,
+        layers: [
+          {
+            blocks: [{ block_id: block(i + 1), label, creator_name: "com.superlogical.terminal" }],
+          },
+        ],
+      })),
+    }),
+  );
+  writeFileSync(files.log, "");
+  rmSync(files.refuse, { force: true });
+});
+
+const renames = () =>
+  readFileSync(files.log, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line): string[] => JSON.parse(line))
+    .filter((args) => args.includes("rename"));
 
 type Entry = { type: "custom"; customType: string; data: unknown };
 
-const unreachable: Transport = async () => {
-  throw new Error("mgrd is not part of this test");
-};
-
-function harness(transport = unreachable, rex = new Rex("worker", "/nonexistent/rex")) {
+function harness() {
   const hooks = new EventEmitter();
   const events = new EventEmitter();
   const flags: string[] = [];
@@ -37,25 +121,21 @@ function harness(transport = unreachable, rex = new Rex("worker", "/nonexistent/
     roles.push(role);
     names.push(name);
   });
-  activate(
-    {
-      events,
-      on: hooks.on.bind(hooks),
-      registerFlag: (name: string) => flags.push(name),
-      getFlag: () => undefined,
-      registerTool: ({ name }: { name: string }) => tools.push(name),
-      registerCommand(name: string, spec: { handler: typeof command }) {
-        assert.equal(name, "manager");
-        command = spec.handler;
-      },
-      appendEntry: (customType: string, data: unknown) =>
-        entries.push({ type: "custom", customType, data }),
-      getActiveTools: () => [],
-      setActiveTools: () => {},
-    } as unknown as ExtensionAPI,
-    transport,
-    rex,
-  );
+  activate({
+    events,
+    on: hooks.on.bind(hooks),
+    registerFlag: (name: string) => flags.push(name),
+    getFlag: () => undefined,
+    registerTool: ({ name }: { name: string }) => tools.push(name),
+    registerCommand(name: string, spec: { handler: typeof command }) {
+      assert.equal(name, "manager");
+      command = spec.handler;
+    },
+    appendEntry: (customType: string, data: unknown) =>
+      entries.push({ type: "custom", customType, data }),
+    getActiveTools: () => [],
+    setActiveTools: () => {},
+  } as unknown as ExtensionAPI);
   const promptGuidelines: string[] = [];
   return {
     events,
@@ -163,16 +243,12 @@ test("a watcher failure becomes a queued event, not only a UI notice", async (t)
   assert.ok(app.messages.some((message) => /pi-manager:/.test(message)));
 });
 
-function withoutRexBlock(t: { after: (fn: () => void) => void }) {
+test("the footer shows the manager name while it is on, including the default", async (t) => {
   const previous = process.env.REX_BLOCK;
   delete process.env.REX_BLOCK;
   t.after(() => {
     if (previous !== undefined) process.env.REX_BLOCK = previous;
   });
-}
-
-test("the footer shows the manager name while it is on, including the default", async (t) => {
-  withoutRexBlock(t);
   const app = harness();
   await app.start([]);
   await app.run("on");
@@ -190,99 +266,70 @@ test("the footer shows the manager name while it is on, including the default", 
   ]);
 });
 
-const block = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
-
-class Labels extends Rex {
-  readonly renamed: [string, string][] = [];
-  constructor(
-    private readonly labels: string[],
-    private readonly broken = new Set<string>(),
-  ) {
-    super("worker", "/nonexistent/rex");
-  }
-  override async snapshot(): Promise<View> {
-    return {
-      session_id: "worker",
-      revision: 1,
-      windows: this.labels.map((label, i) => ({
-        window_id: `window-${i}`,
-        label: `${i + 1} task`,
-        layers: [
-          {
-            blocks: [{ block_id: block(i + 1), label, creator_name: "com.superlogical.terminal" }],
-          },
-        ],
-      })),
-    };
-  }
-  override async rename(id: string, label: string) {
-    if (this.broken.has(id)) throw new Error("Rex refused");
-    this.renamed.push([id, label]);
-  }
-}
-
-test("a rename moves the subscription, then this manager's workers, then the session", async (t) => {
-  withoutRexBlock(t);
-  const calls: [string, string, string | undefined][] = [];
-  const rex = new Labels([
-    tag("alpha", 1, "pi", 5),
-    tag("other", 2, "shell"),
-    tag("alpha", 3, "codex"),
-  ]);
-  const app = harness(async (method, path, _signal, body) => {
-    calls.push([method, path, body]);
-    assert.equal(rex.renamed.length, 0);
-    return { status: 204, body: "" };
-  }, rex);
+test("a rename moves the subscription, then this manager's workers, then the session", async () => {
+  const app = harness();
   await app.start([]);
   await app.run("on alpha");
   await app.run("rename beta");
-  assert.deepEqual(calls, [["POST", "/subscriptions/alpha/rename", '{"name":"beta"}']]);
-  assert.deepEqual(rex.renamed, [
-    [block(1), tag("beta", 1, "pi", 5)],
-    [block(3), tag("beta", 3, "codex")],
+  assert.equal(store.rules("alpha"), undefined);
+  assert.ok(store.rules("beta"));
+  assert.deepEqual(renames(), [
+    ["--timeout", "8s", "block", "rename", "-s", "worker", block(1), tag("beta", 1, "pi", 5)],
+    ["--timeout", "8s", "block", "rename", "-s", "worker", block(3), tag("beta", 3, "codex")],
   ]);
   assert.equal(app.entries().at(-1)?.data, "beta");
-  assert.deepEqual(app.names.slice(-1), ["beta"]);
+  assert.equal(app.names.at(-1), "beta");
   assert.equal(app.statuses.at(-1), "manager: beta");
   assert.match(app.messages.at(-1) ?? "", /Manager is on \(beta\)/);
 });
 
-test("a refused mgrd rename changes nothing", async (t) => {
-  withoutRexBlock(t);
-  const rex = new Labels([tag("alpha", 1, "pi")]);
-  for (const [status, message] of [
-    [409, /already has a subscription named beta/],
-    [404, /no subscription named alpha/],
-  ] as const) {
-    const app = harness(async () => ({ status, body: "" }), rex);
-    await app.start([]);
-    await app.run("on alpha");
-    await assert.rejects(app.run("rename beta"), message);
-    assert.deepEqual(rex.renamed, []);
-    assert.equal(app.entries().at(-1)?.data, "alpha");
-    assert.equal(app.statuses.at(-1), "manager: alpha");
-  }
+test("when the workers cannot be listed, nothing is renamed", async () => {
+  writeFileSync(files.refuse, "view");
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await assert.rejects(app.run("rename beta"), /nothing was renamed: Rex is not running/);
+  assert.ok(store.rules("alpha"));
+  assert.equal(store.rules("beta"), undefined);
+  assert.deepEqual(renames(), []);
+  assert.equal(app.entries().at(-1)?.data, "alpha");
+  assert.equal(app.statuses.at(-1), "manager: alpha");
 });
 
-test("workers that keep the old label are listed with the command to fix them", async (t) => {
-  withoutRexBlock(t);
-  const rex = new Labels([tag("alpha", 1, "pi"), tag("alpha", 2, "shell", 9)], new Set([block(2)]));
-  const app = harness(async () => ({ status: 204, body: "" }), rex);
+test("a refused mgrd rename changes nothing and explains how to reconnect", async () => {
+  store.setRules("beta", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await assert.rejects(app.run("rename beta"), /already has a subscription named beta/);
+  await app.run("on gamma");
+  await assert.rejects(
+    app.run("rename delta"),
+    /no subscription named gamma\. If an earlier rename already succeeded in mgrd, reconnect with \/manager on delta/,
+  );
+  assert.deepEqual(renames(), []);
+  assert.equal(app.entries().at(-1)?.data, "gamma");
+});
+
+test("workers that keep the old label are listed with the command and Rex's reason", async () => {
+  writeFileSync(files.refuse, block(3));
+  const app = harness();
   await app.start([]);
   await app.run("on alpha");
   await app.run("rename beta");
-  assert.deepEqual(rex.renamed, [[block(1), tag("beta", 1, "pi")]]);
+  assert.ok(store.rules("beta"));
+  assert.equal(renames().length, 2);
   assert.ok(
     app.messages.some((message) =>
-      message.includes(`rex block rename -s worker ${block(2)} '${tag("beta", 2, "shell", 9)}'`),
+      message.includes(
+        `rex block rename -s worker ${block(3)} '${tag("beta", 3, "codex")}'  # block not found`,
+      ),
     ),
   );
   assert.equal(app.statuses.at(-1), "manager: beta");
 });
 
-test("rename needs manager mode and cannot involve the name manager yet", async (t) => {
-  withoutRexBlock(t);
+test("rename needs manager mode and cannot involve the name manager yet", async () => {
   const app = harness();
   await app.start([]);
   await assert.rejects(app.run("rename beta"), /Turn manager mode on/);
@@ -296,5 +343,6 @@ test("rename needs manager mode and cannot involve the name manager yet", async 
   await assert.rejects(app.run("rename manager"), /local event queue/);
   await assert.rejects(app.run("rename alpha"), /already named alpha/);
   await assert.rejects(app.run("rename Bad/Name"), /lowercase/);
-  assert.equal(app.entries().at(-1)?.data, "alpha");
+  assert.deepEqual(renames(), []);
+  assert.ok(store.rules("alpha"));
 });
