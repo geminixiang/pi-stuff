@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -23,7 +23,6 @@ type Facts = Pick<CloudEvent, "bot" | "mentionsme">;
 const source = "github";
 const endpoint = "/notifications?all=false&participating=true";
 const fallbackInterval = 60;
-const automated = /agent[- ]drafted|generated with |follow[- ]?up reminder/i;
 
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
@@ -60,7 +59,13 @@ function get(path: string, modified?: string) {
       ["api", "--hostname", "github.com", "-i", ...flags, path],
       { encoding: "utf8", timeout: 25_000, maxBuffer: 8 * 1024 * 1024 },
       (error, stdout) => {
-        const response = parseResponse(stdout);
+        let response: Response;
+        try {
+          response = parseResponse(stdout);
+        } catch (cause) {
+          reject(cause);
+          return;
+        }
         const ok = response.status >= 200 && response.status < 300;
         if (!Number.isFinite(response.status))
           reject(new Error("GitHub request failed (network, timeout or authentication)"));
@@ -93,10 +98,9 @@ export function commentFacts(comment: unknown, login: string): Facts {
   const name = text(author.login);
   if (!name) return {};
   const body = text(value.body) ?? "";
-  const bot = author.type === "Bot" || /\[bot\]$/i.test(name) || automated.test(body);
+  const bot = author.type === "Bot" || /\[bot\]$/i.test(name);
   const unquoted = body.replace(/```[\s\S]*?```|`[^`\n]*`|^>.*$/gm, "");
   const mentionsme =
-    !bot &&
     name.toLowerCase() !== login.toLowerCase() &&
     new RegExp(`(^|[^a-z\\d_@-])@${login}(?![a-z\\d_-])`, "i").test(unquoted);
   return { bot, mentionsme };
@@ -108,7 +112,7 @@ export function notificationEvent(value: unknown, facts: Facts): CloudEvent | un
   const updated = text(item.updated_at);
   const reason = text(item.reason);
   const repo = text(record(item.repository).full_name);
-  if (!id || !updated || !reason || !repo) return;
+  if (!id || !updated || !Number.isFinite(Date.parse(updated)) || !reason || !repo) return;
   const subject = record(item.subject);
   const target = apiPath(subject.url)?.match(/^\/repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)$/);
   return {
@@ -131,14 +135,18 @@ export function notificationEvent(value: unknown, facts: Facts): CloudEvent | un
   };
 }
 
-export function connectedEvent(now: Date): CloudEvent {
+export function connectedEvent(now: Date, baseline: boolean): CloudEvent {
   return {
     specversion: "1.0",
     id: `state:connected:${now.toISOString()}`,
     source,
     type: "com.github.bridge.connected",
     time: now.toISOString(),
-    data: { note: "Notifications read on GitHub while the bridge was down are not collected." },
+    data: {
+      note: baseline
+        ? "No valid checkpoint: a new baseline was recorded and earlier notifications were not forwarded."
+        : "Notifications read on GitHub while the bridge was down are not collected.",
+    },
   };
 }
 
@@ -171,7 +179,9 @@ function readText(file: string) {
 
 function writeText(file: string, value: string) {
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, value);
+  const temporary = `${file}.${process.pid}.tmp`;
+  writeFileSync(temporary, value);
+  renameSync(temporary, file);
 }
 
 export async function post(ingress: string, event: CloudEvent) {
@@ -206,7 +216,7 @@ export function createBridge(paths: Paths) {
     const path = apiPath(record(record(item).subject).latest_comment_url);
     if (!path) return {};
     const response = await get(path);
-    if (response.status >= 400 && response.status < 500) return {};
+    if (response.status === 404 || response.status === 410) return {};
     return commentFacts(checked(response), await self());
   }
 
@@ -215,34 +225,45 @@ export function createBridge(paths: Paths) {
     let next: string | undefined = `${endpoint}&per_page=100&since=${encodeURIComponent(from)}`;
     const pages = new Set<string>();
     const events: CloudEvent[] = [];
-    while (next && !pages.has(next)) {
+    while (next) {
+      if (pages.has(next)) throw new Error("GitHub pagination repeats a page");
       pages.add(next);
       const response = await get(next);
       const body = checked(response);
       if (!Array.isArray(body)) throw new Error("Unexpected GitHub notifications response");
       for (const item of body) {
         const event = notificationEvent(item, await facts(item));
-        if (event) events.push(event);
+        if (!event) throw new Error("Unexpected GitHub notification");
+        events.push(event);
       }
       next = apiPath(/<([^>]+)>\s*;\s*rel="next"/i.exec(response.headers.get("link") ?? "")?.[1]);
     }
     events.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
     for (const event of events) await post(paths.ingress, event);
+    return events.at(-1)?.time;
   }
 
   return async function poll() {
     const probe = await get(`${endpoint}&per_page=1`, modified);
+    let baseline = false;
     if (probe.status !== 304) {
       checked(probe);
-      const date = Date.parse(probe.headers.get("date") ?? "");
-      const now = new Date(Number.isFinite(date) ? date : Date.now()).toISOString();
       const since = readText(paths.checkpoint);
-      if (since && Number.isFinite(Date.parse(since))) await forward(since);
-      writeText(paths.checkpoint, now);
+      if (since && Number.isFinite(Date.parse(since))) {
+        const latest = await forward(since);
+        if (latest) writeText(paths.checkpoint, latest);
+      } else {
+        const date = Date.parse(probe.headers.get("date") ?? "");
+        writeText(
+          paths.checkpoint,
+          new Date(Number.isFinite(date) ? date : Date.now()).toISOString(),
+        );
+        baseline = true;
+      }
       modified = probe.headers.get("last-modified");
     }
     if (!connected) {
-      const event = connectedEvent(new Date());
+      const event = connectedEvent(new Date(), baseline);
       await post(paths.ingress, event);
       writeText(paths.connected, event.id.slice("state:connected:".length));
       connected = true;

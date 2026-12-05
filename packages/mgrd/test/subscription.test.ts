@@ -657,10 +657,7 @@ test("manager cannot be renamed to or from, and the tables stay unchanged", asyn
   ]) {
     const response = await rename(from, { name: to });
     assert.equal(response.status, 400);
-    assert.match(
-      await response.text(),
-      /local event queue and GitHub inbox belong only to manager/,
-    );
+    assert.match(await response.text(), /local event queue that belongs only to manager/);
   }
   assert.deepEqual(snapshot(), before);
 });

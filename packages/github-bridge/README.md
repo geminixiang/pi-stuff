@@ -4,11 +4,12 @@ Translates [GitHub notifications](https://docs.github.com/en/rest/activity/notif
 
 ## Why it looks like this
 
-- GitHub has no push channel for a user's notifications without registering an app, so the bridge polls through the logged-in `gh` CLI. Each request runs `gh`, which reads the current credential, so a re-login needs no restart. It honors `X-Poll-Interval` and sends `If-Modified-Since`, so an unchanged inbox costs one request that does not count against the rate limit.
+- GitHub has no push channel for a user's notifications without registering an app, so the bridge polls through the logged-in `gh` CLI. Every request is a `gh api` call that obtains its own credential; the bridge never reads or holds a token, so a re-login needs no restart. The login used for `mentionsme` is read once per process, so switching GitHub accounts needs a restart. It honors `X-Poll-Interval` and sends `If-Modified-Since`, so an unchanged inbox costs one request that does not count against the rate limit.
 - Only participating notifications are read, as the manager's previous in-session inbox did.
-- The first run records a checkpoint and sends nothing: unread history is not a reliable inventory of open work. Later runs read everything updated since the checkpoint, so an outage is caught up after restart. Notifications read or dismissed on GitHub during an outage drop out of the unread list and are not caught up.
+- The first run records the server time as a checkpoint and sends nothing: unread history is not a reliable inventory of open work. Later runs read everything updated since the checkpoint and, once every event is accepted, move it to the newest `updated_at` they forwarded, written atomically. A missing or invalid checkpoint starts a new baseline, and that start's `connected` event says so. An outage is caught up after restart. Notifications read or dismissed on GitHub during an outage drop out of the unread list and are not caught up.
 - Deduplication is the ingress's: `source` is `github` and `id` is `<notification>:<updated_at>`, so the overlap between polls and a restart collapses, and a thread that changes again is a new event.
-- `bot` and `mentionsme` describe the latest comment. A comment counts as automated when its author is a GitHub App or bot account, or its text carries a common agent footer; `mentionsme` is a direct `@login` outside quotes and code, from someone other than the user and not automated. When the comment cannot be read (deleted or no access), both are left out rather than guessed.
+- `reason` is why the user is subscribed to the whole thread. `bot` and `mentionsme` describe only what `latest_comment_url` points to, which is not necessarily what triggered the notification. They are independent facts: `bot` is what GitHub reports about the author (an App, or a login ending in `[bot]`), and `mentionsme` is a direct `@login` outside quotes and code by someone other than the user, whoever wrote it. When that content is gone (404 or 410), both are left out rather than guessed.
+- A poll either forwards its whole batch or fails before the checkpoint moves: authentication errors, rate limits, other non-2xx answers, truncated or malformed responses and a page that links to itself all end the process, because mgrd keeps the first copy of an event and a later corrected copy would be ignored. Waiting out a rate limit is left to the service manager's restart delay.
 - On any failure, including mgrd being unreachable, the bridge posts one `failed` event if it can and exits; restarting is the service manager's job. As in [beeper-bridge](../beeper-bridge), the failed event ID is the time of the last `connected` event, so a restart loop during one outage produces one event. The checkpoint and the last connection live in `~/.local/share/manager/`.
 - An event that mgrd rejects as invalid (400) is logged and skipped.
 
@@ -25,9 +26,10 @@ Translates [GitHub notifications](https://docs.github.com/en/rest/activity/notif
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>GH_DIR:/usr/bin:/bin</string></dict>
   <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>60</integer>
   <key>StandardErrorPath</key><string>LOG_FILE</string>
 </dict>
 </plist>
 ```
 
-Replace `NODE`, `CHECKOUT`, `LOG_FILE` and `GH_DIR` (the directory containing `gh`, from `dirname "$(command -v gh)"`) with absolute paths, save it under `~/Library/LaunchAgents/`, then `launchctl bootstrap gui/$(id -u) <plist>`. launchd starts agents with a minimal `PATH`, so `gh` from Homebrew is not found without it.
+Replace `NODE`, `CHECKOUT`, `LOG_FILE` and `GH_DIR` (the directory containing `gh`, from `dirname "$(command -v gh)"`) with absolute paths, save it under `~/Library/LaunchAgents/`, then `launchctl bootstrap gui/$(id -u) <plist>`. launchd starts agents with a minimal `PATH`, so `gh` from Homebrew is not found without it. `ThrottleInterval` keeps a failing bridge from calling GitHub more than once a minute.

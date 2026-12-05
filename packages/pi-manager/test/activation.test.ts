@@ -359,10 +359,7 @@ test("rename needs manager mode and cannot involve the name manager yet", async 
   await assert.rejects(app.run("rename beta"), /Turn manager mode on/);
   await assert.rejects(app.run("rename"), /Use \/manager/);
   await app.run("on");
-  await assert.rejects(
-    app.run("rename beta"),
-    /local event queue and GitHub inbox belong only to manager/,
-  );
+  await assert.rejects(app.run("rename beta"), /local event queue that belongs only to manager/);
   await app.run("on alpha");
   await assert.rejects(app.run("rename manager"), /local event queue/);
   await assert.rejects(app.run("rename alpha"), /already named alpha/);

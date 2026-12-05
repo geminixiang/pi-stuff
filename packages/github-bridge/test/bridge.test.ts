@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { createIngress } from "../../mgrd/src/ingress.ts";
 import { openStore } from "../../mgrd/src/store.ts";
@@ -13,7 +13,7 @@ import {
   run,
 } from "../src/bridge.ts";
 
-type Route = { status: number; headers?: Record<string, string>; body?: unknown };
+type Route = { status: number; headers?: Record<string, string>; body?: unknown; raw?: string };
 
 const probe = "/notifications?all=false&participating=true&per_page=1";
 const lastModified = "Thu, 01 Jan 2026 12:00:00 GMT";
@@ -29,7 +29,7 @@ const route = routes[path];
 if (!route) { process.stderr.write("gh: authentication required\\n"); process.exit(1); }
 const headers = route.headers ?? {};
 const status = modified && headers["Last-Modified"] === modified ? 304 : route.status;
-process.stdout.write("HTTP/2.0 " + status + "\\r\\n" + Object.entries(headers).map(([k, v]) => k + ": " + v + "\\r\\n").join("") + "\\r\\n" + (status === 200 ? JSON.stringify(route.body) : ""));
+process.stdout.write("HTTP/2.0 " + status + "\\r\\n" + Object.entries(headers).map(([k, v]) => k + ": " + v + "\\r\\n").join("") + "\\r\\n" + (status === 200 ? (route.raw ?? JSON.stringify(route.body)) : ""));
 process.exit(status < 300 ? 0 : 1);
 `;
 
@@ -84,33 +84,24 @@ async function setup(t: TestContext, routes: Record<string, Route>) {
   };
 }
 
-test("comment facts tell bots, agents and direct mentions apart", () => {
+test("comment facts are independent: bot is GitHub's author type, mentionsme is a direct mention", () => {
   const comment = (login: string, body: string, type = "User") => ({ user: { login, type }, body });
-  assert.deepEqual(commentFacts(comment("ann", "hi @me"), "me"), { bot: false, mentionsme: true });
-  assert.deepEqual(commentFacts(comment("ann", "hi @meow"), "me"), {
-    bot: false,
-    mentionsme: false,
-  });
-  assert.deepEqual(commentFacts(comment("ann", "> @me said\n`@me`"), "me"), {
-    bot: false,
-    mentionsme: false,
-  });
-  assert.deepEqual(commentFacts(comment("me", "@me note"), "me"), {
-    bot: false,
-    mentionsme: false,
-  });
-  assert.deepEqual(commentFacts(comment("ci[bot]", "@me failed"), "me"), {
-    bot: true,
-    mentionsme: false,
-  });
-  assert.deepEqual(commentFacts(comment("app", "@me", "Bot"), "me"), {
-    bot: true,
-    mentionsme: false,
-  });
-  assert.deepEqual(commentFacts(comment("ann", "Agent drafted: @me"), "me"), {
-    bot: true,
-    mentionsme: false,
-  });
+  const facts = (bot: boolean, mentionsme: boolean) => ({ bot, mentionsme });
+  assert.deepEqual(commentFacts(comment("ann", "hi @me"), "me"), facts(false, true));
+  assert.deepEqual(commentFacts(comment("ann", "hi @meow"), "me"), facts(false, false));
+  assert.deepEqual(commentFacts(comment("ann", "> @me said\n`@me`"), "me"), facts(false, false));
+  assert.deepEqual(commentFacts(comment("me", "@me note"), "me"), facts(false, false));
+  assert.deepEqual(commentFacts(comment("ci[bot]", "@me failed"), "me"), facts(true, true));
+  assert.deepEqual(commentFacts(comment("app", "@me", "Bot"), "me"), facts(true, true));
+  assert.deepEqual(commentFacts(comment("app", "build passed", "Bot"), "me"), facts(true, false));
+  assert.deepEqual(
+    commentFacts(comment("ann", "@me, this file was generated with the wrong version."), "me"),
+    facts(false, true),
+  );
+  assert.deepEqual(
+    commentFacts(comment("ann", "Generated with an agent"), "me"),
+    facts(false, false),
+  );
   assert.deepEqual(commentFacts({ body: "@me" }, "me"), {});
 });
 
@@ -132,6 +123,7 @@ test("notification events carry the repository as subject and a reference as dat
     },
   });
   assert.equal(notificationEvent({ id: "7", reason: "mention" }, {}), undefined);
+  assert.equal(notificationEvent(notification("7", "yesterday"), {}), undefined);
 });
 
 test("the first poll records a baseline, later polls forward new notifications once", async (t) => {
@@ -155,6 +147,8 @@ test("the first poll records a baseline, later polls forward new notifications o
     env.events().map(({ type }) => type),
     ["com.github.bridge.connected"],
   );
+  assert.match(String(record(env.events()[0].data).note), /new baseline/);
+  assert.equal(readFileSync(env.paths.checkpoint, "utf8"), "2026-01-01T12:00:00.000Z");
   assert.equal(await poll(), 90);
   assert.equal(env.calls().at(-1), `IMS ${probe}`);
 
@@ -190,9 +184,10 @@ test("the first poll records a baseline, later polls forward new notifications o
     [
       ["1:2026-01-01T12:01:00Z", true, false],
       ["3:2026-01-01T12:02:00Z", undefined, undefined],
-      ["2:2026-01-01T12:03:00Z", false, true],
+      ["2:2026-01-01T12:03:00Z", true, true],
     ],
   );
+  assert.equal(readFileSync(env.paths.checkpoint, "utf8"), "2026-01-01T12:03:00Z");
 
   routes[probe] = {
     status: 200,
@@ -203,11 +198,113 @@ test("the first poll records a baseline, later polls forward new notifications o
     body: [],
   };
   routes[
-    "/notifications?all=false&participating=true&per_page=100&since=2026-01-01T12%3A04%3A59.000Z"
+    "/notifications?all=false&participating=true&per_page=100&since=2026-01-01T12%3A02%3A59.000Z"
   ] = routes[since];
   env.routes(routes);
-  await createBridge(env.paths)();
+  const restarted = createBridge(env.paths);
+  await restarted();
   assert.equal(env.events().filter(({ type }) => type === "com.github.notification").length, 3);
+  assert.match(String(record(env.events().at(-1)?.data).note), /read on GitHub/);
+  routes[probe] = {
+    ...routes[probe],
+    headers: { "Last-Modified": "Thu, 01 Jan 2026 12:07:00 GMT" },
+  };
+  routes[
+    "/notifications?all=false&participating=true&per_page=100&since=2026-01-01T12%3A02%3A59.000Z"
+  ] = { status: 200, body: [] };
+  env.routes(routes);
+  await restarted();
+  assert.equal(readFileSync(env.paths.checkpoint, "utf8"), "2026-01-01T12:03:00Z");
+});
+
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" ? { ...value } : {};
+
+const sinceNoon =
+  "/notifications?all=false&participating=true&per_page=100&since=2026-01-01T11%3A59%3A59.000Z";
+
+for (const [name, list, comment, error] of [
+  [
+    "a comment 5xx",
+    { status: 200, body: [notification("1", "2026-01-01T12:01:00Z")] },
+    { status: 502 },
+    /status 502/,
+  ],
+  [
+    "a comment 401",
+    { status: 200, body: [notification("1", "2026-01-01T12:01:00Z")] },
+    { status: 401 },
+    /status 401/,
+  ],
+  [
+    "a rate-limited comment",
+    { status: 200, body: [notification("1", "2026-01-01T12:01:00Z")] },
+    { status: 429, headers: { "Retry-After": "120" } },
+    /status 429/,
+  ],
+  [
+    "a truncated notification list",
+    { status: 200, raw: '[{"id": "1"' },
+    { status: 404 },
+    /Invalid JSON/,
+  ],
+  [
+    "a malformed notification",
+    { status: 200, body: [{ ...notification("1", "2026-01-01T12:01:00Z"), repository: null }] },
+    { status: 404 },
+    /Unexpected GitHub notification/,
+  ],
+  [
+    "a page that links to itself",
+    {
+      status: 200,
+      headers: { Link: `<https://api.github.com${sinceNoon}>; rel="next"` },
+      body: [],
+    },
+    { status: 404 },
+    /repeats a page/,
+  ],
+] satisfies [string, Route, Route, RegExp][])
+  test(`${name} fails before anything is forwarded or the checkpoint moves`, async (t) => {
+    const env = await setup(t, {
+      [probe]: { status: 200, headers: { Date: "Thu, 01 Jan 2026 12:30:00 GMT" }, body: [] },
+      [sinceNoon]: list,
+      "/user": { status: 200, body: { login: "me" } },
+      "/repos/example/project/issues/comments/1": comment,
+    });
+    await writeCheckpoint(env.paths, "2026-01-01T12:00:00Z");
+    await assert.rejects(createBridge(env.paths)(), error);
+    assert.deepEqual(env.events(), []);
+    assert.equal(readFileSync(env.paths.checkpoint, "utf8"), "2026-01-01T12:00:00Z");
+  });
+
+async function writeCheckpoint(paths: { checkpoint: string }, time: string) {
+  mkdirSync(dirname(paths.checkpoint), { recursive: true });
+  writeFileSync(paths.checkpoint, time);
+}
+
+test("an invalid checkpoint records a new baseline and says so", async (t) => {
+  const env = await setup(t, {
+    [probe]: { status: 200, headers: { Date: "Thu, 01 Jan 2026 12:30:00 GMT" }, body: [] },
+  });
+  await writeCheckpoint(env.paths, "not a time");
+  await createBridge(env.paths)();
+  assert.equal(readFileSync(env.paths.checkpoint, "utf8"), "2026-01-01T12:30:00.000Z");
+  assert.match(String(record(env.events()[0].data).note), /new baseline/);
+  assert.deepEqual(readdirSync(dirname(env.paths.checkpoint)).sort(), ["checkpoint", "connected"]);
+});
+
+test("an unreachable mgrd fails the poll and leaves the checkpoint", async (t) => {
+  const env = await setup(t, {
+    [probe]: { status: 200, headers: { Date: "Thu, 01 Jan 2026 12:30:00 GMT" }, body: [] },
+    [sinceNoon]: { status: 200, body: [notification("1", "2026-01-01T12:01:00Z")] },
+    "/user": { status: 200, body: { login: "me" } },
+    "/repos/example/project/issues/comments/1": { status: 404 },
+  });
+  await writeCheckpoint(env.paths, "2026-01-01T12:00:00Z");
+  const paths = { ...env.paths, ingress: "http://127.0.0.1:1/events" };
+  await assert.rejects(createBridge(paths)(), /fetch failed/);
+  assert.equal(readFileSync(env.paths.checkpoint, "utf8"), "2026-01-01T12:00:00Z");
 });
 
 test("a failure ends the run and is reported once per connection", async (t) => {

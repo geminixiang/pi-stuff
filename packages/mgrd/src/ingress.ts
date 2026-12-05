@@ -144,7 +144,7 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
       return reply(
         response,
         400,
-        "manager cannot be renamed to or from yet: the local event queue and GitHub inbox belong only to manager",
+        "manager cannot be renamed to or from yet: worker reports still use a local event queue that belongs only to manager",
       );
     if (result === "exists") return reply(response, 409, `subscription ${value.name} exists`);
     return reply(response, result === "ok" ? 204 : 404);
