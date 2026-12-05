@@ -6,6 +6,8 @@ import { classify, isLevel, parseRules, RuleValidationError } from "./subscripti
 
 export const statePath = join(homedir(), ".local", "share", "manager", "state.db");
 
+const subscriptionName = /^[a-z0-9-]+$/;
+const reserved = "manager";
 const text = (path: string) => `json_type(event, '$.${path}') = 'text'`;
 const optionalText = (path: string) => `(json_type(event, '$.${path}') IS NULL OR ${text(path)})`;
 const time = "event ->> '$.time'";
@@ -69,6 +71,14 @@ function statements(db: DatabaseSync) {
   const writeRules = db.prepare(
     `INSERT INTO subscription VALUES (?, ?, ${newest}) ON CONFLICT (name) DO UPDATE SET rules = excluded.rules`,
   );
+  const renames = [
+    db.prepare(
+      "INSERT INTO subscription SELECT ?1, rules, cursor FROM subscription WHERE name = ?2",
+    ),
+    db.prepare("UPDATE classified SET subscription = ? WHERE subscription = ?"),
+    db.prepare("UPDATE turns SET subscription = ? WHERE subscription = ?"),
+  ];
+  const drop = db.prepare("DELETE FROM subscription WHERE name = ?");
   const waiting = new Set<() => void>();
   const rulesOf = (name: string) => {
     const row = readRules.get(name);
@@ -126,6 +136,27 @@ function statements(db: DatabaseSync) {
           result = "ok";
         }
         db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    rename(from: string, to: string) {
+      if (!subscriptionName.test(to)) return "invalid";
+      if (from === reserved || to === reserved) return "reserved";
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        let result: "missing" | "exists" | "ok";
+        if (!readRules.get(from)) result = "missing";
+        else if (readRules.get(to)) result = "exists";
+        else {
+          for (const statement of renames) statement.run(to, from);
+          drop.run(from);
+          result = "ok";
+        }
+        db.exec("COMMIT");
+        if (result === "ok") for (const wake of waiting) wake();
         return result;
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");

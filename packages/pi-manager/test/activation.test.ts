@@ -1,8 +1,101 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { test } from "node:test";
-import activate from "../extensions/index.ts";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, beforeEach, test } from "node:test";
+import { createIngress } from "../../mgrd/src/ingress.ts";
+import { openStore } from "../../mgrd/src/store.ts";
+import { tag } from "../extensions/rex.ts";
+
+const store = openStore(":memory:");
+const server = createIngress(store);
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+const address = server.address();
+assert.ok(address && typeof address === "object");
+let redirected = 0;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const result = nextResolve(specifier, context);
+    if (result.url.endsWith("/mgrd/src/port.ts")) redirected++;
+    return result.url.endsWith("/mgrd/src/port.ts")
+      ? { url: `data:text/javascript,export const port = ${address.port};`, shortCircuit: true }
+      : result;
+  },
+});
+const { default: activate } = await import("../extensions/index.ts");
+assert.ok(redirected > 0, "the test mgrd port hook did not apply");
+
+const dir = mkdtempSync(join(tmpdir(), "pi-manager-rename-"));
+const files = {
+  view: join(dir, "view.json"),
+  log: join(dir, "calls.log"),
+  refuse: join(dir, "refuse"),
+};
+writeFileSync(
+  join(dir, "rex"),
+  `#!/usr/bin/env node
+const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(files.log)}, JSON.stringify(args) + "\\n");
+const refused = existsSync(${JSON.stringify(files.refuse)}) ? readFileSync(${JSON.stringify(files.refuse)}, "utf8") : "";
+if (args.includes("session.view")) {
+  if (refused === "view") { process.stderr.write("Rex is not running"); process.exit(1); }
+  process.stdout.write(readFileSync(${JSON.stringify(files.view)}));
+} else if (args.includes("rename") && refused && refused === args.at(-2)) {
+  process.stderr.write("block not found");
+  process.exit(1);
+}
+`,
+);
+chmodSync(join(dir, "rex"), 0o755);
+writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
+
+const saved = { path: process.env.PATH, block: process.env.REX_BLOCK };
+process.env.PATH = `${dir}:${dirname(process.execPath)}`;
+delete process.env.REX_BLOCK;
+after(() => {
+  process.env.PATH = saved.path;
+  if (saved.block !== undefined) process.env.REX_BLOCK = saved.block;
+  server.close();
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const block = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
+const labels = [tag("alpha", 1, "pi", 5), tag("other", 2, "shell"), tag("alpha", 3, "codex")];
+
+beforeEach(() => {
+  store.db.exec("DELETE FROM turns; DELETE FROM classified; DELETE FROM subscription");
+  store.setRules("alpha", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  writeFileSync(
+    files.view,
+    JSON.stringify({
+      session_id: "worker",
+      revision: 1,
+      windows: labels.map((label, i) => ({
+        window_id: `window-${i}`,
+        label: `${i + 1} task`,
+        layers: [
+          {
+            blocks: [{ block_id: block(i + 1), label, creator_name: "com.superlogical.terminal" }],
+          },
+        ],
+      })),
+    }),
+  );
+  writeFileSync(files.log, "");
+  rmSync(files.refuse, { force: true });
+});
+
+const renames = () =>
+  readFileSync(files.log, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line): string[] => JSON.parse(line))
+    .filter((args) => args.includes("rename"));
 
 type Entry = { type: "custom"; customType: string; data: unknown };
 
@@ -14,10 +107,17 @@ function harness() {
   const roles: unknown[] = [];
   const names: unknown[] = [];
   const messages: string[] = [];
+  const statuses: (string | undefined)[] = [];
   let entries: Entry[] = [];
   const ctx = {
     sessionManager: { getEntries: () => entries },
-    ui: { notify: (message: string) => messages.push(message) },
+    ui: {
+      notify: (message: string) => messages.push(message),
+      setStatus: (key: string, text: string | undefined) => {
+        assert.equal(key, "pi-manager");
+        statuses.push(text);
+      },
+    },
   };
   let command!: (args: string, context: typeof ctx) => Promise<void>;
   events.on("pi-stuff:role", ({ role, name }) => {
@@ -47,8 +147,12 @@ function harness() {
     names,
     tools,
     messages,
+    statuses,
     entries: () => entries,
     run: (args: string) => command(args, ctx),
+    stop: async () => {
+      for (const handler of hooks.listeners("session_shutdown")) await handler({}, ctx);
+    },
     start: async (state: Entry[] = entries) => {
       entries = state;
       for (const handler of hooks.listeners("session_start")) await handler({}, ctx);
@@ -140,4 +244,108 @@ test("a watcher failure becomes a queued event, not only a UI notice", async (t)
   assert.match(queued[0]?.id ?? "", /^collector:worker:\d+$/);
   assert.match(queued[0].content, /Worker watcher error/);
   assert.ok(app.messages.some((message) => /pi-manager:/.test(message)));
+});
+
+test("the footer shows the manager name while it is on, including the default", async (t) => {
+  const previous = process.env.REX_BLOCK;
+  delete process.env.REX_BLOCK;
+  t.after(() => {
+    if (previous !== undefined) process.env.REX_BLOCK = previous;
+  });
+  const app = harness();
+  await app.start([]);
+  await app.run("on");
+  await app.run("on project-2");
+  await app.run("off");
+  await app.run("on");
+  await app.stop();
+  assert.deepEqual(app.statuses, [
+    undefined,
+    "manager: manager",
+    "manager: project-2",
+    undefined,
+    "manager: manager",
+    undefined,
+  ]);
+});
+
+test("a rename moves the subscription, then this manager's workers, then the session", async () => {
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await app.run("rename beta");
+  assert.equal(store.rules("alpha"), undefined);
+  assert.ok(store.rules("beta"));
+  assert.deepEqual(renames(), [
+    ["--timeout", "8s", "block", "rename", "-s", "worker", block(1), tag("beta", 1, "pi", 5)],
+    ["--timeout", "8s", "block", "rename", "-s", "worker", block(3), tag("beta", 3, "codex")],
+  ]);
+  assert.equal(app.entries().at(-1)?.data, "beta");
+  assert.equal(app.names.at(-1), "beta");
+  assert.equal(app.statuses.at(-1), "manager: beta");
+  assert.match(app.messages.at(-1) ?? "", /Manager is on \(beta\)/);
+});
+
+test("when the workers cannot be listed, nothing is renamed", async () => {
+  writeFileSync(files.refuse, "view");
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await assert.rejects(app.run("rename beta"), /nothing was renamed: Rex is not running/);
+  assert.ok(store.rules("alpha"));
+  assert.equal(store.rules("beta"), undefined);
+  assert.deepEqual(renames(), []);
+  assert.equal(app.entries().at(-1)?.data, "alpha");
+  assert.equal(app.statuses.at(-1), "manager: alpha");
+});
+
+test("a refused mgrd rename changes nothing and explains how to reconnect", async () => {
+  store.setRules("beta", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await assert.rejects(app.run("rename beta"), /already has a subscription named beta/);
+  await app.run("on gamma");
+  await assert.rejects(
+    app.run("rename delta"),
+    /no subscription named gamma\. If an earlier rename already succeeded in mgrd, reconnect with \/manager on delta/,
+  );
+  assert.deepEqual(renames(), []);
+  assert.equal(app.entries().at(-1)?.data, "gamma");
+});
+
+test("workers that keep the old label are listed with the command and Rex's reason", async () => {
+  writeFileSync(files.refuse, block(3));
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await app.run("rename beta");
+  assert.ok(store.rules("beta"));
+  assert.equal(renames().length, 2);
+  assert.ok(
+    app.messages.some((message) =>
+      message.includes(
+        `block not found\nrex block rename -s worker ${block(3)} '${tag("beta", 3, "codex")}'`,
+      ),
+    ),
+  );
+  assert.equal(app.statuses.at(-1), "manager: beta");
+});
+
+test("rename needs manager mode and cannot involve the name manager yet", async () => {
+  const app = harness();
+  await app.start([]);
+  await assert.rejects(app.run("rename beta"), /Turn manager mode on/);
+  await assert.rejects(app.run("rename"), /Use \/manager/);
+  await app.run("on");
+  await assert.rejects(
+    app.run("rename beta"),
+    /local event queue and GitHub inbox belong only to manager/,
+  );
+  await app.run("on alpha");
+  await assert.rejects(app.run("rename manager"), /local event queue/);
+  await assert.rejects(app.run("rename alpha"), /already named alpha/);
+  await assert.rejects(app.run("rename Bad/Name"), /lowercase/);
+  assert.deepEqual(renames(), []);
+  assert.ok(store.rules("alpha"));
 });

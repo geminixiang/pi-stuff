@@ -219,6 +219,10 @@ export class Rex {
     return result.block_ids[0];
   }
 
+  async rename(block: string, label: string) {
+    await this.command(["block", "rename", "-s", this.session, block, label]);
+  }
+
   async close(block: string) {
     await this.command(["block", "close", "-s", this.session, block]);
   }

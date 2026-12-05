@@ -6,7 +6,7 @@ import { RuleValidationError } from "./subscription.ts";
 export { port };
 const maxBytes = 1 << 20;
 const constraintFailed = 19;
-const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules)$/;
+const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules|rename)$/;
 
 function sqliteError(error: unknown): error is Error & { code: "ERR_SQLITE_ERROR" } {
   return error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR";
@@ -129,6 +129,24 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
   const route = `${request.method} ${resource}`;
   if (route === "GET events") return pull(store, name, response);
   if (route === "POST ack") return acknowledge(store, name, request, response);
+  if (route === "POST rename") {
+    const parsed = await body(request, response, "application/json");
+    if (!parsed) return;
+    const value = parsed.value;
+    if (!value || typeof value !== "object" || !("name" in value) || typeof value.name !== "string")
+      return reply(response, 400, "name must be a string");
+    const result = store.rename(name, value.name);
+    if (result === "invalid")
+      return reply(response, 400, "names use lowercase letters, digits and hyphens");
+    if (result === "reserved")
+      return reply(
+        response,
+        400,
+        "manager cannot be renamed to or from yet: the local event queue and GitHub inbox belong only to manager",
+      );
+    if (result === "exists") return reply(response, 409, `subscription ${value.name} exists`);
+    return reply(response, result === "ok" ? 204 : 404);
+  }
   if (route === "GET rules") {
     const rules = store.rules(name);
     return rules === undefined ? reply(response, 404) : json(response, rules);
