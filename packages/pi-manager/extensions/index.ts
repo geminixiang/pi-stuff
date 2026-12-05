@@ -4,7 +4,17 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { Manager, Watcher, type Checkpoint, type Notice } from "./manager.ts";
 import { object } from "./replies.ts";
-import { blockPattern, isManagerName, kind, Rex, tabNumber, tabs, tag, type Tab } from "./rex.ts";
+import {
+  blockPattern,
+  isManagerName,
+  kind,
+  Rex,
+  RexError,
+  tabNumber,
+  tabs,
+  tag,
+  type Tab,
+} from "./rex.ts";
 import { http } from "../../pi-eventloop/extensions/mgrd.ts";
 import { listing, panePrefix, panes, type Listed, type Pane } from "./pane.ts";
 
@@ -101,9 +111,6 @@ function subscriptionList(value: unknown) {
   );
 }
 
-const rexFailure = (error: unknown): error is Error =>
-  error instanceof Error && !(error instanceof TypeError) && !(error instanceof ReferenceError);
-
 const ownBlock = () =>
   process.env.REX_BLOCK && blockPattern.test(process.env.REX_BLOCK)
     ? process.env.REX_BLOCK
@@ -138,7 +145,12 @@ export default function (pi: ExtensionAPI) {
       }
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      ctx.ui.notify(`pi-manager: could not label this pane: ${error.message}`, "warning");
+      ctx.ui.notify(
+        next
+          ? `pi-manager: could not label this pane: ${error.message}`
+          : `pi-manager: could not restore this pane's label: ${error.message}. Run /manager off again to retry.`,
+        "warning",
+      );
     }
   }
 
@@ -147,7 +159,7 @@ export default function (pi: ExtensionAPI) {
     try {
       found = await panes(rex);
     } catch (error) {
-      if (!rexFailure(error)) throw error;
+      if (!(error instanceof RexError)) throw error;
       ctx.ui.notify(
         `Could not check whether another pane has manager ${target} on: ${error.message}`,
         "warning",
@@ -205,6 +217,13 @@ export default function (pi: ExtensionAPI) {
       ctx.ui.notify(
         `Could not check whether a pane has ${picked.name} on; run /manager again later.`,
         "warning",
+      );
+      return;
+    }
+    if (!picked.panes.length && picked.name === name) {
+      ctx.ui.notify(
+        `This pane has ${picked.name} on but its label is missing. Run /manager on ${picked.name} again in this pane to restore it.`,
+        "info",
       );
       return;
     }

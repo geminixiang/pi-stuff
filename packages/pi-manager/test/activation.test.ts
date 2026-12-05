@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { createIngress } from "../../mgrd/src/ingress.ts";
 import { openStore } from "../../mgrd/src/store.ts";
-import { tag } from "../extensions/rex.ts";
+import { Rex, tag, type View } from "../extensions/rex.ts";
 
 const store = openStore(":memory:");
 const server = createIngress(store);
@@ -48,6 +48,7 @@ if (args.includes("session.view")) {
   const own = ${JSON.stringify(dir)} + "/view-" + args[args.indexOf("-s") + 1] + ".json";
   process.stdout.write(readFileSync(existsSync(own) ? own : ${JSON.stringify(files.view)}));
 } else if (args.includes("ls")) {
+  if (refused === "ls") { process.stdout.write("not json"); process.exit(0); }
   process.stdout.write(readFileSync(${JSON.stringify(files.sessions)}));
 } else if (args.includes("inspect")) {
   process.stdout.write(readFileSync(${JSON.stringify(files.inspect)}));
@@ -568,6 +569,57 @@ test("when Rex cannot list panes, on and rename say the name check was skipped",
       /Could not check whether another pane has manager alpha on: Rex is not running/.test(message),
     ),
   );
+  await assert.rejects(app.run("rename beta"), /nothing was renamed: Rex is not running/);
+  assert.equal(
+    app.messages.filter((message) =>
+      /Could not check whether another pane has manager beta on/.test(message),
+    ).length,
+    1,
+  );
+  assert.ok(store.rules("alpha"));
+});
+
+test("an invalid Rex session list skips the name check, and the rename still goes ahead", async () => {
+  writeFileSync(files.refuse, "ls");
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await app.run("rename beta");
+  assert.ok(
+    app.messages.some((message) =>
+      /Could not check whether another pane has manager beta on: Rex sent invalid JSON/.test(
+        message,
+      ),
+    ),
+  );
+  assert.ok(store.rules("beta"));
+  assert.equal(app.entries().at(-1)?.data, "beta");
+});
+
+test("a local error while reading valid Rex panes stops the rename before anything changes", async (t) => {
+  managerPanes([[50, "beta"]]);
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  const snapshot = Rex.prototype.snapshot;
+  t.mock.method(Rex.prototype, "snapshot", async function (this: Rex): Promise<View> {
+    const view = await snapshot.call(this);
+    if (this.session !== "manager") return view;
+    return {
+      ...view,
+      windows: view.windows.map((window) => ({
+        ...window,
+        get layers(): View["windows"][number]["layers"] {
+          throw new Error("local pane invariant");
+        },
+      })),
+    };
+  });
+  await assert.rejects(app.run("rename beta"), /local pane invariant/);
+  assert.ok(store.rules("alpha"));
+  assert.equal(store.rules("beta"), undefined);
+  assert.equal(app.entries().at(-1)?.data, "alpha");
+  assert.deepEqual(renames(), []);
 });
 
 test("turning the same name on again restores a label Rex refused or lost", async (t) => {
