@@ -69,7 +69,7 @@ async function relabel(rex: Rex, owned: Tab[], to: string) {
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       failed.push(
-        `rex block rename -s ${rex.session} ${tab.blockId} '${label}'  # ${error.message.replace(/\s+/g, " ")}`,
+        `${error.message.replace(/\s+/g, " ")}\nrex block rename -s ${rex.session} ${tab.blockId} '${label}'`,
       );
     }
   }
@@ -137,6 +137,11 @@ export default function (pi: ExtensionAPI) {
         }
         await renameSubscription(from, requested);
         await controls?.stop();
+        try {
+          owned = tabs(await rex.snapshot(), from);
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+        }
         const failed = await relabel(rex, owned, requested);
         pi.appendEntry(managerKey, requested);
         await apply(requested, ctx);

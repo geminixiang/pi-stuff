@@ -15,15 +15,18 @@ const server = createIngress(store);
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const address = server.address();
 assert.ok(address && typeof address === "object");
+let redirected = 0;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const result = nextResolve(specifier, context);
+    if (result.url.endsWith("/mgrd/src/port.ts")) redirected++;
     return result.url.endsWith("/mgrd/src/port.ts")
       ? { url: `data:text/javascript,export const port = ${address.port};`, shortCircuit: true }
       : result;
   },
 });
 const { default: activate } = await import("../extensions/index.ts");
+assert.ok(redirected > 0, "the test mgrd port hook did not apply");
 
 const dir = mkdtempSync(join(tmpdir(), "pi-manager-rename-"));
 const files = {
@@ -322,7 +325,7 @@ test("workers that keep the old label are listed with the command and Rex's reas
   assert.ok(
     app.messages.some((message) =>
       message.includes(
-        `rex block rename -s worker ${block(3)} '${tag("beta", 3, "codex")}'  # block not found`,
+        `block not found\nrex block rename -s worker ${block(3)} '${tag("beta", 3, "codex")}'`,
       ),
     ),
   );

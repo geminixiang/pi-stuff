@@ -687,7 +687,7 @@ test("a failed rename transaction answers 500 and leaves every table unchanged",
 test("a long poll on the old name ends as soon as the subscription is renamed", async (t) => {
   const { fresh, url, rename } = await serve(t);
   fresh.setRules("area", [fallback]);
-  const waiting = fetch(`${url}/area/events`);
+  const waiting = fetch(`${url}/area/events`, { signal: AbortSignal.timeout(5000) });
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal((await rename("area", { name: "field" })).status, 204);
   assert.equal((await waiting).status, 404);
