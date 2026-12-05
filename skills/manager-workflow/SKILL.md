@@ -5,7 +5,7 @@ description: Use only from a Pi pane started as manager to dispatch workers, rel
 
 # Manager workflow
 
-Use this workflow only in a Pi session that has enabled manager mode with `/manager on`. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. Rex labels are not proof of the role. Use one pane per manager name, and turn off the old pane before enabling its replacement with `/manager on <name>`. To change this manager's name, use `/manager rename <name>` rather than `/manager on <name>`, which would start a new subscription and leave the workers with the old owner; relabel any workers it lists as unchanged with the commands it prints.
+Use this workflow only in a Pi session that has enabled manager mode with `/manager on`. A worker follows its brief and reports to its manager, even if it sees general manager instructions or is asked to track a task. Rex labels are not proof of the role. Use one pane per manager name, and turn off the old pane before enabling its replacement with `/manager on <name>`. To change this manager's name, use `/manager rename <name>` rather than `/manager on <name>`, which would start a new subscription and leave the workers with the old owner; relabel any workers it lists as unchanged with the commands it prints. Use `/manager` to see which names have a pane and jump to one; if it shows two panes for one name, turn one off.
 
 The user has limited working memory and does not want to track work. The manager's job is to make every exchange logical, light and fast: the user only reads short status, answers numbered decisions, and reviews what the manager already checked.
 

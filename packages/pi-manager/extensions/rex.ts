@@ -219,6 +219,26 @@ export class Rex {
     return result.block_ids[0];
   }
 
+  async sessions() {
+    const result = await this.json(
+      Type.Object({ sessions: Type.Array(Type.Object({ session_id: Type.String() })) }),
+      ["session", "ls", "--json"],
+    );
+    return result.sessions.map(({ session_id }) => session_id);
+  }
+
+  async inspect(block: string) {
+    const result = await this.json(
+      Type.Object({ session_id: Type.String(), block: Type.Object({ label: Type.String() }) }),
+      ["block", "inspect", "--json", block],
+    );
+    return { session: result.session_id, label: result.block.label };
+  }
+
+  async focus(block: string) {
+    await this.command(["block", "focus", "-s", this.session, block]);
+  }
+
   async rename(block: string, label: string) {
     await this.command(["block", "rename", "-s", this.session, block, label]);
   }
