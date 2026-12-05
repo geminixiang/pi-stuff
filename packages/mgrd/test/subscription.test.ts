@@ -594,7 +594,9 @@ test("a rename moves rules, cursor, classifications and turns in one step", asyn
     ingress.close();
     fresh.close();
   });
-  const url = `http://127.0.0.1:${(ingress.address() as AddressInfo).port}/subscriptions`;
+  const address = ingress.address();
+  assert.ok(address && typeof address === "object");
+  const url = `http://127.0.0.1:${address.port}/subscriptions`;
   const rename = (from: string, body: unknown) =>
     fetch(`${url}/${from}/rename`, {
       method: "POST",
