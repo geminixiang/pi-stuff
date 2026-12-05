@@ -1,6 +1,6 @@
 # pi-eventloop
 
-The manager processes background events while it is idle instead of waiting for a human prompt to flush a digest. Activate the loop for the current Pi session with `/manager on`. This is a session setting, not a launch role or a Rex label; see [pi-manager](../pi-manager) for the role boundary.
+The manager processes background events while it is idle instead of waiting for a human prompt to flush a digest. Activate the loop for the current Pi session with `/manager on <name>`. This is a session setting, not a launch role or a Rex label; see [pi-manager](../pi-manager) for the role boundary.
 
 The local queue survives reloads and process exits. Unacknowledged work becomes eligible again after a delay without blocking ready events. An interrupted batch is replayed, so actions with external effects must be idempotent by event ID. The journal assumes one manager consumer and retains acknowledged records. The model acknowledges handled IDs explicitly. Acknowledgement records delivery, not the correctness of a decision.
 

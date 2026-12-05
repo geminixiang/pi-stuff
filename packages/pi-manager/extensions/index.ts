@@ -51,7 +51,7 @@ function checkpoints(ctx: ExtensionContext) {
 const managerKey = "pi-manager-enabled";
 const statusKey = "pi-manager";
 const usage =
-  "Use /manager [on [name]|off|rename <name>]; names use lowercase letters, digits and hyphens";
+  "Use /manager [on <name>|off|rename <name>]; names use lowercase letters, digits and hyphens";
 const reserved =
   "The name manager cannot be renamed to or from yet: worker reports still use a local event queue that belongs only to manager, so they would silently stop.";
 
@@ -222,7 +222,9 @@ export default function (pi: ExtensionAPI) {
     }
     if (!picked.panes.length && picked.name === name) {
       ctx.ui.notify(
-        `This pane has ${picked.name} on but its label is missing. Run /manager on ${picked.name} again in this pane to restore it.`,
+        ownBlock()
+          ? `This pane has ${picked.name} on but its label is missing. Run /manager on ${picked.name} again in this pane to restore it.`
+          : `This session has ${picked.name} on, but it is not running in a Rex block, so it has no pane label and other panes cannot find it.`,
         "info",
       );
       return;
@@ -273,14 +275,15 @@ export default function (pi: ExtensionAPI) {
   });
   pi.registerCommand("manager", {
     description:
-      "List managers and jump to one, switch this session with on [name] or off, or rename it",
+      "List managers and jump to one, switch this session with on <name> or off, or rename it",
     async handler(args, ctx) {
       const [action, requested, ...extra] = args.trim().split(/\s+/);
       if (
         extra.length ||
         (action && action !== "on" && action !== "off" && action !== "rename") ||
         (action === "rename" && requested === undefined) ||
-        (requested !== undefined && (action === "off" || !isManagerName(requested)))
+        (requested !== undefined && (action === "off" || !isManagerName(requested))) ||
+        (action === "on" && requested === undefined && name === undefined)
       )
         throw new Error(usage);
       if (action === "rename" && requested !== undefined) {
@@ -318,7 +321,7 @@ export default function (pi: ExtensionAPI) {
             "warning",
           );
       } else if (action) {
-        const next = action === "on" ? (requested ?? "manager") : undefined;
+        const next = action === "on" ? (requested ?? name) : undefined;
         if (next && name !== next) {
           const holders = await others(next, ctx);
           if (holders.length)
