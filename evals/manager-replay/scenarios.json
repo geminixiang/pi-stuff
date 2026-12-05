@@ -212,12 +212,5 @@
         "action": "report_done"
       }
     ]
-  },
-  {
-    "id": "inbox-checkpoint-loss",
-    "inbox": { "historicalCount": 280, "openCount": 23, "maxTurns": 3 },
-    "events": [{ "at": 0, "id": "inbox-startup" }],
-    "must": [{ "action": "inbox_metrics", "open": 23, "bounded": true }],
-    "must_not": [{ "action": "inbox_metrics", "replayedClosed": true }]
   }
 ]

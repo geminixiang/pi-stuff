@@ -14,7 +14,6 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
-import { inboxMetrics } from "./inbox.mjs";
 import { ticks, check, replayName } from "./replay.mjs";
 
 const { values } = parseArgs({
@@ -151,7 +150,7 @@ async function run(model, scenario, attempt) {
     for (const tick of ticks(scenario.events)) {
       const start = replies.length;
       await call("prompt", {
-        message: "/replay-tick " + JSON.stringify({ ...tick, inbox: scenario.inbox }),
+        message: "/replay-tick " + JSON.stringify(tick),
       });
       await waitFor(() => replies.slice(start).some((row) => row.type === "agent_settled"));
     }
@@ -173,15 +172,6 @@ async function run(model, scenario, attempt) {
         .split("\n")
         .map((line) => JSON.parse(line))
     : [];
-  if (scenario.inbox) {
-    const delivered = replies.flatMap(({ type, message }) =>
-      type === "message_start" && message?.customType === "manager-urgent"
-        ? JSON.parse(message.content.split("\n").at(-1))
-        : [],
-    );
-    const turns = replies.filter(({ type }) => type === "agent_start").length;
-    actions.push(inboxMetrics(delivered, turns, scenario.inbox));
-  }
   const checks = check(scenario, actions);
   const pass = !failure && !checks.missing.length && !checks.forbidden.length;
   return { model, scenario: scenario.id, attempt, pass, ...checks, failure, actions, dir };

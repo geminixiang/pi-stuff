@@ -12,7 +12,7 @@ pi install git:github.com/geminixiang/pi-stuff
 
 Run `pi config` to turn individual resources off. Each package with an npm badge in the table below can also be installed on its own, for example `pi install npm:@geminixiang/pi-simplify`. Remove the standalone entry when you switch to the suite, so tools are not registered twice.
 
-`pi install` loads only the Pi extensions and skills. `mgrd` and `beeper-bridge` are long-running processes outside Pi: set them up with launchd as described in their own READMEs, and run them on only one machine per user.
+`pi install` loads only the Pi extensions and skills. `mgrd`, `beeper-bridge` and `github-bridge` are long-running processes outside Pi: set them up with launchd as described in their own READMEs, and run them on only one machine per user.
 
 Shared skills in [`skills/`](skills): `evidence-chain`, `manager-workflow`, `pr`, `rigor-mode`, `taiwan-patent`, `ui-evidence`, `upstream-pr`.
 
@@ -34,6 +34,7 @@ Shared skills in [`skills/`](skills): `evidence-chain`, `manager-workflow`, `pr`
 | [`@geminixiang/pi-state`](packages/pi-state)                         | 0.0.0 (private)                                                                                                                 | Internal state-directory migration shared by `pi-bg-bash` and `pi-tasks`.                            |
 | [`@geminixiang/mgrd`](packages/mgrd)                                 | 0.1.0 (private)                                                                                                                 | Standalone local CloudEvents ingress and event store for the manager.                                |
 | [`@geminixiang/beeper-bridge`](packages/beeper-bridge)               | 0.1.0 (private)                                                                                                                 | Standalone process that bridges Beeper Desktop messages into `mgrd`.                                 |
+| [`@geminixiang/github-bridge`](packages/github-bridge)               | 0.1.0 (private)                                                                                                                 | Standalone process that bridges GitHub notifications into `mgrd`.                                    |
 
 The standalone `@geminixiang/pi-code-smell` package is intentionally not part of this repository. Its functionality remains available through `@geminixiang/pi-simplify`.
 
