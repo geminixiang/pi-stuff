@@ -585,3 +585,69 @@ test("the store refuses a newer database without changing it", (t) => {
   assert.deepEqual(future.prepare("SELECT name FROM sqlite_schema").all(), []);
   assert.equal(future.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
 });
+
+test("a rename moves rules, cursor, classifications and turns in one step", async (t) => {
+  const fresh = openStore(":memory:");
+  const ingress = createIngress(fresh);
+  await new Promise<void>((resolve) => ingress.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    ingress.close();
+    fresh.close();
+  });
+  const url = `http://127.0.0.1:${(ingress.address() as AddressInfo).port}/subscriptions`;
+  const rename = (from: string, body: unknown) =>
+    fetch(`${url}/${from}/rename`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  fresh.setRules("area", [fallback]);
+  fresh.setRules("taken", [fallback]);
+  fresh.add(JSON.stringify(message("a")));
+  fresh.add(JSON.stringify(message("b")));
+  assert.equal(fresh.pending("area")?.length, 2);
+  assert.equal(fresh.ack("area", 1, { mode: "turn", events: 1 }), "ok");
+  const owners = (table: string) =>
+    fresh.db
+      .prepare(`SELECT DISTINCT subscription FROM ${table}`)
+      .all()
+      .map(({ subscription }) => subscription);
+
+  assert.equal((await rename("area", { name: "taken" })).status, 409);
+  assert.equal((await rename("missing", { name: "other" })).status, 404);
+  assert.equal((await rename("area", { name: "Bad/Name" })).status, 400);
+  assert.equal((await rename("area", { name: 7 })).status, 400);
+  assert.deepEqual(fresh.rules("area"), [fallback]);
+  assert.deepEqual(owners("turns"), ["area"]);
+
+  assert.equal((await rename("area", { name: "field" })).status, 204);
+  assert.equal(fresh.rules("area"), undefined);
+  assert.deepEqual(fresh.rules("field"), [fallback]);
+  assert.deepEqual(owners("classified"), ["field"]);
+  assert.deepEqual(owners("turns"), ["field"]);
+  assert.deepEqual(
+    fresh.pending("field")?.map(({ event }) => event.id),
+    ["b"],
+  );
+  assert.equal(fresh.pending("area"), undefined);
+});
+
+test("a failed rename leaves every table unchanged", (t) => {
+  const fresh = openStore(":memory:");
+  t.after(() => fresh.close());
+  fresh.setRules("area", [fallback]);
+  fresh.add(JSON.stringify(message("a")));
+  fresh.pending("area");
+  fresh.db.exec(`
+    CREATE TRIGGER stop_rename BEFORE UPDATE ON turns
+    BEGIN SELECT raise(ABORT, 'turn rename failed'); END;
+  `);
+  assert.equal(fresh.ack("area", 1, { mode: "turn", events: 1 }), "ok");
+  assert.throws(() => fresh.rename("area", "field"), /turn rename failed/);
+  assert.deepEqual(fresh.rules("area"), [fallback]);
+  assert.equal(fresh.rules("field"), undefined);
+  assert.equal(
+    fresh.db.prepare("SELECT count(*) AS n FROM classified WHERE subscription = 'area'").get()?.n,
+    1,
+  );
+});

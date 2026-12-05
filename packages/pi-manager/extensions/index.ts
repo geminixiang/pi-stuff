@@ -4,7 +4,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { Manager, Watcher, type Checkpoint, type Notice } from "./manager.ts";
 import { object } from "./replies.ts";
-import { blockPattern, isManagerName, kind, Rex, tabNumber } from "./rex.ts";
+import { blockPattern, isManagerName, kind, Rex, tabNumber, tabs, tag } from "./rex.ts";
+import { http, type Transport } from "../../pi-eventloop/extensions/mgrd.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
 const tab = Type.Object({ n: tabNumber });
@@ -37,14 +38,46 @@ function checkpoints(ctx: ExtensionContext) {
 }
 
 const managerKey = "pi-manager-enabled";
+const statusKey = "pi-manager";
+const usage =
+  "Use /manager [on [name]|off|rename <name>]; names use lowercase letters, digits and hyphens";
+const reserved =
+  "The name manager cannot be renamed to or from yet: the local event queue and GitHub inbox belong only to manager, so its GitHub notices and worker reports would silently stop.";
 
-export default function (pi: ExtensionAPI) {
+async function renameSubscription(transport: Transport, from: string, to: string) {
+  const response = await transport(
+    "POST",
+    `/subscriptions/${encodeURIComponent(from)}/rename`,
+    AbortSignal.timeout(10_000),
+    JSON.stringify({ name: to }),
+  );
+  if (response.status === 204) return;
+  if (response.status === 404) throw new Error(`mgrd has no subscription named ${from}`);
+  if (response.status === 409) throw new Error(`mgrd already has a subscription named ${to}`);
+  throw new Error(`mgrd answered ${response.status}${response.body ? `: ${response.body}` : ""}`);
+}
+
+async function relabel(rex: Rex, from: string, to: string) {
+  const failed: string[] = [];
+  for (const tab of tabs(await rex.snapshot(), from)) {
+    const label = tag(to, tab.n, tab.kind, tab.taskId);
+    try {
+      await rex.rename(tab.blockId, label);
+    } catch {
+      failed.push(`rex block rename -s ${rex.session} ${tab.blockId} '${label}'`);
+    }
+  }
+  return failed;
+}
+
+export default function (pi: ExtensionAPI, transport: Transport = http, rex = new Rex("worker")) {
   let name: string | undefined;
   let controls: ReturnType<typeof registerManager> | undefined;
 
   async function apply(next: string | undefined, ctx: ExtensionContext) {
     await controls?.stop();
     name = next;
+    ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
     const stopping: Promise<unknown>[] = [];
     pi.events.emit("pi-stuff:role", {
       role: next ? "manager" : undefined,
@@ -53,7 +86,7 @@ export default function (pi: ExtensionAPI) {
     });
     if (next && process.env.REX_BLOCK && blockPattern.test(process.env.REX_BLOCK)) {
       controls ??= registerManager(pi);
-      controls.start(ctx, new Manager(new Rex("worker"), next));
+      controls.start(ctx, new Manager(rex, next));
     }
     await Promise.all(stopping);
   }
@@ -65,23 +98,45 @@ export default function (pi: ExtensionAPI) {
     const saved = entry?.type === "custom" ? entry.data : undefined;
     await apply(saved === true ? "manager" : isManagerName(saved) ? saved : undefined, ctx);
   });
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (_event, ctx) => {
     name = undefined;
+    ctx.ui.setStatus(statusKey, undefined);
     await controls?.stop();
   });
   pi.registerCommand("manager", {
-    description: "Show manager status or switch this session with on [name] or off",
+    description: "Show manager status, switch this session with on [name] or off, or rename it",
     async handler(args, ctx) {
       const [action, requested, ...extra] = args.trim().split(/\s+/);
       if (
         extra.length ||
-        (action && action !== "on" && action !== "off") ||
-        (requested !== undefined && (action !== "on" || !isManagerName(requested)))
+        (action && action !== "on" && action !== "off" && action !== "rename") ||
+        (action === "rename" && requested === undefined) ||
+        (requested !== undefined && (action === "off" || !isManagerName(requested)))
       )
-        throw new Error(
-          "Use /manager [on [name]|off]; names use lowercase letters, digits and hyphens",
-        );
-      if (action) {
+        throw new Error(usage);
+      if (action === "rename" && requested !== undefined) {
+        const from = name;
+        if (!from) throw new Error("Turn manager mode on before renaming it");
+        if (from === requested) throw new Error(`Manager is already named ${from}`);
+        if (from === "manager" || requested === "manager") throw new Error(reserved);
+        await renameSubscription(transport, from, requested);
+        await controls?.stop();
+        let failed: string[];
+        try {
+          failed = await relabel(rex, from, requested);
+        } catch (error) {
+          failed = [
+            `Could not list workers (${error instanceof Error ? error.message : "Rex failed"}); relabel each worker owned by ${from} with rex block rename.`,
+          ];
+        }
+        pi.appendEntry(managerKey, requested);
+        await apply(requested, ctx);
+        if (failed.length)
+          ctx.ui.notify(
+            `Renamed ${from} to ${requested}, but these workers still belong to ${from}:\n${failed.join("\n")}`,
+            "warning",
+          );
+      } else if (action) {
         const next = action === "on" ? (requested ?? "manager") : undefined;
         if (name !== next) {
           pi.appendEntry(managerKey, next ?? false);

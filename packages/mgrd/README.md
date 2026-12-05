@@ -21,6 +21,8 @@ Create or change rules only through `PUT /subscriptions/<name>/rules`, which val
 
 `turns` and `daily` are proxies for interruptions, not proof that the user was looking. Rule updates never replay events at or behind the cursor; undelivered events ahead of it use the rules in effect when they are delivered, including a previously scanned batch tail or events queued while the subscriber was offline. Unacknowledged deliveries keep their original level on retry. A valid acknowledgement can be retried and counts a turn or steer only when it advances the cursor. An acknowledgement rejected with 400 is an operational error, not a transient failure to retry. To find overlapping urgent routing, look for the same event marked urgent under multiple names in `classified`.
 
+Renaming a subscription moves its rules, cursor, classifications and turns to the new name in one transaction. The CloudEvents Subscriptions API treats a subscription ID as immutable, so this is an action under the subscription, like `ack`, rather than an update of the resource.
+
 ## Known limits
 
 - Use one session per subscriber name. Two active sessions using the same name can both receive the same event and independently open a turn, even though only the first acknowledgement counts toward the metric.
