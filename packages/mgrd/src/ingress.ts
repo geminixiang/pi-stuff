@@ -121,6 +121,8 @@ async function acknowledge(
 }
 
 async function handle(store: Store, request: IncomingMessage, response: ServerResponse) {
+  if (request.url === "/subscriptions")
+    return request.method === "GET" ? json(response, store.subscriptions()) : reply(response, 405);
   if (request.url === "/events")
     return request.method === "POST" ? ingest(store, request, response) : reply(response, 405);
   const match = subscriptionPath.exec(request.url ?? "");

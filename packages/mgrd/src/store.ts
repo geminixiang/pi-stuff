@@ -63,6 +63,9 @@ function statements(db: DatabaseSync) {
   const latest = db.prepare("SELECT coalesce(max(seq), 0) AS seq FROM events");
   const advance = db.prepare("UPDATE subscription SET cursor = ? WHERE name = ? AND cursor < ?");
   const readRules = db.prepare("SELECT rules FROM subscription WHERE name = ?");
+  const listAll = db.prepare(
+    "SELECT name, cursor, (SELECT count(*) FROM events WHERE seq > cursor) AS backlog FROM subscription ORDER BY name",
+  );
   const record = db.prepare(
     "INSERT INTO classified (subscription, seq, level, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
   );
@@ -162,6 +165,15 @@ function statements(db: DatabaseSync) {
         if (db.isTransaction) db.exec("ROLLBACK");
         throw error;
       }
+    },
+    subscriptions() {
+      return listAll
+        .all()
+        .flatMap(({ name, cursor, backlog }) =>
+          typeof name === "string" && typeof cursor === "number" && typeof backlog === "number"
+            ? [{ name, cursor, backlog }]
+            : [],
+        );
     },
     rules: rulesOf,
     setRules(name: string, value: unknown) {

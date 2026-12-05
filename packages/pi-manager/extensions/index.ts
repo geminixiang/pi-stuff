@@ -4,8 +4,19 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { Manager, Watcher, type Checkpoint, type Notice } from "./manager.ts";
 import { object } from "./replies.ts";
-import { blockPattern, isManagerName, kind, Rex, tabNumber, tabs, tag, type Tab } from "./rex.ts";
+import {
+  blockPattern,
+  isManagerName,
+  kind,
+  Rex,
+  RexError,
+  tabNumber,
+  tabs,
+  tag,
+  type Tab,
+} from "./rex.ts";
 import { http } from "../../pi-eventloop/extensions/mgrd.ts";
+import { listing, panePrefix, panes, type Listed, type Pane } from "./pane.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
 const tab = Type.Object({ n: tabNumber });
@@ -44,7 +55,14 @@ const usage =
 const reserved =
   "The name manager cannot be renamed to or from yet: the local event queue and GitHub inbox belong only to manager, so its GitHub notices and worker reports would silently stop.";
 
-async function renameSubscription(from: string, to: string) {
+function moves(rex: Rex, owned: Tab[], to: string) {
+  return owned.map(
+    (tab) =>
+      `rex block rename -s ${rex.session} ${tab.blockId} '${tag(to, tab.n, tab.kind, tab.taskId)}'`,
+  );
+}
+
+async function renameSubscription(rex: Rex, owned: Tab[], from: string, to: string) {
   const response = await http(
     "POST",
     `/subscriptions/${encodeURIComponent(from)}/rename`,
@@ -54,7 +72,10 @@ async function renameSubscription(from: string, to: string) {
   if (response.status === 204) return;
   if (response.status === 404)
     throw new Error(
-      `mgrd has no subscription named ${from}. If an earlier rename already succeeded in mgrd, reconnect with /manager on ${to}`,
+      [
+        `mgrd has no subscription named ${from}. If an earlier rename already succeeded in mgrd, reconnect with /manager on ${to}${owned.length ? `, then move its workers to ${to}:` : ""}`,
+        ...moves(rex, owned, to),
+      ].join("\n"),
     );
   if (response.status === 409) throw new Error(`mgrd already has a subscription named ${to}`);
   throw new Error(`mgrd answered ${response.status}${response.body ? `: ${response.body}` : ""}`);
@@ -76,15 +97,154 @@ async function relabel(rex: Rex, owned: Tab[], to: string) {
   return failed;
 }
 
+function subscriptionList(value: unknown) {
+  if (!Array.isArray(value)) throw new Error("mgrd sent an unexpected subscription list");
+  return value.flatMap((entry: unknown) =>
+    entry &&
+    typeof entry === "object" &&
+    "name" in entry &&
+    typeof entry.name === "string" &&
+    "backlog" in entry &&
+    typeof entry.backlog === "number"
+      ? [{ name: entry.name, backlog: entry.backlog }]
+      : [],
+  );
+}
+
+const ownBlock = () =>
+  process.env.REX_BLOCK && blockPattern.test(process.env.REX_BLOCK)
+    ? process.env.REX_BLOCK
+    : undefined;
+
+function sameName(count: number, name: string) {
+  return `${count} panes have manager ${name} on. Two panes with one name interrupt each other and compete for the same queue and workers; turn all but one off.`;
+}
+
 export default function (pi: ExtensionAPI) {
   const rex = new Rex("worker");
   let name: string | undefined;
   let controls: ReturnType<typeof registerManager> | undefined;
+  let pane: { block: string; rex: Rex; original: string } | undefined;
+
+  async function label(next: string | undefined, ctx: ExtensionContext) {
+    const block = ownBlock();
+    try {
+      if (next && block) {
+        if (pane?.block !== block) {
+          const current = await rex.inspect(block);
+          pane = {
+            block,
+            rex: new Rex(current.session),
+            original: current.label.startsWith(panePrefix) ? "" : current.label,
+          };
+        }
+        await pane.rex.rename(block, `${panePrefix}${next}`);
+      } else if (!next && pane) {
+        await pane.rex.rename(pane.block, pane.original);
+        pane = undefined;
+      }
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      ctx.ui.notify(
+        next
+          ? `pi-manager: could not label this pane: ${error.message}`
+          : `pi-manager: could not restore this pane's label: ${error.message}. Run /manager off again to retry.`,
+        "warning",
+      );
+    }
+  }
+
+  async function others(target: string, ctx: ExtensionContext) {
+    let found: Pane[];
+    try {
+      found = await panes(rex);
+    } catch (error) {
+      if (!(error instanceof RexError)) throw error;
+      ctx.ui.notify(
+        `Could not check whether another pane has manager ${target} on: ${error.message}`,
+        "warning",
+      );
+      return [];
+    }
+    return found.filter((each) => each.name === target && each.blockId !== ownBlock());
+  }
+
+  async function list(ctx: ExtensionContext) {
+    const state = name ? `Manager is on (${name}) in this pane.` : "Manager is off in this pane.";
+    let subscriptions: { name: string; backlog: number }[];
+    try {
+      const response = await http("GET", "/subscriptions", AbortSignal.timeout(10_000));
+      if (response.status === 404)
+        throw new Error("mgrd answered 404; restart mgrd so it can list subscriptions");
+      if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
+      subscriptions = subscriptionList(JSON.parse(response.body));
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      ctx.ui.notify(`${state} Could not list managers: ${error.message}`, "warning");
+      return;
+    }
+    let found: Pane[] | undefined;
+    let unknown = "";
+    try {
+      found = await panes(rex);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      unknown = ` Panes are unknown: ${error.message}`;
+    }
+    const entries = listing(subscriptions, found ?? []);
+    const describe = (entry: Listed) =>
+      [
+        `${entry.name}${entry.name === name ? " (this pane)" : ""}`,
+        entry.backlog === undefined ? "no subscription" : `backlog ${entry.backlog}`,
+        found === undefined
+          ? "pane unknown"
+          : entry.panes.length === 0
+            ? "no pane"
+            : entry.panes.length === 1
+              ? "1 pane"
+              : `${entry.panes.length} panes, same name`,
+      ].join(" · ");
+    const lines = entries.map(describe);
+    const title = `${state}${unknown}`;
+    if (!ctx.hasUI) {
+      ctx.ui.notify([title, ...lines].join("\n"), "info");
+      return;
+    }
+    const choice = await ctx.ui.select(title, lines);
+    const picked = choice === undefined ? undefined : entries[lines.indexOf(choice)];
+    if (!picked) return;
+    if (found === undefined) {
+      ctx.ui.notify(
+        `Could not check whether a pane has ${picked.name} on; run /manager again later.`,
+        "warning",
+      );
+      return;
+    }
+    if (!picked.panes.length && picked.name === name) {
+      ctx.ui.notify(
+        `This pane has ${picked.name} on but its label is missing. Run /manager on ${picked.name} again in this pane to restore it.`,
+        "info",
+      );
+      return;
+    }
+    if (!picked.panes.length) {
+      ctx.ui.notify(
+        `No pane has ${picked.name} on. To take it over, run /manager on ${picked.name} in a pane.`,
+        "info",
+      );
+      return;
+    }
+    if (picked.panes.length > 1)
+      ctx.ui.notify(sameName(picked.panes.length, picked.name), "warning");
+    const target = picked.panes.find((each) => each.blockId !== ownBlock()) ?? picked.panes[0];
+    await new Rex(target.session).focus(target.blockId);
+  }
 
   async function apply(next: string | undefined, ctx: ExtensionContext) {
     await controls?.stop();
     name = next;
     ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
+    await label(next, ctx);
     const stopping: Promise<unknown>[] = [];
     pi.events.emit("pi-stuff:role", {
       role: next ? "manager" : undefined,
@@ -108,10 +268,12 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async (_event, ctx) => {
     name = undefined;
     ctx.ui.setStatus(statusKey, undefined);
+    await label(undefined, ctx);
     await controls?.stop();
   });
   pi.registerCommand("manager", {
-    description: "Show manager status, switch this session with on [name] or off, or rename it",
+    description:
+      "List managers and jump to one, switch this session with on [name] or off, or rename it",
     async handler(args, ctx) {
       const [action, requested, ...extra] = args.trim().split(/\s+/);
       if (
@@ -126,6 +288,11 @@ export default function (pi: ExtensionAPI) {
         if (!from) throw new Error("Turn manager mode on before renaming it");
         if (from === requested) throw new Error(`Manager is already named ${from}`);
         if (from === "manager" || requested === "manager") throw new Error(reserved);
+        const holders = await others(requested, ctx);
+        if (holders.length)
+          throw new Error(
+            `Another pane already has manager ${requested} on; nothing was renamed. ${sameName(holders.length + 1, requested)}`,
+          );
         let owned: Tab[];
         try {
           owned = tabs(await rex.snapshot(), from);
@@ -135,7 +302,7 @@ export default function (pi: ExtensionAPI) {
             `Could not list the workers owned by ${from}; nothing was renamed: ${error.message}`,
           );
         }
-        await renameSubscription(from, requested);
+        await renameSubscription(rex, owned, from, requested);
         await controls?.stop();
         try {
           owned = tabs(await rex.snapshot(), from);
@@ -152,13 +319,25 @@ export default function (pi: ExtensionAPI) {
           );
       } else if (action) {
         const next = action === "on" ? (requested ?? "manager") : undefined;
+        if (next && name !== next) {
+          const holders = await others(next, ctx);
+          if (holders.length)
+            ctx.ui.notify(
+              `Another pane already has manager ${next} on. ${sameName(holders.length + 1, next)}`,
+              "warning",
+            );
+        }
         if (name !== next) {
           pi.appendEntry(managerKey, next ?? false);
           await apply(next, ctx);
         } else if (next) {
+          await label(next, ctx);
           pi.events.emit("pi-stuff:role", { role: "manager", name: next });
+        } else {
+          await label(undefined, ctx);
         }
       }
+      if (!action) return list(ctx);
       ctx.ui.notify(
         name ? `Manager is on (${name}) in this session.` : "Manager is off in this session.",
         "info",

@@ -692,3 +692,20 @@ test("a long poll on the old name ends as soon as the subscription is renamed", 
   assert.equal((await rename("area", { name: "field" })).status, 204);
   assert.equal((await waiting).status, 404);
 });
+
+test("the subscription list shows each name, cursor and backlog without changing them", async (t) => {
+  const { fresh, url, snapshot } = await serve(t);
+  fresh.setRules("area", [fallback]);
+  for (const id of ["a", "b", "c"]) fresh.add(JSON.stringify(message(id)));
+  fresh.pending("area");
+  assert.equal(fresh.ack("area", 2), "ok");
+  const before = snapshot();
+  const response = await fetch(url);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), [
+    { name: "area", cursor: 2, backlog: 1 },
+    { name: "manager", cursor: 0, backlog: 3 },
+  ]);
+  assert.deepEqual(snapshot(), before);
+  assert.equal((await fetch(url, { method: "POST" })).status, 405);
+});

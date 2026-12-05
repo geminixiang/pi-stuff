@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { createIngress } from "../../mgrd/src/ingress.ts";
 import { openStore } from "../../mgrd/src/store.ts";
-import { tag } from "../extensions/rex.ts";
+import { Rex, tag, type View } from "../extensions/rex.ts";
 
 const store = openStore(":memory:");
 const server = createIngress(store);
@@ -33,6 +33,8 @@ const files = {
   view: join(dir, "view.json"),
   log: join(dir, "calls.log"),
   refuse: join(dir, "refuse"),
+  sessions: join(dir, "sessions.json"),
+  inspect: join(dir, "inspect.json"),
 };
 writeFileSync(
   join(dir, "rex"),
@@ -43,7 +45,13 @@ appendFileSync(${JSON.stringify(files.log)}, JSON.stringify(args) + "\\n");
 const refused = existsSync(${JSON.stringify(files.refuse)}) ? readFileSync(${JSON.stringify(files.refuse)}, "utf8") : "";
 if (args.includes("session.view")) {
   if (refused === "view") { process.stderr.write("Rex is not running"); process.exit(1); }
-  process.stdout.write(readFileSync(${JSON.stringify(files.view)}));
+  const own = ${JSON.stringify(dir)} + "/view-" + args[args.indexOf("-s") + 1] + ".json";
+  process.stdout.write(readFileSync(existsSync(own) ? own : ${JSON.stringify(files.view)}));
+} else if (args.includes("ls")) {
+  if (refused === "ls") { process.stdout.write("not json"); process.exit(0); }
+  process.stdout.write(readFileSync(${JSON.stringify(files.sessions)}));
+} else if (args.includes("inspect")) {
+  process.stdout.write(readFileSync(${JSON.stringify(files.inspect)}));
 } else if (args.includes("rename") && refused && refused === args.at(-2)) {
   process.stderr.write("block not found");
   process.exit(1);
@@ -88,6 +96,8 @@ beforeEach(() => {
   );
   writeFileSync(files.log, "");
   rmSync(files.refuse, { force: true });
+  rmSync(join(dir, "view-manager.json"), { force: true });
+  writeFileSync(files.sessions, JSON.stringify({ sessions: [{ session_id: "worker" }] }));
 });
 
 const renames = () =>
@@ -110,8 +120,10 @@ function harness() {
   const statuses: (string | undefined)[] = [];
   let entries: Entry[] = [];
   const ctx = {
+    hasUI: false,
     sessionManager: { getEntries: () => entries },
     ui: {
+      select: async (_title: string, _options: string[]): Promise<string | undefined> => undefined,
       notify: (message: string) => messages.push(message),
       setStatus: (key: string, text: string | undefined) => {
         assert.equal(key, "pi-manager");
@@ -149,6 +161,15 @@ function harness() {
     messages,
     statuses,
     entries: () => entries,
+    choose(pick: (options: string[]) => string | undefined) {
+      const titles: string[] = [];
+      ctx.hasUI = true;
+      ctx.ui.select = async (title, options) => {
+        titles.push(title);
+        return pick(options);
+      };
+      return titles;
+    },
     run: (args: string) => command(args, ctx),
     stop: async () => {
       for (const handler of hooks.listeners("session_shutdown")) await handler({}, ctx);
@@ -348,4 +369,334 @@ test("rename needs manager mode and cannot involve the name manager yet", async 
   await assert.rejects(app.run("rename Bad/Name"), /lowercase/);
   assert.deepEqual(renames(), []);
   assert.ok(store.rules("alpha"));
+});
+
+const calls = () =>
+  readFileSync(files.log, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line): string[] => JSON.parse(line).slice(2));
+
+function managerPanes(entries: [number, string][]) {
+  writeFileSync(
+    files.sessions,
+    JSON.stringify({ sessions: [{ session_id: "worker" }, { session_id: "manager" }] }),
+  );
+  writeFileSync(
+    join(dir, "view-manager.json"),
+    JSON.stringify({
+      session_id: "manager",
+      revision: 1,
+      windows: [
+        {
+          window_id: "window-m",
+          label: "managers",
+          layers: [
+            {
+              blocks: entries.map(([n, name]) => ({
+                block_id: block(n),
+                label: `pi-manager:pane:${name}`,
+                creator_name: "com.superlogical.terminal",
+              })),
+            },
+          ],
+        },
+      ],
+    }),
+  );
+}
+
+test("this pane's label names the manager while it is on and is restored afterwards", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  t.after(() => delete process.env.REX_BLOCK);
+  writeFileSync(
+    files.inspect,
+    JSON.stringify({ session_id: "manager", block: { label: "planning" } }),
+  );
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await app.run("rename beta");
+  await app.run("off");
+  await app.run("on gamma");
+  await app.stop();
+  const labels = calls()
+    .filter((args) => args.includes("rename") && args.includes(block(50)))
+    .map((args) => args.at(-1));
+  assert.deepEqual(labels, [
+    "pi-manager:pane:alpha",
+    "pi-manager:pane:beta",
+    "planning",
+    "pi-manager:pane:gamma",
+    "planning",
+  ]);
+  assert.ok(
+    calls().some((args) => args.join(" ") === `block rename -s manager ${block(50)} planning`),
+  );
+});
+
+test("/manager lists every subscription and pane and jumps to the chosen pane", async () => {
+  store.setRules("beta", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  store.setRules("manager", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  store.add(JSON.stringify({ specversion: "1.0", id: "e1", source: "test", type: "t" }));
+  managerPanes([
+    [50, "alpha"],
+    [51, "beta"],
+    [52, "beta"],
+    [53, "solo"],
+  ]);
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  let options: string[] = [];
+  const titles = app.choose((shown) => {
+    options = shown;
+    return shown.find((line) => line.startsWith("beta"));
+  });
+  await app.run("");
+  assert.match(titles[0], /Manager is on \(alpha\) in this pane/);
+  assert.deepEqual(options, [
+    "alpha (this pane) · backlog 1 · 1 pane",
+    "beta · backlog 1 · 2 panes, same name",
+    "manager · backlog 1 · no pane",
+    "solo · no subscription · 1 pane",
+  ]);
+  assert.match(app.messages.at(-1) ?? "", /2 panes have manager beta on/);
+  assert.deepEqual(calls().at(-1), ["block", "focus", "-s", "manager", block(51)]);
+
+  app.choose((shown) => shown.find((line) => line.startsWith("manager")));
+  await app.run("");
+  assert.match(
+    app.messages.at(-1) ?? "",
+    /No pane has manager on\. To take it over, run \/manager on manager/,
+  );
+  assert.deepEqual(calls().filter((args) => args.includes("focus")).length, 1);
+});
+
+test("/manager without a UI prints the list", async () => {
+  const app = harness();
+  await app.start([]);
+  await app.run("");
+  assert.equal(app.messages.at(-1), "Manager is off in this pane.\nalpha · backlog 0 · no pane");
+});
+
+test("turning on a name another pane holds warns about the duplicate", async () => {
+  managerPanes([[50, "alpha"]]);
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  assert.ok(
+    app.messages.some((message) => /Another pane already has manager alpha on/.test(message)),
+  );
+  assert.equal(app.names.at(-1), "alpha");
+});
+
+test("renaming to a name another pane holds changes nothing", async () => {
+  managerPanes([[50, "beta"]]);
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await assert.rejects(
+    app.run("rename beta"),
+    /Another pane already has manager beta on; nothing was renamed/,
+  );
+  assert.ok(store.rules("alpha"));
+  assert.deepEqual(renames(), []);
+  assert.equal(app.statuses.at(-1), "manager: alpha");
+});
+
+test("a 404 after an earlier rename lists the commands that move the workers", async () => {
+  store.db.exec("DELETE FROM subscription WHERE name = 'alpha'");
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await assert.rejects(app.run("rename beta"), (error: Error) => {
+    assert.equal(
+      error.message,
+      [
+        "mgrd has no subscription named alpha. If an earlier rename already succeeded in mgrd, reconnect with /manager on beta, then move its workers to beta:",
+        `rex block rename -s worker ${block(1)} '${tag("beta", 1, "pi", 5)}'`,
+        `rex block rename -s worker ${block(3)} '${tag("beta", 3, "codex")}'`,
+      ].join("\n"),
+    );
+    return true;
+  });
+  assert.deepEqual(renames(), []);
+});
+
+function asPane(
+  t: { after: (fn: () => Promise<void> | void) => void },
+  n: number,
+  original = "planning",
+) {
+  process.env.REX_BLOCK = block(n);
+  t.after(async () => {
+    rmSync(files.refuse, { force: true });
+    for (const app of started.splice(0)) await app.stop();
+    delete process.env.REX_BLOCK;
+  });
+  writeFileSync(
+    files.inspect,
+    JSON.stringify({ session_id: "manager", block: { label: original } }),
+  );
+}
+
+const started: { stop: () => Promise<void> }[] = [];
+
+const paneLabels = (n: number) =>
+  calls()
+    .filter((args) => args.includes("rename") && args.includes(block(n)))
+    .map((args) => args.at(-1));
+
+test("when Rex cannot list panes, choosing a row does not suggest taking it over", async () => {
+  writeFileSync(files.refuse, "view");
+  const app = harness();
+  await app.start([]);
+  app.choose((shown) => shown.find((line) => line.startsWith("alpha")));
+  await app.run("");
+  assert.match(app.messages.at(-1) ?? "", /Could not check whether a pane has alpha on/);
+  assert.ok(!app.messages.some((message) => /take it over/.test(message)));
+  assert.ok(!calls().some((args) => args.includes("focus")));
+});
+
+test("when Rex cannot list panes, on and rename say the name check was skipped", async () => {
+  writeFileSync(files.refuse, "view");
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  assert.ok(
+    app.messages.some((message) =>
+      /Could not check whether another pane has manager alpha on: Rex is not running/.test(message),
+    ),
+  );
+  await assert.rejects(app.run("rename beta"), /nothing was renamed: Rex is not running/);
+  assert.equal(
+    app.messages.filter((message) =>
+      /Could not check whether another pane has manager beta on/.test(message),
+    ).length,
+    1,
+  );
+  assert.ok(store.rules("alpha"));
+});
+
+test("an invalid Rex session list skips the name check, and the rename still goes ahead", async () => {
+  writeFileSync(files.refuse, "ls");
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  await app.run("rename beta");
+  assert.ok(
+    app.messages.some((message) =>
+      /Could not check whether another pane has manager beta on: Rex sent invalid JSON/.test(
+        message,
+      ),
+    ),
+  );
+  assert.ok(store.rules("beta"));
+  assert.equal(app.entries().at(-1)?.data, "beta");
+});
+
+test("a local error while reading valid Rex panes stops the rename before anything changes", async (t) => {
+  managerPanes([[50, "beta"]]);
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  const snapshot = Rex.prototype.snapshot;
+  t.mock.method(Rex.prototype, "snapshot", async function (this: Rex): Promise<View> {
+    const view = await snapshot.call(this);
+    if (this.session !== "manager") return view;
+    return {
+      ...view,
+      windows: view.windows.map((window) => ({
+        ...window,
+        get layers(): View["windows"][number]["layers"] {
+          throw new Error("local pane invariant");
+        },
+      })),
+    };
+  });
+  await assert.rejects(app.run("rename beta"), /local pane invariant/);
+  assert.ok(store.rules("alpha"));
+  assert.equal(store.rules("beta"), undefined);
+  assert.equal(app.entries().at(-1)?.data, "alpha");
+  assert.deepEqual(renames(), []);
+});
+
+test("turning the same name on again restores a label Rex refused or lost", async (t) => {
+  asPane(t, 50);
+  writeFileSync(files.refuse, block(50));
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  await app.run("on alpha");
+  assert.ok(app.messages.some((message) => /could not label this pane/.test(message)));
+  rmSync(files.refuse);
+  const roles = app.roles.length;
+  await app.run("on alpha");
+  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", "pi-manager:pane:alpha"]);
+  assert.equal(app.roles.length, roles + 1);
+  assert.equal(app.entries().length, 1);
+  await app.run("off");
+  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", "pi-manager:pane:alpha", "planning"]);
+});
+
+test("a failed restore keeps the original label for the next off or shutdown", async (t) => {
+  asPane(t, 50);
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  await app.run("on alpha");
+  writeFileSync(files.refuse, block(50));
+  await app.run("off");
+  rmSync(files.refuse);
+  await app.run("off");
+  await app.run("on beta");
+  writeFileSync(files.refuse, block(50));
+  await app.run("off");
+  rmSync(files.refuse);
+  await app.stop();
+  assert.deepEqual(paneLabels(50), [
+    "pi-manager:pane:alpha",
+    "planning",
+    "planning",
+    "pi-manager:pane:beta",
+    "planning",
+    "planning",
+  ]);
+});
+
+test("a label already carrying the pane prefix is not kept as the original", async (t) => {
+  asPane(t, 50, "pi-manager:pane:stale");
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  await app.run("on alpha");
+  await app.run("off");
+  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", ""]);
+});
+
+test("this pane's own label does not count as another pane with the name", async (t) => {
+  asPane(t, 50);
+  managerPanes([[50, "alpha"]]);
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  await app.run("on alpha");
+  assert.ok(!app.messages.some((message) => /Another pane/.test(message)));
+  await app.run("off");
+});
+
+test("choosing a name held by two panes jumps to the one that is not this pane", async (t) => {
+  asPane(t, 51);
+  store.setRules("beta", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  managerPanes([
+    [51, "beta"],
+    [52, "beta"],
+  ]);
+  const app = harness();
+  started.push(app);
+  await app.start([]);
+  app.choose((shown) => shown.find((line) => line.startsWith("beta")));
+  await app.run("");
+  assert.deepEqual(calls().at(-1), ["block", "focus", "-s", "manager", block(52)]);
 });

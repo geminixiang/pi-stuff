@@ -127,6 +127,8 @@ export function tabs(snapshot: View, owner?: string): Tab[] {
   return result;
 }
 
+export class RexError extends Error {}
+
 export class Rex {
   constructor(
     readonly session: string,
@@ -146,11 +148,12 @@ export class Rex {
       const err: Buffer[] = [];
       child.stdout.on("data", (part: Buffer) => out.push(part));
       child.stderr.on("data", (part: Buffer) => err.push(part));
-      child.on("error", reject);
-      child.stdin.on("error", reject);
+      const fail = (error: Error) => reject(new RexError(error.message, { cause: error }));
+      child.on("error", fail);
+      child.stdin.on("error", fail);
       child.on("close", (code) => {
         if (code === 0) resolve(Buffer.concat(out).toString());
-        else reject(new Error(Buffer.concat(err).toString().trim() || `Rex exited (${code})`));
+        else reject(new RexError(Buffer.concat(err).toString().trim() || `Rex exited (${code})`));
       });
       child.stdin.end(input === undefined ? undefined : JSON.stringify(input));
     });
@@ -161,8 +164,15 @@ export class Rex {
     args: string[],
     input?: object,
   ): Promise<Static<S>> {
-    const value: unknown = JSON.parse(await this.command(args, input));
-    if (!Check(schema, value)) throw new Error(`Unexpected Rex reply for ${args.at(-1)}`);
+    const output = await this.command(args, input);
+    let value: unknown;
+    try {
+      value = JSON.parse(output);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      throw new RexError(`Rex sent invalid JSON for ${args.at(-1)}`, { cause: error });
+    }
+    if (!Check(schema, value)) throw new RexError(`Unexpected Rex reply for ${args.at(-1)}`);
     return value;
   }
 
@@ -217,6 +227,26 @@ export class Rex {
     );
     if (result.block_ids.length !== 1) throw new Error("Rex did not return one worker block");
     return result.block_ids[0];
+  }
+
+  async sessions() {
+    const result = await this.json(
+      Type.Object({ sessions: Type.Array(Type.Object({ session_id: Type.String() })) }),
+      ["session", "ls", "--json"],
+    );
+    return result.sessions.map(({ session_id }) => session_id);
+  }
+
+  async inspect(block: string) {
+    const result = await this.json(
+      Type.Object({ session_id: Type.String(), block: Type.Object({ label: Type.String() }) }),
+      ["block", "inspect", "--json", block],
+    );
+    return { session: result.session_id, label: result.block.label };
+  }
+
+  async focus(block: string) {
+    await this.command(["block", "focus", "-s", this.session, block]);
   }
 
   async rename(block: string, label: string) {
