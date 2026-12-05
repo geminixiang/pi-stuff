@@ -11,12 +11,10 @@ on:
         type: choice
         options:
           - pi-simplify
-          - pi-cicd-status
           - pi-diff
           - pi-agent-team
           - pi-native-web-search
           - pi-packyapi
-          - pi-jev
           - pi-gpt-image
 
 permissions:
@@ -41,7 +39,7 @@ jobs:
           package=$(node -e 'const event = require(process.env.GITHUB_EVENT_PATH); console.log(process.env.GITHUB_EVENT_NAME === "workflow_dispatch" ? event.inputs.package : event.release.tag_name.split("@")[0]);')
 
           case "$package" in
-            pi-simplify|pi-cicd-status|pi-diff|pi-agent-team|pi-native-web-search|pi-packyapi|pi-jev|pi-gpt-image) ;;
+            pi-simplify|pi-diff|pi-agent-team|pi-native-web-search|pi-packyapi|pi-gpt-image) ;;
             *) echo "Unsupported package: $package" >&2; exit 1 ;;
           esac
 

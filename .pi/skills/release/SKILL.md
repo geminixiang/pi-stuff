@@ -15,12 +15,10 @@ Release one workspace at a time from `geminixiang/pi-stuff`.
 - Workspaces live in `packages/<package>`.
 - Supported packages:
   - `pi-simplify` → `@geminixiang/pi-simplify`
-  - `pi-cicd-status` → `@geminixiang/pi-cicd-status`
   - `pi-diff` → `@geminixiang/pi-diff`
   - `pi-agent-team` → `@geminixiang/pi-agent-team`
   - `pi-native-web-search` → `@geminixiang/pi-native-web-search`
   - `pi-packyapi` → `@geminixiang/pi-packyapi`
-  - `pi-jev` → `@geminixiang/pi-jev`
   - `pi-gpt-image` → `@geminixiang/pi-gpt-image`
 
 New npm packages require an owner to bootstrap publication and configure trusted publishing before this workflow can publish them. Report authentication or authorization failures rather than publishing locally.

@@ -23,8 +23,8 @@
     "test": "npm test --workspaces --if-present",
     "lint": "oxlint .",
     "lint:fix": "oxlint . --fix",
-    "fmt": "oxfmt package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{beeper-bridge,mgrd,pi-eventloop,pi-gpt-image,pi-jev,pi-manager,pi-tasks}/**/*.{ts,mjs,json,md}' 'packages/pi-packyapi/**/*.{ts,mjs,json,md}' 'evals/manager-replay/*.{ts,mjs,json,md}'",
-    "fmt:check": "oxfmt --check package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{beeper-bridge,mgrd,pi-eventloop,pi-gpt-image,pi-jev,pi-manager,pi-tasks}/**/*.{ts,mjs,json,md}' 'packages/pi-packyapi/**/*.{ts,mjs,json,md}' 'evals/manager-replay/*.{ts,mjs,json,md}'",
+    "fmt": "oxfmt package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{beeper-bridge,mgrd,pi-eventloop,pi-gpt-image,pi-manager,pi-tasks}/**/*.{ts,mjs,json,md}' 'packages/pi-packyapi/**/*.{ts,mjs,json,md}' 'evals/manager-replay/*.{ts,mjs,json,md}'",
+    "fmt:check": "oxfmt --check package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{beeper-bridge,mgrd,pi-eventloop,pi-gpt-image,pi-manager,pi-tasks}/**/*.{ts,mjs,json,md}' 'packages/pi-packyapi/**/*.{ts,mjs,json,md}' 'evals/manager-replay/*.{ts,mjs,json,md}'",
     "eval:extensions": "node --test evals/extensions/harness/*.test.mjs evals/manager-replay/*.test.mjs && node --import tsx --test evals/manager-replay/*.test.ts && node evals/extensions/run.mjs --mode deterministic",
     "eval:extensions:live": "node evals/extensions/run.mjs --mode live",
     "eval:baseline": "node evals/extensions/baseline.mjs",
@@ -45,7 +45,6 @@
       "./packages/pi-diff/extensions",
       "./packages/pi-eventloop/extensions/index.ts",
       "./packages/pi-gpt-image/extensions/index.ts",
-      "./packages/pi-jev/extensions/index.ts",
       "./packages/pi-loop/extensions/index.ts",
       "./packages/pi-manager/extensions/index.ts",
       "./packages/pi-packyapi/extensions/index.ts",
@@ -55,8 +54,6 @@
     "skills": [
       "./skills",
       "./packages/pi-agent-team/skills",
-      "./packages/pi-cicd-status/skills",
-      "./packages/pi-jev/skills",
       "./packages/pi-native-web-search/skills"
     ]
   },
