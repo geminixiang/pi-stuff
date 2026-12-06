@@ -71,6 +71,21 @@ const rules = [
   },
 ];
 
+test("not excludes one GitHub owner without excluding similarly named owners", () => {
+  const parsed = parseRules([
+    {
+      level: "general",
+      filter: {
+        all: [{ exact: { source: "github" } }, { not: { prefix: { subject: "example/" } } }],
+      },
+    },
+  ]);
+  assert.equal(classify(parsed, { source: "github", subject: "example/project" }), undefined);
+  assert.equal(classify(parsed, { source: "github", subject: "example-other/project" }), "general");
+  assert.equal(classify(parsed, { source: "github" }), "general");
+  assert.equal(classify(parsed, { source: "other" }), undefined);
+});
+
 test("only the first matching rule assigns a level", () => {
   const parsed = parseRules(rules);
   assert.equal(classify(parsed, message("a", { chattype: "single" })), "urgent");
@@ -90,6 +105,8 @@ test("rules are validated before they are stored", async () => {
     [{ level: "low", filter: { prefix: { a: 1 } } }],
     [{ level: "low", filter: { exact: { Bad: 1 } } }],
     [{ level: "low", filter: { any: [] } }],
+    [{ level: "low", filter: { not: [] } }],
+    [{ level: "low", filter: { not: { prefix: { subject: 1 } } } }],
   ])
     assert.equal((await json("PUT", "/rules", bad)).status, 400, JSON.stringify(bad));
   assert.equal((await json("PUT", "/rules", rules)).status, 204);
