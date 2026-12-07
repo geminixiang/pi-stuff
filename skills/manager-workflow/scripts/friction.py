@@ -12,14 +12,17 @@ Metrics, per day and for the whole window:
 - correction_rate: share of human messages that correct the manager
   (the manager was wrong, skipped verification, broke a rule, lost a task).
 - confusion_rate: share asking what something means.
+- expand_rate: share asking for more context before deciding ("展開",
+  "前後文"): a decision presented without enough context.
 - pull_rate: share asking for status the manager should have pushed
   ("如何了", "好了嗎", "做到哪", "有啥事").
 - next_rate: share that are a bare "next" — the user pacing a review queue.
   Neutral, not friction; a rising share means he is driving the queue himself.
 - repeat_decision_rate: share of manager replies that re-list pending items
   ("還在等你的") — a proxy for a scattered decision queue.
-- over_two_decisions_rate: share of manager replies showing more than two
-  `D<n>｜` decisions (the user can only take one or two at a time).
+- over_two_decisions_rate: share of manager replies asking for too many
+  decisions at once: more than one 「等你決定」 heading, or more than two
+  `D<n>｜` ids in logs written before the decision format changed.
 - reply_chars_p50: median length of manager text replies (shorter is easier).
 - turns_per_human_msg: manager assistant messages per human message.
 
@@ -46,6 +49,8 @@ PULL = re.compile(r"^(如何了|好了嗎|做到哪|進度|有啥事|繼續|還�
 NEXT = re.compile(r"^next\s*$", re.I)
 PENDING = re.compile(r"還在等你的")
 DECISION = re.compile(r"\bD(\d+)[｜|]")
+DECISION_HEADING = re.compile(r"\*\*等你決定")
+EXPAND = re.compile(r"(展開|前後文|講清楚|說清楚)")
 
 
 def text_of(content) -> str:
@@ -95,13 +100,16 @@ def main() -> None:
             s["human_msgs"] += 1
             s["corrections"] += bool(CORRECTION.search(t))
             s["confusions"] += bool(CONFUSION.search(t))
+            s["expands"] += bool(EXPAND.search(t))
             s["pulls"] += bool(PULL.match(t))
             s["nexts"] += bool(NEXT.match(t))
         elif m.get("role") == "assistant" and t:
             s = days[d]
             s["replies"] += 1
             s["pending_lists"] += bool(PENDING.search(t))
-            s["over_two_decisions"] += len(set(DECISION.findall(t))) > 2
+            s["over_two_decisions"] += (
+                len(DECISION_HEADING.findall(t)) > 1 or len(set(DECISION.findall(t))) > 2
+            )
             lengths[d].append(len(t))
 
     def summarize(s: dict, lens: list[int]) -> dict:
@@ -110,6 +118,7 @@ def main() -> None:
             "human_msgs": h,
             "correction_rate": rate(s["corrections"], h),
             "confusion_rate": rate(s["confusions"], h),
+            "expand_rate": rate(s["expands"], h),
             "pull_rate": rate(s["pulls"], h),
         "next_rate": rate(s["nexts"], h),
             "repeat_decision_rate": rate(s["pending_lists"], s["replies"]),
