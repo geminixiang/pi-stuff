@@ -2,14 +2,14 @@
   "name": "@geminixiang/pi-eventloop",
   "version": "0.1.0",
   "private": true,
-  "description": "Durable background event loop for the Rex manager in Pi",
+  "description": "Deliver mgrd subscription events to a Pi manager session",
   "license": "MIT",
   "files": [
     "extensions",
     "README.md"
   ],
   "type": "module",
-  "exports": "./extensions/queue.ts",
+  "exports": "./extensions/mgrd.ts",
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts"
@@ -18,12 +18,10 @@
     "@earendil-works/pi-coding-agent": "1.0.4",
     "@types/node": "^24.10.1",
     "tsx": "^4.20.6",
-    "typebox": "^1.0.52",
     "typescript": "7.0.2"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.0.4 <2",
-    "typebox": "*"
+    "@earendil-works/pi-coding-agent": ">=1.0.4 <2"
   },
   "pi": {
     "extensions": [

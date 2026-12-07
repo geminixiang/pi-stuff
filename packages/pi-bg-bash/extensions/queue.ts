@@ -6,16 +6,12 @@ const key = "notification-queue";
 const levels = ["urgent", "steer", "digest"] as const;
 export type Level = (typeof levels)[number];
 
-type Notice = {
+export type Notice = {
   customType: string;
   content: string;
   summary: string;
   details: Record<string, unknown>;
   reference?: string;
-  eventId?: string;
-  type?: string;
-  time?: string;
-  ref?: Record<string, string>;
   level: Level;
   canSteer?: () => boolean;
   wakeIfIdle?: boolean;
@@ -110,23 +106,7 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
   }
 
   function enqueue(notice: Notice) {
-    if (closed) return;
-    if (notice.eventId) {
-      let accepted = false;
-      pi.events?.emit("pi-stuff:eventloop:enqueue", {
-        event: {
-          id: notice.eventId,
-          source: notice.customType,
-          kind: "work",
-          ...(notice.type && { type: notice.type }),
-          ...(notice.time && { time: notice.time }),
-          ...(notice.ref && { ref: notice.ref }),
-          content: notice.content,
-        },
-        accept: () => { accepted = true; },
-      });
-      if (accepted) return;
-    }
+    if (closed) return false;
     const level = notice.level === "steer" && !notice.wakeIfIdle && !notice.canSteer?.()
       ? "digest"
       : notice.level;
@@ -146,6 +126,7 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
       timer.unref();
     }
     update();
+    return true;
   }
 
   pi.on("session_start", (_event, context) => {

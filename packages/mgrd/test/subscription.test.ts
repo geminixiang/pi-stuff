@@ -663,23 +663,43 @@ test("a rename moves rules, cursor, classifications and turns in one step", asyn
   assert.equal(fresh.pending("area"), undefined);
 });
 
-test("manager cannot be renamed to or from, and the tables stay unchanged", async (t) => {
-  const { fresh, rename, snapshot } = await serve(t);
-  fresh.setRules("area", [fallback]);
+test("manager renames like any other name", async (t) => {
+  const { fresh, rename } = await serve(t);
+  fresh.setRules("manager", [fallback]);
   fresh.add(JSON.stringify(message("a")));
   fresh.pending("manager");
-  fresh.pending("area");
   assert.equal(fresh.ack("manager", 1, { mode: "turn", events: 1 }), "ok");
-  const before = snapshot();
-  for (const [from, to] of [
-    ["manager", "field"],
-    ["area", "manager"],
-  ]) {
-    const response = await rename(from, { name: to });
-    assert.equal(response.status, 400);
-    assert.match(await response.text(), /local event queue that belongs only to manager/);
-  }
-  assert.deepEqual(snapshot(), before);
+  assert.equal((await rename("manager", { name: "field" })).status, 204);
+  assert.deepEqual(fresh.rules("field"), [fallback]);
+  assert.equal((await rename("field", { name: "manager" })).status, 204);
+  assert.deepEqual(fresh.rules("manager"), [fallback]);
+});
+
+test("after a rename, the subscriber's own worker reports wake it under the new name, not the old", async (t) => {
+  const { fresh, rename } = await serve(t);
+  const reports = { any: [{ exact: { source: "worker" } }, { exact: { source: "bg-bash" } }] };
+  fresh.setRules("manager", [
+    { level: "urgent", filter: { all: [reports, { exact: { owner: "manager" } }] } },
+    { level: "low", filter: { prefix: { owner: "manager" } } },
+    { level: "low", filter: { exact: { sender: "manager" } } },
+    { level: "general", filter: { not: reports } },
+  ]);
+  assert.equal((await rename("manager", { name: "renamed" })).status, 204);
+  assert.deepEqual(fresh.rules("renamed"), [
+    { level: "urgent", filter: { all: [reports, { exact: { owner: "renamed" } }] } },
+    { level: "low", filter: { prefix: { owner: "manager" } } },
+    { level: "low", filter: { exact: { sender: "manager" } } },
+    { level: "general", filter: { not: reports } },
+  ]);
+  fresh.add(JSON.stringify(message("own", { source: "worker", owner: "renamed" })));
+  fresh.add(JSON.stringify(message("old", { source: "worker", owner: "manager" })));
+  assert.deepEqual(
+    fresh.pending("renamed")?.map(({ level, event }) => [event.id, level]),
+    [
+      ["own", "urgent"],
+      ["old", "low"],
+    ],
+  );
 });
 
 test("a failed rename transaction answers 500 and leaves every table unchanged", async (t) => {

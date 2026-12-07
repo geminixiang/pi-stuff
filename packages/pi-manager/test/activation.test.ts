@@ -15,13 +15,14 @@ const server = createIngress(store);
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const address = server.address();
 assert.ok(address && typeof address === "object");
+const port = address.port;
 let redirected = 0;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const result = nextResolve(specifier, context);
     if (result.url.endsWith("/mgrd/src/port.ts")) redirected++;
     return result.url.endsWith("/mgrd/src/port.ts")
-      ? { url: `data:text/javascript,export const port = ${address.port};`, shortCircuit: true }
+      ? { url: `data:text/javascript,export const port = ${port};`, shortCircuit: true }
       : result;
   },
 });
@@ -35,6 +36,9 @@ const files = {
   refuse: join(dir, "refuse"),
   sessions: join(dir, "sessions.json"),
   inspect: join(dir, "inspect.json"),
+  status: join(dir, "status.json"),
+  event: join(dir, "event.json"),
+  drop: join(dir, "drop"),
 };
 writeFileSync(
   join(dir, "rex"),
@@ -52,6 +56,21 @@ if (args.includes("session.view")) {
   process.stdout.write(readFileSync(${JSON.stringify(files.sessions)}));
 } else if (args.includes("inspect")) {
   process.stdout.write(readFileSync(${JSON.stringify(files.inspect)}));
+} else if (existsSync(${JSON.stringify(files.drop)}) && args.includes("events")) {
+  process.exit(0);
+} else if (existsSync(${JSON.stringify(files.status)}) && args.includes("events")) {
+  let sent = false;
+  setInterval(() => {
+    if (sent || !existsSync(${JSON.stringify(files.event)})) return;
+    sent = true;
+    process.stdout.write(readFileSync(${JSON.stringify(files.event)}, "utf8") + "\\n");
+  }, 20);
+} else if (existsSync(${JSON.stringify(files.status)}) && args.includes("program_status")) {
+  process.stdout.write(JSON.stringify({ records: [JSON.parse(readFileSync(${JSON.stringify(files.status)}, "utf8"))] }));
+} else if (args.includes("program_resume_records")) {
+  process.stdout.write(JSON.stringify({ records: [] }));
+} else if (args.includes("format")) {
+  process.stdout.write(JSON.stringify({ content: "worker output" }));
 } else if (args.includes("rename") && refused && refused === args.at(-2)) {
   process.stderr.write("block not found");
   process.exit(1);
@@ -96,6 +115,9 @@ beforeEach(() => {
   );
   writeFileSync(files.log, "");
   rmSync(files.refuse, { force: true });
+  rmSync(files.status, { force: true });
+  rmSync(files.event, { force: true });
+  rmSync(files.drop, { force: true });
   rmSync(join(dir, "view-manager.json"), { force: true });
   writeFileSync(files.sessions, JSON.stringify({ sessions: [{ session_id: "worker" }] }));
 });
@@ -256,13 +278,31 @@ test("no launch role exists: every session is an ordinary agent until /manager o
   assert.deepEqual(plain.guidelines(), []);
 });
 
-test("a watcher failure becomes a queued event, not only a UI notice", async (t) => {
+const reported = (source: string) =>
+  store.db
+    .prepare("SELECT event FROM events WHERE source = ? ORDER BY seq")
+    .all(source)
+    .map(({ event }) => {
+      assert.equal(typeof event, "string");
+      const parsed: unknown = JSON.parse(String(event));
+      assert.ok(parsed && typeof parsed === "object");
+      return new Map(Object.entries(parsed));
+    });
+
+async function eventually(check: () => boolean) {
+  const deadline = Date.now() + 5000;
+  while (!check()) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for mgrd");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+test("a watcher failure reaches mgrd as an event owned by this manager, not only a UI notice", async (t) => {
   const saved = { block: process.env.REX_BLOCK, path: process.env.PATH };
-  process.env.REX_BLOCK = "block:00000000-0000-0000-0000-000000000001";
+  process.env.REX_BLOCK = block(1);
   process.env.PATH = "/nonexistent";
+  store.db.exec("DELETE FROM events");
   const app = harness();
-  const queued: { id: string; content: string }[] = [];
-  app.events.on("pi-stuff:eventloop:enqueue", ({ event }) => queued.push(event));
   t.after(async () => {
     await app.run("off");
     process.env.PATH = saved.path;
@@ -271,11 +311,159 @@ test("a watcher failure becomes a queued event, not only a UI notice", async (t)
   });
   await app.start([]);
   await app.run("on alpha");
-  const deadline = Date.now() + 2000;
-  while (!queued.length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
-  assert.match(queued[0]?.id ?? "", /^collector:worker:\d+$/);
-  assert.match(queued[0].content, /Worker watcher error/);
+  await eventually(() => reported("worker").length > 0);
+  const [event] = reported("worker");
+  assert.match(String(event.get("id")), /^watcher:never:[0-9a-f]{16}$/);
+  assert.equal(event.get("type"), "worker.watcher.failed");
+  assert.equal(event.get("owner"), "alpha");
+  assert.equal(event.get("subject"), "worker/alpha");
   assert.ok(app.messages.some((message) => /pi-manager:/.test(message)));
+});
+
+const confirmed = (entries: Entry[]) =>
+  entries.filter(
+    ({ customType, data }) =>
+      customType === "pi-manager-checkpoint" &&
+      !(data && typeof data === "object" && "report" in data),
+  );
+
+async function mgrdDown(t: { after: (fn: () => Promise<void>) => void }) {
+  const closed = new Promise((resolve) => server.close(resolve));
+  server.closeAllConnections();
+  await closed;
+  t.after(async () => {
+    if (!server.listening)
+      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  });
+}
+
+test("the same watcher failure after a successful reconnect is reported again", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  t.after(() => delete process.env.REX_BLOCK);
+  store.db.exec("DELETE FROM events");
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  writeFileSync(files.drop, "");
+  const app = harness();
+  t.after(() => app.run("off"));
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() => reported("worker").length >= 2);
+  const failures = reported("worker");
+  assert.deepEqual(
+    failures.slice(0, 2).map((event) => event.get("type")),
+    ["worker.watcher.failed", "worker.watcher.failed"],
+  );
+  assert.notEqual(failures[0].get("id"), failures[1].get("id"));
+  assert.doesNotMatch(String(failures[0].get("id")), /^watcher:never:/);
+});
+
+test("a first done report that mgrd missed is sent once by the rebuilt session", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  t.after(() => delete process.env.REX_BLOCK);
+  store.db.exec("DELETE FROM events");
+  const working = { state: "working", updated_at: "2026-12-07T00:00:00Z" };
+  const done = { state: "done", updated_at: "2026-12-07T00:01:00Z" };
+  writeFileSync(files.status, JSON.stringify(working));
+  await mgrdDown(t);
+  const before = harness();
+  await before.start([]);
+  await before.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(done));
+  writeFileSync(
+    files.event,
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record: done },
+          },
+        },
+      },
+    }),
+  );
+  await eventually(() =>
+    before.entries().some(({ data }) => data && typeof data === "object" && "report" in data),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await before.run("off");
+  assert.deepEqual(reported("worker"), []);
+  assert.deepEqual(confirmed(before.entries()), []);
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const after = harness();
+  t.after(() => after.run("off"));
+  await after.start(before.entries());
+  await after.run("on alpha");
+  await eventually(() => confirmed(after.entries()).length === 1);
+  await after.run("off");
+  await after.run("on alpha");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(
+    reported("worker").map((event) => [event.get("type"), event.get("subject")]),
+    [["worker.done", "worker/alpha/1"]],
+  );
+});
+
+test("a worker report advances the checkpoint only after mgrd stores it, and is resent next round", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  t.after(() => delete process.env.REX_BLOCK);
+  store.db.exec("DELETE FROM events");
+  writeFileSync(
+    files.status,
+    JSON.stringify({
+      state: "blocked",
+      kind: "question",
+      msg: "Which branch?",
+      updated_at: "2026-12-07T00:00:00Z",
+    }),
+  );
+  const closed = new Promise((resolve) => server.close(resolve));
+  server.closeAllConnections();
+  await closed;
+  t.after(async () => {
+    if (!server.listening)
+      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  });
+  const app = harness();
+  t.after(() => app.run("off"));
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(
+      '"block:00000000-0000-0000-0000-000000000003","format"',
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const checkpoints = () => confirmed(app.entries());
+  assert.deepEqual(checkpoints(), []);
+  assert.deepEqual(reported("worker"), []);
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  await app.run("off");
+  await app.run("on alpha");
+  await eventually(() => checkpoints().length === 2);
+  const events = reported("worker");
+  assert.deepEqual(
+    events.map((event) => [event.get("type"), event.get("owner"), event.get("subject")]),
+    [
+      ["worker.blocked", "alpha", "worker/alpha/1"],
+      ["worker.blocked", "alpha", "worker/alpha/3"],
+    ],
+  );
+  assert.match(String(events[0].get("id")), new RegExp(`^${block(1)}:[0-9a-f]{16}$`));
+  assert.doesNotMatch(String(events[0].get("id")), /alpha/);
+  assert.match(
+    JSON.stringify(events[0].get("data")),
+    /Worker 1 .*blocked \(question\).*Which branch/,
+  );
 });
 
 test("the footer shows the manager name while it is on", async (t) => {
@@ -365,15 +553,12 @@ test("workers that keep the old label are listed with the command and Rex's reas
   assert.equal(app.statuses.at(-1), "manager: beta");
 });
 
-test("rename needs manager mode and cannot involve the name manager yet", async () => {
+test("rename needs manager mode", async () => {
   const app = harness();
   await app.start([]);
   await assert.rejects(app.run("rename beta"), /Turn manager mode on/);
   await assert.rejects(app.run("rename"), /Use \/manager/);
-  await app.run("on manager");
-  await assert.rejects(app.run("rename beta"), /local event queue that belongs only to manager/);
   await app.run("on alpha");
-  await assert.rejects(app.run("rename manager"), /local event queue/);
   await assert.rejects(app.run("rename alpha"), /already named alpha/);
   await assert.rejects(app.run("rename Bad/Name"), /lowercase/);
   assert.deepEqual(renames(), []);

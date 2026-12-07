@@ -18,6 +18,40 @@ export type Transport = (
   body?: string,
 ) => Promise<{ status: number; body: string }>;
 
+const ingress = "/events";
+
+export type Report = {
+  id: string;
+  source: "worker" | "bg-bash";
+  type: string;
+  subject: string;
+  owner: string;
+  time: string;
+  data: Record<string, unknown>;
+};
+
+function refused(error: unknown) {
+  return error instanceof Error && "code" in error && error.code === "ECONNREFUSED";
+}
+
+export async function publish(report: Report, transport: Transport = http) {
+  let response: { status: number; body: string };
+  try {
+    response = await transport(
+      "POST",
+      ingress,
+      AbortSignal.timeout(10_000),
+      JSON.stringify({ specversion: "1.0", ...report }),
+    );
+  } catch (error) {
+    if (refused(error)) return "refused";
+    throw error;
+  }
+  if (response.status === 200 || response.status === 201) return "stored";
+  if (response.status === 400) return "rejected";
+  throw new Error(`mgrd answered ${response.status}`);
+}
+
 export const http: Transport = (method, target, signal, body) =>
   new Promise((resolve, reject) => {
     const call = request(
@@ -27,7 +61,12 @@ export const http: Transport = (method, target, signal, body) =>
         method,
         path: target,
         signal,
-        headers: body ? { "Content-Type": "application/json" } : {},
+        headers: body
+          ? {
+              "Content-Type":
+                target === ingress ? "application/cloudevents+json" : "application/json",
+            }
+          : {},
       },
       (response) => {
         const chunks: Buffer[] = [];

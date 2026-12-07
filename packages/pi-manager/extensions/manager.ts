@@ -223,6 +223,7 @@ export class Watcher {
   private exited = new Set<string>();
   private saved = new Map<string, Checkpoint>();
   private cursors = new Map<string, string>();
+  connectedAt?: string;
 
   constructor(
     private manager: Manager,
@@ -256,6 +257,7 @@ export class Watcher {
       this.exited.delete(block);
     }
     if (!reconcile) return;
+    this.connectedAt = new Date().toISOString();
     for (const [block, tab] of this.tabs) {
       const status = await this.manager.rex.status(block);
       const exit = status ? undefined : await this.manager.rex.exit(block);

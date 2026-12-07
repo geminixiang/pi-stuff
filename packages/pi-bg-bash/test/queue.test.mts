@@ -76,19 +76,11 @@ const job = (
   canSteer,
 });
 
-test("an accepting event loop takes delivery without also adding a digest or wake", () => {
+test("a closed queue refuses a notice so the caller can keep it", () => {
   const x = harness();
-  const received: unknown[] = [];
-  x.events.on("pi-stuff:eventloop:enqueue", ({ event, accept }) => {
-    received.push(event);
-    accept();
-  });
-  x.enqueue({ ...job(1, "urgent"), eventId: "bg:one" });
-  x.hooks.emit("before_agent_start", { messageType: "user" });
-  assert.deepEqual(received, [{ id: "bg:one", source: "bg-bash", kind: "work", content: "Job 1 finished: output" }]);
-  assert.equal(x.status, "urgent 0 · digest 0 · steer 0");
-  assert.equal(x.sent.length, 0);
+  assert.equal(x.enqueue(job(1)), true);
   x.hooks.emit("session_shutdown");
+  assert.equal(x.enqueue(job(2)), false);
 });
 
 test("routine job completions share one digest and preview; only a user turn drains it", async () => {

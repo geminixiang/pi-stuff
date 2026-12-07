@@ -7,13 +7,14 @@ import {
   isLevel,
   parseInstructions,
   parseRules,
+  renameOwner,
   ValidationError,
+  type Rule,
 } from "./subscription.ts";
 
 export const statePath = join(homedir(), ".local", "share", "manager", "state.db");
 
 const subscriptionName = /^[a-z0-9-]+$/;
-const reserved = "manager";
 const text = (path: string) => `json_type(event, '$.${path}') = 'text'`;
 const optionalText = (path: string) => `(json_type(event, '$.${path}') IS NULL OR ${text(path)})`;
 const time = "event ->> '$.time'";
@@ -90,6 +91,7 @@ function statements(db: DatabaseSync) {
     db.prepare("UPDATE turns SET subscription = ? WHERE subscription = ?"),
   ];
   const drop = db.prepare("DELETE FROM subscription WHERE name = ?");
+  const replaceRules = db.prepare("UPDATE subscription SET rules = ? WHERE name = ?");
   const waiting = new Set<() => void>();
   const rulesOf = (name: string) => {
     const row = readRules.get(name);
@@ -155,7 +157,6 @@ function statements(db: DatabaseSync) {
     },
     rename(from: string, to: string) {
       if (!subscriptionName.test(to)) return "invalid";
-      if (from === reserved || to === reserved) return "reserved";
       db.exec("BEGIN IMMEDIATE");
       try {
         let result: "missing" | "exists" | "ok";
@@ -164,6 +165,22 @@ function statements(db: DatabaseSync) {
         else {
           for (const statement of renames) statement.run(to, from);
           drop.run(from);
+          let rules: Rule[] | undefined;
+          try {
+            rules = parseRules(rulesOf(to));
+          } catch (error) {
+            if (!(error instanceof ValidationError)) throw error;
+          }
+          if (rules)
+            replaceRules.run(
+              JSON.stringify(
+                rules.map(({ level, filter }) => ({
+                  level,
+                  filter: renameOwner(filter, from, to),
+                })),
+              ),
+              to,
+            );
           result = "ok";
         }
         db.exec("COMMIT");

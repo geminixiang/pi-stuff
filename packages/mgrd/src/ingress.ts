@@ -140,12 +140,6 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
     const result = store.rename(name, value.name);
     if (result === "invalid")
       return reply(response, 400, "names use lowercase letters, digits and hyphens");
-    if (result === "reserved")
-      return reply(
-        response,
-        400,
-        "manager cannot be renamed to or from yet: worker reports still use a local event queue that belongs only to manager",
-      );
     if (result === "exists") return reply(response, 409, `subscription ${value.name} exists`);
     return reply(response, result === "ok" ? 204 : 404);
   }
