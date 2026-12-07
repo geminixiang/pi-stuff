@@ -16,7 +16,7 @@ import {
   type Tab,
 } from "./rex.ts";
 import { http } from "../../pi-eventloop/extensions/mgrd.ts";
-import { listing, panePrefix, panes, type Listed, type Pane } from "./pane.ts";
+import { listing, panePrefix, panes, type Listed, type Pane, type Subscribed } from "./pane.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
 const tab = Type.Object({ n: tabNumber });
@@ -106,7 +106,13 @@ function subscriptionList(value: unknown) {
     typeof entry.name === "string" &&
     "backlog" in entry &&
     typeof entry.backlog === "number"
-      ? [{ name: entry.name, backlog: entry.backlog }]
+      ? [
+          {
+            name: entry.name,
+            backlog: entry.backlog,
+            instructions: "instructions" in entry && entry.instructions === true,
+          },
+        ]
       : [],
   );
 }
@@ -171,7 +177,7 @@ export default function (pi: ExtensionAPI) {
 
   async function list(ctx: ExtensionContext) {
     const state = name ? `Manager is on (${name}) in this pane.` : "Manager is off in this pane.";
-    let subscriptions: { name: string; backlog: number }[];
+    let subscriptions: Subscribed[];
     try {
       const response = await http("GET", "/subscriptions", AbortSignal.timeout(10_000));
       if (response.status === 404)
@@ -196,6 +202,9 @@ export default function (pi: ExtensionAPI) {
       [
         `${entry.name}${entry.name === name ? " (this pane)" : ""}`,
         entry.backlog === undefined ? "no subscription" : `backlog ${entry.backlog}`,
+        ...(entry.instructions === undefined
+          ? []
+          : [entry.instructions ? "instructions set" : "no instructions"]),
         found === undefined
           ? "pane unknown"
           : entry.panes.length === 0

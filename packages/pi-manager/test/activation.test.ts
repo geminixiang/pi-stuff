@@ -447,6 +447,7 @@ test("this pane's label names the manager while it is on and is restored afterwa
 test("/manager lists every subscription and pane and jumps to the chosen pane", async () => {
   store.setRules("beta", [{ level: "general", filter: { prefix: { source: "" } } }]);
   store.setRules("manager", [{ level: "general", filter: { prefix: { source: "" } } }]);
+  store.setInstructions("beta", { urgent: "Tell the user now." });
   store.add(JSON.stringify({ specversion: "1.0", id: "e1", source: "test", type: "t" }));
   managerPanes([
     [50, "alpha"],
@@ -465,9 +466,9 @@ test("/manager lists every subscription and pane and jumps to the chosen pane", 
   await app.run("");
   assert.match(titles[0], /Manager is on \(alpha\) in this pane/);
   assert.deepEqual(options, [
-    "alpha (this pane) · backlog 1 · 1 pane",
-    "beta · backlog 1 · 2 panes, same name",
-    "manager · backlog 1 · no pane",
+    "alpha (this pane) · backlog 1 · no instructions · 1 pane",
+    "beta · backlog 1 · instructions set · 2 panes, same name",
+    "manager · backlog 1 · no instructions · no pane",
     "solo · no subscription · 1 pane",
   ]);
   assert.match(app.messages.at(-1) ?? "", /2 panes have manager beta on/);
@@ -508,7 +509,10 @@ test("/manager without a UI prints the list", async () => {
   const app = harness();
   await app.start([]);
   await app.run("");
-  assert.equal(app.messages.at(-1), "Manager is off in this pane.\nalpha · backlog 0 · no pane");
+  assert.equal(
+    app.messages.at(-1),
+    "Manager is off in this pane.\nalpha · backlog 0 · no instructions · no pane",
+  );
 });
 
 test("turning on a name another pane holds warns about the duplicate", async () => {

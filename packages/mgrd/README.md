@@ -33,11 +33,13 @@ To receive everything from GitHub except repositories owned by `example`, use th
 ]
 ```
 
+How a subscriber handles each level is stored with its rules, as optional `urgent`, `general` and `low` text under `GET`/`PUT /subscriptions/<name>/instructions`, so there is one place to read and change it. mgrd never reads it; it belongs to the subscriber, which the CloudEvents Subscriptions resource has no field for, so it sits beside `rules` as another sub-resource rather than in `config`, which is for the subscription manager. A PUT replaces all three and needs an existing subscription; `{}` clears them. `GET /subscriptions` shows whether each name has any.
+
 ## Measuring interruptions
 
 `turns` and `daily` are proxies for interruptions, not proof that the user was looking. Rule updates never replay events at or behind the cursor; undelivered events ahead of it use the rules in effect when they are delivered, including a previously scanned batch tail or events queued while the subscriber was offline. Unacknowledged deliveries keep their original level on retry. A valid acknowledgement can be retried and counts a turn or steer only when it advances the cursor. An acknowledgement rejected with 400 is an operational error, not a transient failure to retry. To find overlapping urgent routing, look for the same event marked urgent under multiple names in `classified`.
 
-Renaming a subscription moves its rules, cursor, classifications and turns to the new name in one transaction. The CloudEvents Subscriptions API treats a subscription ID as immutable, so this is an action under the subscription, like `ack`, rather than an update of the resource. `GET /subscriptions` lists every subscription with its cursor and the number of events after it. `manager` cannot be renamed to or from for now, because worker reports still arrive through a local event queue that belongs only to that name.
+Renaming a subscription moves its rules, instructions, cursor, classifications and turns to the new name in one transaction. The CloudEvents Subscriptions API treats a subscription ID as immutable, so this is an action under the subscription, like `ack`, rather than an update of the resource. `GET /subscriptions` lists every subscription with its cursor and the number of events after it. `manager` cannot be renamed to or from for now, because worker reports still arrive through a local event queue that belongs only to that name.
 
 ## Known limits
 
@@ -48,7 +50,7 @@ Renaming a subscription moves its rules, cursor, classifications and turns to th
 
 ## Schema upgrades
 
-Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again. If you restore an older database backup, restart each manager’s Pi session or cycle `/manager off` then `/manager on <name>` with the same name to discard acknowledgements from the newer database. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
+Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again. If you restore an older database backup, restart each manager’s Pi session or cycle `/manager off` then `/manager on <name>` with the same name to discard acknowledgements from the newer database. The instructions upgrade (schema 3) adds the column and copies the handling text pi-eventloop used to hardcode into a `manager` that existed before the upgrade; a new database and other names start without any. To revert it, stop mgrd, back up, run `ALTER TABLE subscription DROP COLUMN instructions; PRAGMA user_version = 2;` with `sqlite3`, then start the older release. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
 
 ## Run as a launch agent (macOS)
 

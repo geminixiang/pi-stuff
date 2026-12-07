@@ -1,12 +1,12 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { port } from "./port.ts";
 import type { Store } from "./store.ts";
-import { RuleValidationError } from "./subscription.ts";
+import { ValidationError } from "./subscription.ts";
 
 export { port };
 const maxBytes = 1 << 20;
 const constraintFailed = 19;
-const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules|rename)$/;
+const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules|instructions|rename)$/;
 
 function sqliteError(error: unknown): error is Error & { code: "ERR_SQLITE_ERROR" } {
   return error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR";
@@ -159,11 +159,29 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
     try {
       store.setRules(name, parsed.value);
     } catch (error) {
-      if (error instanceof RuleValidationError) return reply(response, 400, error.message);
+      if (error instanceof ValidationError) return reply(response, 400, error.message);
       if (isConstraint(error)) return reply(response, 400, "invalid subscription or rules");
       throw error;
     }
     return reply(response, 204);
+  }
+  if (route === "GET instructions") {
+    const instructions = store.instructions(name);
+    return instructions === undefined ? reply(response, 404) : json(response, instructions);
+  }
+  if (route === "PUT instructions") {
+    const parsed = await body(request, response, "application/json");
+    if (!parsed) return;
+    let found: boolean;
+    try {
+      found = store.setInstructions(name, parsed.value);
+    } catch (error) {
+      if (error instanceof ValidationError) return reply(response, 400, error.message);
+      throw error;
+    }
+    return found
+      ? reply(response, 204)
+      : reply(response, 404, `no subscription ${name}; PUT its rules first`);
   }
   reply(response, 405);
 }
@@ -178,7 +196,7 @@ export function createIngress(store: Store) {
         response.destroy();
         return;
       }
-      if (!sqliteError(error) && !(error instanceof RuleValidationError)) throw error;
+      if (!sqliteError(error) && !(error instanceof ValidationError)) throw error;
       console.error("mgrd request failed", error);
       if (!response.destroyed) {
         if (response.headersSent) response.destroy();
