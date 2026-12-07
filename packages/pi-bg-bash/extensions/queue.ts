@@ -1,21 +1,17 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
-import { publish } from "../../pi-eventloop/extensions/mgrd.ts";
 import { cleanText, formatDuration } from "./lib.ts";
 
 const key = "notification-queue";
 const levels = ["urgent", "steer", "digest"] as const;
 export type Level = (typeof levels)[number];
 
-type Notice = {
+export type Notice = {
   customType: string;
   content: string;
   summary: string;
   details: Record<string, unknown>;
   reference?: string;
-  eventId?: string;
-  type?: string;
-  subject?: string;
   level: Level;
   canSteer?: () => boolean;
   wakeIfIdle?: boolean;
@@ -25,7 +21,6 @@ type Item = Notice & { at: number };
 export function createQueue(pi: ExtensionAPI, batchMs: number) {
   let ctx: ExtensionContext | undefined;
   let closed = false;
-  let owner: string | undefined;
   let items: Item[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let clock: ReturnType<typeof setInterval> | undefined;
@@ -111,27 +106,7 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
   }
 
   function enqueue(notice: Notice) {
-    if (closed) return;
-    const manager = owner;
-    if (!manager || !notice.eventId || !notice.type || !notice.subject) return add(notice);
-    publish({
-      id: notice.eventId,
-      source: "bg-bash",
-      type: notice.type,
-      subject: `job/${manager}/${notice.subject}`,
-      owner: manager,
-      time: new Date().toISOString(),
-      data: { summary: notice.summary, content: notice.content },
-    }).then(
-      (result) => {
-        if (result !== "stored") add(notice);
-      },
-      () => add(notice),
-    );
-  }
-
-  function add(notice: Notice) {
-    if (closed) return;
+    if (closed) return false;
     const level = notice.level === "steer" && !notice.wakeIfIdle && !notice.canSteer?.()
       ? "digest"
       : notice.level;
@@ -151,20 +126,9 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
       timer.unref();
     }
     update();
+    return true;
   }
 
-  pi.events?.on("pi-stuff:role", (state) => {
-    owner =
-      state &&
-      typeof state === "object" &&
-      "role" in state &&
-      state.role === "manager" &&
-      "name" in state &&
-      typeof state.name === "string" &&
-      state.name
-        ? state.name
-        : undefined;
-  });
   pi.on("session_start", (_event, context) => {
     closed = false;
     ctx = context;

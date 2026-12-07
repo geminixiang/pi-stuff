@@ -15,13 +15,14 @@ const server = createIngress(store);
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const address = server.address();
 assert.ok(address && typeof address === "object");
+const port = address.port;
 let redirected = 0;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const result = nextResolve(specifier, context);
     if (result.url.endsWith("/mgrd/src/port.ts")) redirected++;
     return result.url.endsWith("/mgrd/src/port.ts")
-      ? { url: `data:text/javascript,export const port = ${address.port};`, shortCircuit: true }
+      ? { url: `data:text/javascript,export const port = ${port};`, shortCircuit: true }
       : result;
   },
 });
@@ -36,6 +37,7 @@ const files = {
   sessions: join(dir, "sessions.json"),
   inspect: join(dir, "inspect.json"),
   status: join(dir, "status.json"),
+  event: join(dir, "event.json"),
 };
 writeFileSync(
   join(dir, "rex"),
@@ -54,7 +56,12 @@ if (args.includes("session.view")) {
 } else if (args.includes("inspect")) {
   process.stdout.write(readFileSync(${JSON.stringify(files.inspect)}));
 } else if (existsSync(${JSON.stringify(files.status)}) && args.includes("events")) {
-  setInterval(() => {}, 1000);
+  let sent = false;
+  setInterval(() => {
+    if (sent || !existsSync(${JSON.stringify(files.event)})) return;
+    sent = true;
+    process.stdout.write(readFileSync(${JSON.stringify(files.event)}, "utf8") + "\\n");
+  }, 20);
 } else if (existsSync(${JSON.stringify(files.status)}) && args.includes("program_status")) {
   process.stdout.write(JSON.stringify({ records: [JSON.parse(readFileSync(${JSON.stringify(files.status)}, "utf8"))] }));
 } else if (args.includes("program_resume_records")) {
@@ -106,6 +113,7 @@ beforeEach(() => {
   writeFileSync(files.log, "");
   rmSync(files.refuse, { force: true });
   rmSync(files.status, { force: true });
+  rmSync(files.event, { force: true });
   rmSync(join(dir, "view-manager.json"), { force: true });
   writeFileSync(files.sessions, JSON.stringify({ sessions: [{ session_id: "worker" }] }));
 });
@@ -301,11 +309,81 @@ test("a watcher failure reaches mgrd as an event owned by this manager, not only
   await app.run("on alpha");
   await eventually(() => reported("worker").length > 0);
   const [event] = reported("worker");
-  assert.match(String(event.get("id")), /^watcher:[0-9a-f]{16}$/);
+  assert.match(String(event.get("id")), /^watcher:never:[0-9a-f]{16}$/);
   assert.equal(event.get("type"), "worker.watcher.failed");
   assert.equal(event.get("owner"), "alpha");
   assert.equal(event.get("subject"), "worker/alpha");
   assert.ok(app.messages.some((message) => /pi-manager:/.test(message)));
+});
+
+const confirmed = (entries: Entry[]) =>
+  entries.filter(
+    ({ customType, data }) =>
+      customType === "pi-manager-checkpoint" &&
+      !(data && typeof data === "object" && "report" in data),
+  );
+
+async function mgrdDown(t: { after: (fn: () => Promise<void>) => void }) {
+  const closed = new Promise((resolve) => server.close(resolve));
+  server.closeAllConnections();
+  await closed;
+  t.after(async () => {
+    if (!server.listening)
+      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  });
+}
+
+test("a first done report that mgrd missed is sent once by the rebuilt session", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  t.after(() => delete process.env.REX_BLOCK);
+  store.db.exec("DELETE FROM events");
+  const working = { state: "working", updated_at: "2026-12-07T00:00:00Z" };
+  const done = { state: "done", updated_at: "2026-12-07T00:01:00Z" };
+  writeFileSync(files.status, JSON.stringify(working));
+  await mgrdDown(t);
+  const before = harness();
+  await before.start([]);
+  await before.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(done));
+  writeFileSync(
+    files.event,
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record: done },
+          },
+        },
+      },
+    }),
+  );
+  await eventually(() =>
+    before.entries().some(({ data }) => data && typeof data === "object" && "report" in data),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await before.run("off");
+  assert.deepEqual(reported("worker"), []);
+  assert.deepEqual(confirmed(before.entries()), []);
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const after = harness();
+  t.after(() => after.run("off"));
+  await after.start(before.entries());
+  await after.run("on alpha");
+  await eventually(() => confirmed(after.entries()).length === 1);
+  await after.run("off");
+  await after.run("on alpha");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.deepEqual(
+    reported("worker").map((event) => [event.get("type"), event.get("subject")]),
+    [["worker.done", "worker/alpha/1"]],
+  );
 });
 
 test("a worker report advances the checkpoint only after mgrd stores it, and is resent next round", async (t) => {
@@ -326,7 +404,7 @@ test("a worker report advances the checkpoint only after mgrd stores it, and is 
   await closed;
   t.after(async () => {
     if (!server.listening)
-      await new Promise<void>((resolve) => server.listen(address.port, "127.0.0.1", resolve));
+      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   });
   const app = harness();
   t.after(() => app.run("off"));
@@ -338,11 +416,10 @@ test("a worker report advances the checkpoint only after mgrd stores it, and is 
     ),
   );
   await new Promise((resolve) => setTimeout(resolve, 200));
-  const checkpoints = () =>
-    app.entries().filter(({ customType }) => customType === "pi-manager-checkpoint");
+  const checkpoints = () => confirmed(app.entries());
   assert.deepEqual(checkpoints(), []);
   assert.deepEqual(reported("worker"), []);
-  await new Promise<void>((resolve) => server.listen(address.port, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   await app.run("off");
   await app.run("on alpha");
   await eventually(() => checkpoints().length === 2);

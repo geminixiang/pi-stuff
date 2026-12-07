@@ -24,8 +24,23 @@ const text = (value: string) => [{ type: "text" as const, text: value }];
 const result = <T>(details: T) => ({ content: text(JSON.stringify(details)), details });
 const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
+function workerReport(value: unknown): Report | undefined {
+  if (!object(value) || value.source !== "worker" || !object(value.data)) return;
+  const { id, type, subject, owner, time } = value;
+  if (
+    typeof id !== "string" ||
+    typeof type !== "string" ||
+    typeof subject !== "string" ||
+    typeof owner !== "string" ||
+    typeof time !== "string"
+  )
+    return;
+  return { id, source: "worker", type, subject, owner, time, data: value.data };
+}
+
 function checkpoints(ctx: ExtensionContext) {
-  const result: Checkpoint[] = [];
+  const saved: Checkpoint[] = [];
+  const unconfirmed = new Map<string, { report: Report; checkpoint: Checkpoint }>();
   for (const entry of ctx.sessionManager.getEntries()) {
     if (entry.type !== "custom" || entry.customType !== checkpointKey || !object(entry.data))
       continue;
@@ -38,15 +53,19 @@ function checkpoints(ctx: ExtensionContext) {
       Number.isFinite(data.at) &&
       (data.cursor === undefined || typeof data.cursor === "string")
     ) {
-      result.push({
+      const checkpoint = {
         blockId: data.blockId,
         signature: data.signature,
         at: data.at,
         cursor: data.cursor,
-      });
+      };
+      saved.push(checkpoint);
+      const report = workerReport(data.report);
+      if (report) unconfirmed.set(checkpoint.blockId, { report, checkpoint });
+      else unconfirmed.delete(checkpoint.blockId);
     }
   }
-  return result;
+  return { saved, unconfirmed: [...unconfirmed.values()] };
 }
 
 const managerKey = "pi-manager-enabled";
@@ -122,7 +141,7 @@ const ownBlock = () =>
     : undefined;
 
 function sameName(count: number, name: string) {
-  return `${count} panes have manager ${name} on. Two panes with one name interrupt each other and compete for the same queue and workers; turn all but one off.`;
+  return `${count} panes have manager ${name} on. Two panes with one name interrupt each other and compete for the same subscription and workers; turn all but one off.`;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -417,11 +436,14 @@ function registerManager(pi: ExtensionAPI) {
       try {
         while (outbox.length && !controller.signal.aborted) {
           const [next] = outbox;
-          let result: Awaited<ReturnType<typeof publish>>;
+          let result: Awaited<ReturnType<typeof publish>> | undefined;
           try {
             result = await publish(next.report);
           } catch {
-            if (controller.signal.aborted) return;
+            result = undefined;
+          }
+          if (controller.signal.aborted) return;
+          if (result === undefined || result === "refused") {
             clearTimeout(retry);
             retry = setTimeout(() => void flush(), retryMs);
             retry.unref();
@@ -429,18 +451,23 @@ function registerManager(pi: ExtensionAPI) {
           }
           outbox.shift();
           if (result === "rejected")
-            ctx.ui.notify(`pi-manager: mgrd rejected worker report ${next.report.id}`, "warning");
-          if (next.checkpoint && !controller.signal.aborted)
-            pi.appendEntry(checkpointKey, next.checkpoint);
+            ctx.ui.notify(
+              `pi-manager: mgrd rejected ${next.report.type} for ${next.report.subject} (${next.report.id}); it is not retried`,
+              "warning",
+            );
+          if (next.checkpoint) pi.appendEntry(checkpointKey, next.checkpoint);
         }
       } finally {
         flushing = false;
       }
     }
     function send(report: Report, checkpoint?: Checkpoint) {
+      if (checkpoint) pi.appendEntry(checkpointKey, { ...checkpoint, report });
       outbox.push({ report, checkpoint });
       void flush();
     }
+    const restored = checkpoints(ctx);
+    outbox.push(...restored.unconfirmed);
     let lastWarning: string | undefined;
     const watcher = new Watcher(
       manager,
@@ -455,7 +482,7 @@ function registerManager(pi: ExtensionAPI) {
           lastWarning = error;
           ctx.ui.notify(`pi-manager: ${error}`, "warning");
           send({
-            id: `watcher:${digest(`${manager.owner}\n${error}`)}`,
+            id: `watcher:${watcher.connectedAt ?? "never"}:${digest(`${manager.owner}\n${error}`)}`,
             source: "worker",
             type: "worker.watcher.failed",
             subject: `worker/${manager.owner}`,
@@ -465,8 +492,9 @@ function registerManager(pi: ExtensionAPI) {
           });
         }
       },
-      checkpoints(ctx),
+      restored.saved,
     );
+    void flush();
     active = { manager, controller, done: watcher.run(controller.signal) };
     pi.setActiveTools([...new Set([...pi.getActiveTools(), ...names])]);
   }

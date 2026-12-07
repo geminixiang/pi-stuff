@@ -38,7 +38,8 @@ import {
   statusText,
   waitUntilScript,
 } from "./lib.ts";
-import { createQueue, type Level } from "./queue.ts";
+import { publish, retryMs, type Report } from "../../pi-eventloop/extensions/mgrd.ts";
+import { createQueue, type Level, type Notice } from "./queue.ts";
 
 const STATUS_KEY = "bg-bash";
 const MESSAGE_TYPE = "bg-bash";
@@ -95,6 +96,12 @@ interface Persisted extends JobInfo {
   killRequested?: boolean;
   notified?: boolean;
   offset?: number;
+  outbox?: Handoff[];
+}
+
+interface Handoff {
+  report: Report;
+  notice: Omit<Notice, "canSteer">;
 }
 
 interface Batch {
@@ -198,6 +205,22 @@ export function createBgBash(options: BgBashOptions = {}) {
     const approvalMode = (): ApprovalMode => options.approval ?? "risky";
     const owner = process.pid;
     let session: string | undefined;
+    let manager: string | undefined;
+    let delivering = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const steering = new Map<string, () => boolean>();
+    pi.events?.on("pi-stuff:role", (state) => {
+      manager =
+        state &&
+        typeof state === "object" &&
+        "role" in state &&
+        state.role === "manager" &&
+        "name" in state &&
+        typeof state.name === "string" &&
+        state.name
+          ? state.name
+          : undefined;
+    });
 
     function sessionOf(ctx: ExtensionContext | undefined): string | undefined {
       try {
@@ -307,24 +330,73 @@ export function createBgBash(options: BgBashOptions = {}) {
         (details.ok === false && (job.state !== "killed" || job.failReason));
       const level = wakeIfIdle ? "steer" : urgent ? "urgent" : job.notifyLevel ?? "digest";
       const purpose = job.purpose ?? (details.kind === "exit" ? undefined : job.command.slice(0, 80));
-      enqueue({
+      const notice: Notice = {
         customType: MESSAGE_TYPE,
         level,
         summary: redact(`${details.summary}${purpose ? ` · ${purpose}` : ""}`),
         content: redact(`${content}${purpose ? `\nPurpose: ${purpose}` : ""}`),
         details: { ...details, summary: redact(details.summary) },
         reference: job.logPath,
-        eventId: details.kind === "exit"
-          ? `${job.logPath}:${job.endedAt}`
-          : details.kind === "match"
-            ? `${job.logPath}:match:${randomUUID()}`
-            : undefined,
-        type: details.kind === "exit" ? "bg-bash.job.finished" : details.kind === "match" ? "bg-bash.job.matched" : undefined,
-        subject: job.id,
         wakeIfIdle,
         canSteer: () => lastCtx?.isIdle() === false &&
           (wakeIfIdle || (startedIn === run && runningTurn)),
+      };
+      const kind = details.kind === "exit" ? "finished" : details.kind === "match" ? "matched" : undefined;
+      if (!manager || !kind) {
+        enqueue(notice);
+        return;
+      }
+      const { canSteer, ...stored } = notice;
+      const id = kind === "finished" ? `${job.logPath}:${job.endedAt}` : `${job.logPath}:match:${randomUUID()}`;
+      if (canSteer) steering.set(id, canSteer);
+      (job.outbox ??= []).push({
+        report: {
+          id,
+          source: "bg-bash",
+          type: `bg-bash.job.${kind}`,
+          subject: `job/${manager}/${job.id}`,
+          owner: manager,
+          time: new Date().toISOString(),
+          data: { summary: notice.summary, content: notice.content },
+        },
+        notice: stored,
       });
+      save();
+      void deliver();
+    }
+
+    async function deliver() {
+      if (delivering || disposed) return;
+      delivering = true;
+      try {
+        for (;;) {
+          const job = [...jobs.values()].find((each) => each.outbox?.length);
+          const next = job?.outbox?.[0];
+          if (!job || !next || disposed) return;
+          let result: Awaited<ReturnType<typeof publish>>;
+          try {
+            result = await publish(next.report);
+          } catch {
+            if (!disposed && !retry) {
+              retry = setTimeout(() => {
+                retry = undefined;
+                void deliver();
+              }, retryMs);
+              retry.unref?.();
+            }
+            return;
+          }
+          if (disposed) return;
+          if (result !== "stored" && !enqueue({ ...next.notice, canSteer: steering.get(next.report.id) }))
+            return;
+          steering.delete(next.report.id);
+          job.outbox?.shift();
+          if (!job.outbox?.length) delete job.outbox;
+          save();
+        }
+      } finally {
+        delivering = false;
+      }
     }
 
     function signalGroup(job: Persisted, sig: NodeJS.Signals) {
@@ -830,6 +902,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       session = sessionOf(ctx);
       adopt();
       refreshStatus();
+      void deliver();
       await promptPending(ctx);
     });
 
@@ -863,6 +936,8 @@ export function createBgBash(options: BgBashOptions = {}) {
       }
       save();
       disposed = true;
+      clearTimeout(retry);
+      retry = undefined;
       if (ticker) clearInterval(ticker);
       if (statusTicker) clearInterval(statusTicker);
       ticker = statusTicker = undefined;

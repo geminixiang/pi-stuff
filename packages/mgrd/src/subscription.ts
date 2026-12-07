@@ -76,6 +76,15 @@ export function matches(filter: Filter, event: Record<string, unknown>): boolean
   });
 }
 
+export function renameOwner(filter: Filter, from: string, to: string): Filter {
+  if ("not" in filter) return { not: renameOwner(filter.not, from, to) };
+  if ("all" in filter) return { all: filter.all.map((each) => renameOwner(each, from, to)) };
+  if ("any" in filter) return { any: filter.any.map((each) => renameOwner(each, from, to)) };
+  if ("exact" in filter && filter.exact.owner === from)
+    return { exact: { ...filter.exact, owner: to } };
+  return filter;
+}
+
 export function classify(rules: Rule[], event: Record<string, unknown>): Level | undefined {
   return rules.find(({ filter }) => matches(filter, event))?.level;
 }
