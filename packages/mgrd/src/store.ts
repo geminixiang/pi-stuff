@@ -302,6 +302,8 @@ function migrate(db: DatabaseSync) {
         for (const table of previous) db.exec(`DROP TABLE ${table}_v0`);
       }
     }
+    const managerExisted =
+      db.prepare("SELECT 1 FROM subscription WHERE name = 'manager'").get() !== undefined;
     if (version < 2) {
       db.prepare(
         `INSERT OR IGNORE INTO subscription (name, rules, cursor) VALUES ('manager', '[]', ${newest})`,
@@ -315,9 +317,10 @@ function migrate(db: DatabaseSync) {
       db.exec(
         "ALTER TABLE subscription ADD COLUMN instructions TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(instructions))",
       );
-      db.prepare("UPDATE subscription SET instructions = ? WHERE name = 'manager'").run(
-        builtInInstructions,
-      );
+      if (managerExisted)
+        db.prepare("UPDATE subscription SET instructions = ? WHERE name = 'manager'").run(
+          builtInInstructions,
+        );
     }
     db.exec(`PRAGMA user_version = ${currentVersion}`);
     db.exec("COMMIT");
