@@ -19,18 +19,20 @@ export async function panes(rex: Rex): Promise<Pane[]> {
   return found;
 }
 
-export type Listed = { name: string; backlog?: number; panes: Pane[] };
+export type Subscribed = { name: string; backlog: number; instructions: boolean };
+export type Listed = { name: string; backlog?: number; instructions?: boolean; panes: Pane[] };
 
-export function listing(
-  subscriptions: { name: string; backlog: number }[],
-  found: Pane[],
-): Listed[] {
+export function listing(subscriptions: Subscribed[], found: Pane[]): Listed[] {
   const names = [
     ...new Set([...subscriptions.map(({ name }) => name), ...found.map(({ name }) => name)]),
   ];
-  return names.sort().map((name) => ({
-    name,
-    backlog: subscriptions.find((entry) => entry.name === name)?.backlog,
-    panes: found.filter((pane) => pane.name === name),
-  }));
+  return names.sort().map((name) => {
+    const subscribed = subscriptions.find((entry) => entry.name === name);
+    return {
+      name,
+      backlog: subscribed?.backlog,
+      instructions: subscribed?.instructions,
+      panes: found.filter((pane) => pane.name === name),
+    };
+  });
 }

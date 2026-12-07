@@ -9,6 +9,7 @@ export type Pulled = {
   level: "urgent" | "general" | "low";
   event: Record<string, unknown>;
 };
+export type Instructions = Partial<Record<Pulled["level"], string>>;
 export type Turn = { mode: "turn" | "steer"; events: number };
 export type Transport = (
   method: "GET" | "POST",
@@ -44,6 +45,18 @@ export const http: Transport = (method, target, signal, body) =>
     call.end(body);
   });
 
+function instructionsFrom(body: string): Instructions {
+  const value: unknown = JSON.parse(body);
+  if (typeof value !== "object" || value === null) return {};
+  const given = new Map<string, unknown>(Object.entries(value));
+  const found: Instructions = {};
+  for (const level of ["urgent", "general", "low"] as const) {
+    const text = given.get(level);
+    if (typeof text === "string") found[level] = text;
+  }
+  return found;
+}
+
 function pause(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
     if (signal.aborted) return resolve();
@@ -61,7 +74,11 @@ function pause(ms: number, signal: AbortSignal) {
 export async function subscribe(
   signal: AbortSignal,
   name: string,
-  deliver: (events: Pulled[], signal: AbortSignal) => Promise<Turn | undefined>,
+  deliver: (
+    events: Pulled[],
+    instructions: Instructions,
+    signal: AbortSignal,
+  ) => Promise<Turn | undefined>,
   available: (state: Availability) => void,
   transport: Transport = http,
 ) {
@@ -83,7 +100,18 @@ export async function subscribe(
         available(true);
         const fresh = events.filter(({ seq }) => seq > handed);
         const seq = Math.max(...events.map((pulled) => pulled.seq));
-        const turn = fresh.length ? await deliver(fresh, signal) : undefined;
+        let turn: Turn | undefined;
+        if (fresh.length) {
+          const found = await transport("GET", `${path}/instructions`, signal);
+          if (signal.aborted) return;
+          if (found.status !== 200 && found.status !== 404)
+            throw new Error(`mgrd answered ${found.status}`);
+          turn = await deliver(
+            fresh,
+            found.status === 200 ? instructionsFrom(found.body) : {},
+            signal,
+          );
+        }
         if (signal.aborted) return;
         handed = Math.max(handed, seq);
         unacked = { seq, turn };

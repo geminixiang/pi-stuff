@@ -527,13 +527,13 @@ test("v1 manager levels survive upgrade, revert and re-upgrade", (t) => {
     message("general", { source: "other" }),
   ];
   for (const input of inputs) v1.add(JSON.stringify(input));
-  v1.db.exec("PRAGMA user_version = 1");
+  v1.db.exec("ALTER TABLE subscription DROP COLUMN instructions; PRAGMA user_version = 1");
   v1.close();
 
   const expected = inputs.map((input) => classify(parseRules(rules), input) ?? "general");
   assert.deepEqual(expected, ["urgent", "low", "general"]);
   const upgraded = openStore(path);
-  assert.equal(upgraded.db.prepare("PRAGMA user_version").get()?.user_version, 2);
+  assert.equal(upgraded.db.prepare("PRAGMA user_version").get()?.user_version, 3);
   assert.deepEqual(
     upgraded.pending("manager")?.map(({ level }) => level),
     expected,
@@ -544,7 +544,7 @@ test("v1 manager levels survive upgrade, revert and re-upgrade", (t) => {
   upgraded.close();
 
   const reverted = new DatabaseSync(path);
-  reverted.exec("PRAGMA user_version = 1");
+  reverted.exec("ALTER TABLE subscription DROP COLUMN instructions; PRAGMA user_version = 1");
   assert.deepEqual(reverted.prepare("SELECT * FROM daily").all(), daily);
   assert.equal(
     reverted.prepare("SELECT cursor FROM subscription WHERE name = 'manager'").get()?.cursor,
@@ -572,6 +572,7 @@ test("an automatic rollback preserves the original migration error", (t) => {
   const v1 = openStore(path);
   v1.setRules("manager", []);
   v1.db.exec(`
+    ALTER TABLE subscription DROP COLUMN instructions;
     PRAGMA user_version = 1;
     CREATE TRIGGER rollback_migration BEFORE UPDATE OF rules ON subscription
     BEGIN SELECT raise(ROLLBACK, 'rule migration failed'); END;
@@ -596,9 +597,9 @@ test("the store refuses a newer database without changing it", (t) => {
   const path = join(dir, "state.db");
   const future = new DatabaseSync(path);
   t.after(() => future.close());
-  future.exec("PRAGMA user_version = 3");
-  assert.throws(() => openStore(path), /unsupported mgrd schema version 3/i);
-  assert.equal(future.prepare("PRAGMA user_version").get()?.user_version, 3);
+  future.exec("PRAGMA user_version = 4");
+  assert.throws(() => openStore(path), /unsupported mgrd schema version 4/i);
+  assert.equal(future.prepare("PRAGMA user_version").get()?.user_version, 4);
   assert.deepEqual(future.prepare("SELECT name FROM sqlite_schema").all(), []);
   assert.equal(future.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
 });
@@ -636,6 +637,7 @@ test("a rename moves rules, cursor, classifications and turns in one step", asyn
   const { fresh, rename, owners, snapshot } = await serve(t);
   fresh.setRules("area", [fallback]);
   fresh.setRules("taken", [fallback]);
+  fresh.setInstructions("area", { urgent: "Page me." });
   fresh.add(JSON.stringify(message("a")));
   fresh.add(JSON.stringify(message("b")));
   assert.equal(fresh.pending("area")?.length, 2);
@@ -651,6 +653,7 @@ test("a rename moves rules, cursor, classifications and turns in one step", asyn
   assert.equal((await rename("area", { name: "field" })).status, 204);
   assert.equal(fresh.rules("area"), undefined);
   assert.deepEqual(fresh.rules("field"), [fallback]);
+  assert.deepEqual(fresh.instructions("field"), { urgent: "Page me." });
   assert.deepEqual(owners("classified"), ["field"]);
   assert.deepEqual(owners("turns"), ["field"]);
   assert.deepEqual(
@@ -717,9 +720,73 @@ test("the subscription list shows each name, cursor and backlog without changing
   const response = await fetch(url);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), [
-    { name: "area", cursor: 2, backlog: 1 },
-    { name: "manager", cursor: 0, backlog: 3 },
+    { name: "area", cursor: 2, backlog: 1, instructions: false },
+    { name: "manager", cursor: 0, backlog: 3, instructions: true },
   ]);
   assert.deepEqual(snapshot(), before);
   assert.equal((await fetch(url, { method: "POST" })).status, 405);
+});
+
+test("handling instructions are validated, stored with the rules and read back", async (t) => {
+  const { fresh, url } = await serve(t);
+  const put = (name: string, body: unknown) =>
+    fetch(`${url}/${name}/instructions`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const get = async (name: string) => {
+    const response = await fetch(`${url}/${name}/instructions`);
+    return {
+      status: response.status,
+      body: response.status === 200 ? await response.json() : undefined,
+    };
+  };
+  assert.deepEqual(await get("area"), { status: 404, body: undefined });
+  assert.equal((await put("area", { urgent: "Page me." })).status, 404);
+  assert.equal(fresh.rules("area"), undefined);
+  fresh.setRules("area", [fallback]);
+  assert.deepEqual(await get("area"), { status: 200, body: {} });
+  for (const bad of [[], "text", { loud: "x" }, { urgent: 1 }, { low: " " }])
+    assert.equal((await put("area", bad)).status, 400, JSON.stringify(bad));
+  assert.deepEqual(await get("area"), { status: 200, body: {} });
+  const set = { urgent: "Tell the user now.", low: "Track only." };
+  assert.equal((await put("area", set)).status, 204);
+  assert.deepEqual(await get("area"), { status: 200, body: set });
+  fresh.setRules("area", [{ level: "low", filter: fallback.filter }]);
+  assert.deepEqual(await get("area"), { status: 200, body: set });
+  assert.equal((await put("area", {})).status, 204);
+  assert.deepEqual(await get("area"), { status: 200, body: {} });
+});
+
+test("the instructions upgrade moves the built-in text to manager, and reverts by dropping it", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "mgrd-v2-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "state.db");
+  const v2 = openStore(path);
+  v2.setRules("area", [fallback]);
+  v2.db.exec("ALTER TABLE subscription DROP COLUMN instructions; PRAGMA user_version = 2");
+  const before = v2.db.prepare("SELECT * FROM subscription ORDER BY name").all();
+  v2.close();
+
+  const upgraded = openStore(path);
+  const built = upgraded.instructions("manager");
+  assert.deepEqual(Object.keys(built ?? {}), ["urgent", "general", "low"]);
+  assert.match(
+    built?.urgent ?? "",
+    /^Urgent manager events\. Tell the user what needs attention\./,
+  );
+  assert.deepEqual(upgraded.instructions("area"), {});
+  upgraded.close();
+
+  const reverted = new DatabaseSync(path);
+  reverted.exec("ALTER TABLE subscription DROP COLUMN instructions; PRAGMA user_version = 2");
+  assert.deepEqual(reverted.prepare("SELECT * FROM subscription ORDER BY name").all(), before);
+  reverted.close();
+  const again = openStore(path);
+  try {
+    assert.deepEqual(again.instructions("manager"), built);
+  } finally {
+    again.close();
+  }
 });

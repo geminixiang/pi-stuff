@@ -10,7 +10,7 @@ export type Rule = { level: Level; filter: Filter };
 
 const attribute = /^[a-z0-9]+$/;
 
-export class RuleValidationError extends Error {}
+export class ValidationError extends Error {}
 
 export function isLevel(value: unknown): value is Level {
   return levels.some((level) => level === value);
@@ -18,32 +18,32 @@ export function isLevel(value: unknown): value is Level {
 
 function parseFilter(value: unknown): Filter {
   if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new RuleValidationError("a filter must be an object");
+    throw new ValidationError("a filter must be an object");
   const entries: [string, unknown][] = Object.entries(value);
-  if (entries.length !== 1) throw new RuleValidationError("a filter must have exactly one dialect");
+  if (entries.length !== 1) throw new ValidationError("a filter must have exactly one dialect");
   const [dialect, body] = entries[0];
   if (dialect === "not") return { not: parseFilter(body) };
   if (dialect === "all" || dialect === "any") {
     if (!Array.isArray(body) || !body.length)
-      throw new RuleValidationError(`${dialect} needs a non-empty list`);
+      throw new ValidationError(`${dialect} needs a non-empty list`);
     const children = body.map(parseFilter);
     return dialect === "all" ? { all: children } : { any: children };
   }
   if (dialect !== "exact" && dialect !== "prefix")
-    throw new RuleValidationError(`unsupported dialect ${dialect}`);
+    throw new ValidationError(`unsupported dialect ${dialect}`);
   if (typeof body !== "object" || body === null || Array.isArray(body) || !Object.keys(body).length)
-    throw new RuleValidationError(`${dialect} needs attributes`);
+    throw new ValidationError(`${dialect} needs attributes`);
   const attributes: [string, unknown][] = Object.entries(body);
   for (const [name] of attributes) {
     if (!attribute.test(name))
-      throw new RuleValidationError(`attribute ${name} must use lowercase letters and digits`);
+      throw new ValidationError(`attribute ${name} must use lowercase letters and digits`);
   }
   if (dialect === "exact") return { exact: Object.fromEntries(attributes) };
   return {
     prefix: Object.fromEntries(
       attributes.map(([name, expected]) => {
         if (typeof expected !== "string")
-          throw new RuleValidationError(`prefix ${name} must be a string`);
+          throw new ValidationError(`prefix ${name} must be a string`);
         return [name, expected];
       }),
     ),
@@ -51,15 +51,15 @@ function parseFilter(value: unknown): Filter {
 }
 
 export function parseRules(value: unknown): Rule[] {
-  if (!Array.isArray(value)) throw new RuleValidationError("rules must be a list");
+  if (!Array.isArray(value)) throw new ValidationError("rules must be a list");
   try {
     return value.map((rule: unknown) => {
       if (!rule || typeof rule !== "object" || !("level" in rule) || !isLevel(rule.level))
-        throw new RuleValidationError(`level must be one of ${levels.join(", ")}`);
+        throw new ValidationError(`level must be one of ${levels.join(", ")}`);
       return { level: rule.level, filter: parseFilter("filter" in rule ? rule.filter : undefined) };
     });
   } catch (error) {
-    if (error instanceof RangeError) throw new RuleValidationError("filters are nested too deeply");
+    if (error instanceof RangeError) throw new ValidationError("filters are nested too deeply");
     throw error;
   }
 }
@@ -78,4 +78,20 @@ export function matches(filter: Filter, event: Record<string, unknown>): boolean
 
 export function classify(rules: Rule[], event: Record<string, unknown>): Level | undefined {
   return rules.find(({ filter }) => matches(filter, event))?.level;
+}
+
+export type Instructions = Partial<Record<Level, string>>;
+
+export function parseInstructions(value: unknown): Instructions {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw new ValidationError("instructions must be an object");
+  const entries: [string, unknown][] = Object.entries(value);
+  const parsed: Instructions = {};
+  for (const [level, text] of entries) {
+    if (!isLevel(level)) throw new ValidationError(`level must be one of ${levels.join(", ")}`);
+    if (typeof text !== "string" || !text.trim())
+      throw new ValidationError(`${level} must be non-empty text`);
+    parsed[level] = text;
+  }
+  return parsed;
 }
