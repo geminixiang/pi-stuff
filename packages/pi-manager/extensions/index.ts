@@ -478,8 +478,9 @@ function registerManager(pi: ExtensionAPI) {
         }
       },
       (error) => {
-        if (lastWarning !== error && !controller.signal.aborted) {
-          lastWarning = error;
+        const warning = `${watcher.connectedAt ?? "never"}\n${error}`;
+        if (lastWarning !== warning && !controller.signal.aborted) {
+          lastWarning = warning;
           ctx.ui.notify(`pi-manager: ${error}`, "warning");
           send({
             id: `watcher:${watcher.connectedAt ?? "never"}:${digest(`${manager.owner}\n${error}`)}`,

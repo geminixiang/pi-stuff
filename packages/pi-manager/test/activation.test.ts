@@ -38,6 +38,7 @@ const files = {
   inspect: join(dir, "inspect.json"),
   status: join(dir, "status.json"),
   event: join(dir, "event.json"),
+  drop: join(dir, "drop"),
 };
 writeFileSync(
   join(dir, "rex"),
@@ -55,6 +56,8 @@ if (args.includes("session.view")) {
   process.stdout.write(readFileSync(${JSON.stringify(files.sessions)}));
 } else if (args.includes("inspect")) {
   process.stdout.write(readFileSync(${JSON.stringify(files.inspect)}));
+} else if (existsSync(${JSON.stringify(files.drop)}) && args.includes("events")) {
+  process.exit(0);
 } else if (existsSync(${JSON.stringify(files.status)}) && args.includes("events")) {
   let sent = false;
   setInterval(() => {
@@ -114,6 +117,7 @@ beforeEach(() => {
   rmSync(files.refuse, { force: true });
   rmSync(files.status, { force: true });
   rmSync(files.event, { force: true });
+  rmSync(files.drop, { force: true });
   rmSync(join(dir, "view-manager.json"), { force: true });
   writeFileSync(files.sessions, JSON.stringify({ sessions: [{ session_id: "worker" }] }));
 });
@@ -332,6 +336,29 @@ async function mgrdDown(t: { after: (fn: () => Promise<void>) => void }) {
       await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   });
 }
+
+test("the same watcher failure after a successful reconnect is reported again", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  t.after(() => delete process.env.REX_BLOCK);
+  store.db.exec("DELETE FROM events");
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  writeFileSync(files.drop, "");
+  const app = harness();
+  t.after(() => app.run("off"));
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() => reported("worker").length >= 2);
+  const failures = reported("worker");
+  assert.deepEqual(
+    failures.slice(0, 2).map((event) => event.get("type")),
+    ["worker.watcher.failed", "worker.watcher.failed"],
+  );
+  assert.notEqual(failures[0].get("id"), failures[1].get("id"));
+  assert.doesNotMatch(String(failures[0].get("id")), /^watcher:never:/);
+});
 
 test("a first done report that mgrd missed is sent once by the rebuilt session", async (t) => {
   process.env.REX_BLOCK = block(50);
