@@ -315,10 +315,12 @@ export function createBgBash(options: BgBashOptions = {}) {
         details: { ...details, summary: redact(details.summary) },
         reference: job.logPath,
         eventId: details.kind === "exit"
-          ? `bg:${job.logPath}:${job.endedAt}`
+          ? `${job.logPath}:${job.endedAt}`
           : details.kind === "match"
-            ? `bg:${job.logPath}:match:${randomUUID()}`
+            ? `${job.logPath}:match:${randomUUID()}`
             : undefined,
+        type: details.kind === "exit" ? "bg-bash.job.finished" : details.kind === "match" ? "bg-bash.job.matched" : undefined,
+        subject: job.id,
         wakeIfIdle,
         canSteer: () => lastCtx?.isIdle() === false &&
           (wakeIfIdle || (startedIn === run && runningTurn)),

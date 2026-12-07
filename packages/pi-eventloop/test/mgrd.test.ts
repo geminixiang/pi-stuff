@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import eventloop from "../extensions/index.ts";
@@ -46,14 +43,10 @@ function harness(
   transport: Transport,
   state = { idle: true },
 ) {
-  const dir = mkdtempSync(join(tmpdir(), "eventloop-"));
-  const saved = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = dir;
   const hooks = new EventEmitter();
   const events = new EventEmitter();
   const sent: [string, unknown][] = [];
   const contents: string[] = [];
-  let complete: (ids: string[]) => unknown = () => undefined;
   const status = new Map<string, string | undefined>();
   const ctx = {
     hasUI: true,
@@ -76,20 +69,14 @@ function harness(
       sent.push([customType, options]);
       contents.push(content);
     },
-    registerTool: (tool: { execute: (call: string, input: { ids: string[] }) => unknown }) => {
-      complete = (ids) => tool.execute("call", { ids });
-    },
   } as unknown as ExtensionAPI;
   eventloop(pi, transport);
   hooks.emit("session_start", {}, ctx);
-  events.emit("pi-stuff:role", { role: "manager", name: undefined });
+  events.emit("pi-stuff:role", { role: "manager", name: "manager" });
   t.after(() => {
     events.emit("pi-stuff:role", { role: "worker" });
-    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = saved;
-    rmSync(dir, { recursive: true });
   });
-  return { events, hooks, sent, contents, status, ack: (ids: string[]) => complete(ids) };
+  return { events, hooks, sent, contents, status };
 }
 
 test("only urgent events start a turn; general and low wait for the next natural turn", async (t) => {
@@ -361,37 +348,17 @@ test("re-announcing the same manager name does not restart a healthy loop", asyn
   assert.deepEqual(calls, ["GET /subscriptions/manager/events"]);
 });
 
-test("resuming after a rejected ack restarts only the mgrd subscription and keeps local work in flight", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
-  let gets = 0;
+test("a manager role without a name subscribes to nothing", async (t) => {
+  const calls: string[] = [];
   const h = harness(t, (method, path, signal) => {
-    if (path.endsWith("/instructions")) return Promise.resolve({ status: 404, body: "" });
-    if (method === "POST")
-      return Promise.resolve({ status: 400, body: "seq is ahead of the event log" });
-    if (gets++ === 0)
-      return Promise.resolve({ status: 200, body: JSON.stringify({ events: [pulled(1, "low")] }) });
+    calls.push(`${method} ${path}`);
     return new Promise((_resolve, fail) =>
       signal.addEventListener("abort", () => fail(new Error("aborted"))),
     );
   });
   await settle();
-  assert.match(h.status.get("manager-mgrd") ?? "", /rejected ack/);
-  h.events.emit("pi-stuff:eventloop:enqueue", {
-    event: { id: "local-1", kind: "work", content: "local" },
-    accept: () => {},
-  });
-  t.mock.timers.tick(100);
+  h.events.emit("pi-stuff:role", { role: "manager" });
   await settle();
-  const local = () => h.sent.filter(([type]) => type === "manager-eventloop").length;
-  assert.equal(local(), 1);
-  h.hooks.emit("agent_start", {});
-  h.ack(["local-1"]);
-  h.events.emit("pi-stuff:role", { role: "manager", name: "manager" });
-  await settle();
-  h.hooks.emit("agent_settled", {});
-  t.mock.timers.tick(60_000);
-  await settle();
-  assert.equal(local(), 1);
-  assert.equal(gets, 2);
-  assert.equal(h.status.get("manager-events"), undefined);
+  assert.deepEqual(calls, ["GET /subscriptions/manager/events"]);
+  assert.equal(h.status.get("manager-mgrd"), undefined);
 });

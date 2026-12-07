@@ -1,9 +1,38 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
-import { test } from "node:test";
+import { registerHooks } from "node:module";
+import { after, test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { createQueue } from "../extensions/queue.ts";
+import { createIngress } from "../../mgrd/src/ingress.ts";
+import { openStore } from "../../mgrd/src/store.ts";
+
+const store = openStore(":memory:");
+const server = createIngress(store);
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+const address = server.address();
+assert.ok(address && typeof address === "object");
+let redirected = 0;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const result = nextResolve(specifier, context);
+    if (!result.url.endsWith("/mgrd/src/port.ts")) return result;
+    redirected++;
+    return { url: `data:text/javascript,export const port = ${address.port};`, shortCircuit: true };
+  },
+});
+const { createQueue } = await import("../extensions/queue.ts");
+assert.ok(redirected > 0, "the test mgrd port hook did not apply");
+after(() => {
+  server.close();
+  store.close();
+});
+
+const stored = () =>
+  store.db
+    .prepare("SELECT event FROM events ORDER BY seq")
+    .all()
+    .map(({ event }) => JSON.parse(String(event)));
 
 function harness(hasUI = true) {
   const hooks = new EventEmitter();
@@ -76,18 +105,46 @@ const job = (
   canSteer,
 });
 
-test("an accepting event loop takes delivery without also adding a digest or wake", () => {
+test("in manager mode, events go to mgrd with the manager as owner instead of the session", async () => {
+  store.db.exec("DELETE FROM events");
   const x = harness();
-  const received: unknown[] = [];
-  x.events.on("pi-stuff:eventloop:enqueue", ({ event, accept }) => {
-    received.push(event);
-    accept();
-  });
-  x.enqueue({ ...job(1, "urgent"), eventId: "bg:one" });
+  x.events.emit("pi-stuff:role", { role: "manager", name: "alpha" });
+  x.enqueue({ ...job(1, "urgent"), eventId: "log:1", type: "bg-bash.job.finished", subject: "bg1" });
+  await wait(100);
   x.hooks.emit("before_agent_start", { messageType: "user" });
-  assert.deepEqual(received, [{ id: "bg:one", source: "bg-bash", kind: "work", content: "Job 1 finished: output" }]);
+  assert.deepEqual(stored(), [
+    {
+      specversion: "1.0",
+      id: "log:1",
+      source: "bg-bash",
+      type: "bg-bash.job.finished",
+      subject: "job/alpha/bg1",
+      owner: "alpha",
+      time: stored()[0].time,
+      data: { summary: "Job 1 finished", content: "Job 1 finished: output" },
+    },
+  ]);
   assert.equal(x.status, "urgent 0 · digest 0 · steer 0");
   assert.equal(x.sent.length, 0);
+  x.events.emit("pi-stuff:role", { role: undefined, name: undefined });
+  x.enqueue({ ...job(2), eventId: "log:2", type: "bg-bash.job.finished", subject: "bg2" });
+  assert.equal(x.status, "urgent 0 · digest 1 · steer 0");
+  assert.equal(stored().length, 1);
+  x.hooks.emit("session_shutdown");
+});
+
+test("when mgrd cannot take an event, the session is notified as before", async () => {
+  store.db.exec("DELETE FROM events");
+  const closed = new Promise((resolve) => server.close(resolve));
+  server.closeAllConnections();
+  await closed;
+  const x = harness();
+  x.events.emit("pi-stuff:role", { role: "manager", name: "alpha" });
+  x.enqueue({ ...job(1, "urgent"), eventId: "log:1", type: "bg-bash.job.finished", subject: "bg1" });
+  await wait(100);
+  await new Promise<void>((resolve) => server.listen(address.port, "127.0.0.1", resolve));
+  assert.deepEqual(stored(), []);
+  assert.deepEqual(x.sent.map((s) => s.options), [{ deliverAs: "followUp", triggerTurn: true }]);
   x.hooks.emit("session_shutdown");
 });
 

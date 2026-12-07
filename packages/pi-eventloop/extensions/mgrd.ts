@@ -18,6 +18,30 @@ export type Transport = (
   body?: string,
 ) => Promise<{ status: number; body: string }>;
 
+const ingress = "/events";
+
+export type Report = {
+  id: string;
+  source: "worker" | "bg-bash";
+  type: string;
+  subject: string;
+  owner: string;
+  time: string;
+  data: Record<string, unknown>;
+};
+
+export async function publish(report: Report, transport: Transport = http) {
+  const response = await transport(
+    "POST",
+    ingress,
+    AbortSignal.timeout(10_000),
+    JSON.stringify({ specversion: "1.0", ...report }),
+  );
+  if (response.status === 200 || response.status === 201) return "stored";
+  if (response.status === 400) return "rejected";
+  throw new Error(`mgrd answered ${response.status}`);
+}
+
 export const http: Transport = (method, target, signal, body) =>
   new Promise((resolve, reject) => {
     const call = request(
@@ -27,7 +51,12 @@ export const http: Transport = (method, target, signal, body) =>
         method,
         path: target,
         signal,
-        headers: body ? { "Content-Type": "application/json" } : {},
+        headers: body
+          ? {
+              "Content-Type":
+                target === ingress ? "application/cloudevents+json" : "application/json",
+            }
+          : {},
       },
       (response) => {
         const chunks: Buffer[] = [];

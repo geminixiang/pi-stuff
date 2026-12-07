@@ -15,13 +15,14 @@ import {
   tag,
   type Tab,
 } from "./rex.ts";
-import { http } from "../../pi-eventloop/extensions/mgrd.ts";
+import { http, publish, retryMs, type Report } from "../../pi-eventloop/extensions/mgrd.ts";
 import { listing, panePrefix, panes, type Listed, type Pane, type Subscribed } from "./pane.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
 const tab = Type.Object({ n: tabNumber });
 const text = (value: string) => [{ type: "text" as const, text: value }];
 const result = <T>(details: T) => ({ content: text(JSON.stringify(details)), details });
+const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 function checkpoints(ctx: ExtensionContext) {
   const result: Checkpoint[] = [];
@@ -52,8 +53,6 @@ const managerKey = "pi-manager-enabled";
 const statusKey = "pi-manager";
 const usage =
   "Use /manager [on <name>|off|rename <name>]; names use lowercase letters, digits and hyphens";
-const reserved =
-  "The name manager cannot be renamed to or from yet: worker reports still use a local event queue that belongs only to manager, so they would silently stop.";
 
 function moves(rex: Rex, owned: Tab[], to: string) {
   return owned.map(
@@ -299,7 +298,6 @@ export default function (pi: ExtensionAPI) {
         const from = name;
         if (!from) throw new Error("Turn manager mode on before renaming it");
         if (from === requested) throw new Error(`Manager is already named ${from}`);
-        if (from === "manager" || requested === "manager") throw new Error(reserved);
         const holders = await others(requested, ctx);
         if (holders.length)
           throw new Error(
@@ -379,7 +377,7 @@ function registerManager(pi: ExtensionAPI) {
     return next;
   }
 
-  function notify(notice: Notice) {
+  function report(owner: string, notice: Notice): Report {
     const { worker, reply, state, kind, reason, checkpoint } = notice;
     const blocked =
       state === "blocked" && (kind === "permission" || kind === "auth" || kind === "question")
@@ -395,46 +393,75 @@ function registerManager(pi: ExtensionAPI) {
       .replace(/\s+/g, " ")
       .slice(0, 160);
     const content = `Worker ${worker.n} ${worker.label}: ${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}`;
-    const signature = createHash("sha256").update(checkpoint.signature).digest("hex").slice(0, 16);
-    let accepted = false;
-    pi.events.emit("pi-stuff:eventloop:enqueue", {
-      event: {
-        id: `worker:${checkpoint.blockId}:${signature}`,
-        source: "worker",
-        kind: "work",
-        content,
-      },
-      accept: () => {
-        accepted = true;
-      },
-    });
-    if (accepted) pi.appendEntry(checkpointKey, checkpoint);
+    return {
+      id: `${checkpoint.blockId}:${digest(checkpoint.signature)}`,
+      source: "worker",
+      type: `worker.${state}`,
+      subject: `worker/${owner}/${worker.n}`,
+      owner,
+      time: new Date(checkpoint.at).toISOString(),
+      data: { content },
+    };
   }
 
   function start(ctx: ExtensionContext, manager: Manager) {
     if (active) return;
     const controller = new AbortController();
+    const outbox: { report: Report; checkpoint?: Checkpoint }[] = [];
+    let flushing = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    controller.signal.addEventListener("abort", () => clearTimeout(retry), { once: true });
+    async function flush() {
+      if (flushing) return;
+      flushing = true;
+      try {
+        while (outbox.length && !controller.signal.aborted) {
+          const [next] = outbox;
+          let result: Awaited<ReturnType<typeof publish>>;
+          try {
+            result = await publish(next.report);
+          } catch {
+            if (controller.signal.aborted) return;
+            clearTimeout(retry);
+            retry = setTimeout(() => void flush(), retryMs);
+            retry.unref();
+            return;
+          }
+          outbox.shift();
+          if (result === "rejected")
+            ctx.ui.notify(`pi-manager: mgrd rejected worker report ${next.report.id}`, "warning");
+          if (next.checkpoint && !controller.signal.aborted)
+            pi.appendEntry(checkpointKey, next.checkpoint);
+        }
+      } finally {
+        flushing = false;
+      }
+    }
+    function send(report: Report, checkpoint?: Checkpoint) {
+      outbox.push({ report, checkpoint });
+      void flush();
+    }
     let lastWarning: string | undefined;
     const watcher = new Watcher(
       manager,
       (notice) => {
         if (!controller.signal.aborted) {
           lastWarning = undefined;
-          notify(notice);
+          send(report(manager.owner, notice), notice.checkpoint);
         }
       },
       (error) => {
         if (lastWarning !== error && !controller.signal.aborted) {
           lastWarning = error;
           ctx.ui.notify(`pi-manager: ${error}`, "warning");
-          pi.events.emit("pi-stuff:eventloop:enqueue", {
-            event: {
-              id: `collector:worker:${Date.now()}`,
-              source: "worker",
-              kind: "work",
-              content: `Worker watcher error: ${error}`,
-            },
-            accept() {},
+          send({
+            id: `watcher:${digest(`${manager.owner}\n${error}`)}`,
+            source: "worker",
+            type: "worker.watcher.failed",
+            subject: `worker/${manager.owner}`,
+            owner: manager.owner,
+            time: new Date().toISOString(),
+            data: { content: `Worker watcher error: ${error}` },
           });
         }
       },

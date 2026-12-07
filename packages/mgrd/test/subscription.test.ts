@@ -663,23 +663,16 @@ test("a rename moves rules, cursor, classifications and turns in one step", asyn
   assert.equal(fresh.pending("area"), undefined);
 });
 
-test("manager cannot be renamed to or from, and the tables stay unchanged", async (t) => {
-  const { fresh, rename, snapshot } = await serve(t);
-  fresh.setRules("area", [fallback]);
+test("manager renames like any other name", async (t) => {
+  const { fresh, rename } = await serve(t);
+  fresh.setRules("manager", [fallback]);
   fresh.add(JSON.stringify(message("a")));
   fresh.pending("manager");
-  fresh.pending("area");
   assert.equal(fresh.ack("manager", 1, { mode: "turn", events: 1 }), "ok");
-  const before = snapshot();
-  for (const [from, to] of [
-    ["manager", "field"],
-    ["area", "manager"],
-  ]) {
-    const response = await rename(from, { name: to });
-    assert.equal(response.status, 400);
-    assert.match(await response.text(), /local event queue that belongs only to manager/);
-  }
-  assert.deepEqual(snapshot(), before);
+  assert.equal((await rename("manager", { name: "field" })).status, 204);
+  assert.deepEqual(fresh.rules("field"), [fallback]);
+  assert.equal((await rename("field", { name: "manager" })).status, 204);
+  assert.deepEqual(fresh.rules("manager"), [fallback]);
 });
 
 test("a failed rename transaction answers 500 and leaves every table unchanged", async (t) => {
