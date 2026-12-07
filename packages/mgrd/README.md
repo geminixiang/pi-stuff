@@ -17,6 +17,22 @@ Each manager is a named subscriber with its own rules and cursor. Following [Clo
 
 Create or change rules only through `PUT /subscriptions/<name>/rules`, which validates them. Do not edit the database directly. Create a new name through its first successful PUT; it starts with new events, not the existing log. Put a catch-all last if a subscriber should receive everything. The built-in subscriber gets one on upgrade so existing routing does not change.
 
+To receive everything from GitHub except repositories owned by `example`, use this rule list without a catch-all. The trailing slash matches the whole owner name in the `owner/repo` subject.
+
+```json
+[
+  {
+    "level": "general",
+    "filter": {
+      "all": [
+        { "exact": { "source": "github" } },
+        { "not": { "prefix": { "subject": "example/" } } }
+      ]
+    }
+  }
+]
+```
+
 ## Measuring interruptions
 
 `turns` and `daily` are proxies for interruptions, not proof that the user was looking. Rule updates never replay events at or behind the cursor; undelivered events ahead of it use the rules in effect when they are delivered, including a previously scanned batch tail or events queued while the subscriber was offline. Unacknowledged deliveries keep their original level on retry. A valid acknowledgement can be retried and counts a turn or steer only when it advances the cursor. An acknowledgement rejected with 400 is an operational error, not a transient failure to retry. To find overlapping urgent routing, look for the same event marked urgent under multiple names in `classified`.

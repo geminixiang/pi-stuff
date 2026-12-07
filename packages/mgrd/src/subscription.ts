@@ -4,7 +4,8 @@ export type Filter =
   | { exact: Record<string, unknown> }
   | { prefix: Record<string, string> }
   | { all: Filter[] }
-  | { any: Filter[] };
+  | { any: Filter[] }
+  | { not: Filter };
 export type Rule = { level: Level; filter: Filter };
 
 const attribute = /^[a-z0-9]+$/;
@@ -21,6 +22,7 @@ function parseFilter(value: unknown): Filter {
   const entries: [string, unknown][] = Object.entries(value);
   if (entries.length !== 1) throw new RuleValidationError("a filter must have exactly one dialect");
   const [dialect, body] = entries[0];
+  if (dialect === "not") return { not: parseFilter(body) };
   if (dialect === "all" || dialect === "any") {
     if (!Array.isArray(body) || !body.length)
       throw new RuleValidationError(`${dialect} needs a non-empty list`);
@@ -63,6 +65,7 @@ export function parseRules(value: unknown): Rule[] {
 }
 
 export function matches(filter: Filter, event: Record<string, unknown>): boolean {
+  if ("not" in filter) return !matches(filter.not, event);
   if ("all" in filter) return filter.all.every((each) => matches(each, event));
   if ("any" in filter) return filter.any.some((each) => matches(each, event));
   if ("exact" in filter)
