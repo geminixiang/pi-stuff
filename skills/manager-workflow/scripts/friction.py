@@ -12,18 +12,25 @@ Metrics, per day and for the whole window:
 - correction_rate: share of human messages that correct the manager
   (the manager was wrong, skipped verification, broke a rule, lost a task).
 - confusion_rate: share asking what something means.
-- expand_rate: share asking for more context before deciding ("展開",
-  "前後文"): a decision presented without enough context.
+- expand_rate: share containing a keyword that asks for more context
+  ("展開", "前後文", "前因後果", "沒頭沒尾"). A keyword proxy, not a decision
+  failure rate: it also hits instructions or quotes that use these words and
+  misses rephrased requests ("為什麼要這麼做"), and "什麼意思" is counted in
+  confusion_rate instead. Compare counts, and read the decision before each hit.
 - pull_rate: share asking for status the manager should have pushed
   ("如何了", "好了嗎", "做到哪", "有啥事").
 - next_rate: share that are a bare "next" — the user pacing a review queue.
   Neutral, not friction; a rising share means he is driving the queue himself.
 - repeat_decision_rate: share of manager replies that re-list pending items
   ("還在等你的") — a proxy for a scattered decision queue.
-- over_two_decisions_rate: share of manager replies asking for too many
-  decisions at once: more than one 「等你決定」 heading, or more than two
-  `D<n>｜` ids in logs written before the decision format changed.
+- over_two_decisions_rate: share of manager replies asking for more than one
+  decision at once, in the formats the skill produces: a reply with two or
+  more 「等你決定」 headings at the start of a line (bold or Markdown), a bare
+  「等你決定」 heading without its own question followed by more than one list
+  item before 「排在後面」, or more than two `D<n>｜` ids from the older format.
+  It counts headings and list items, not the actual number of questions.
 - reply_chars_p50: median length of manager text replies (shorter is easier).
+  Replies that carry a full decision explanation are expected to be longer.
 - turns_per_human_msg: manager assistant messages per human message.
 
 Lower is better for every rate. Compare runs over equal-length windows.
@@ -49,8 +56,19 @@ PULL = re.compile(r"^(如何了|好了嗎|做到哪|進度|有啥事|繼續|還�
 NEXT = re.compile(r"^next\s*$", re.I)
 PENDING = re.compile(r"還在等你的")
 DECISION = re.compile(r"\bD(\d+)[｜|]")
-DECISION_HEADING = re.compile(r"\*\*等你決定")
-EXPAND = re.compile(r"(展開|前後文|講清楚|說清楚)")
+DECISION_HEADING = re.compile(r"^(?:\*\*|#{1,6}\s+)等你決定(.*)$", re.M)
+LIST_ITEM = re.compile(r"^(?:[-*]|\d+[.)])\s", re.M)
+EXPAND = re.compile(r"(展開|前後文|前因後果|沒頭沒尾)")
+
+
+def too_many_decisions(text: str) -> bool:
+    headings = list(DECISION_HEADING.finditer(text))
+    if len(headings) > 1 or len(set(DECISION.findall(text))) > 2:
+        return True
+    if not headings or "：" in headings[0].group(1) or ":" in headings[0].group(1):
+        return False
+    body = text[headings[0].end():].split("排在後面")[0]
+    return len(LIST_ITEM.findall(body)) > 1
 
 
 def text_of(content) -> str:
@@ -107,9 +125,7 @@ def main() -> None:
             s = days[d]
             s["replies"] += 1
             s["pending_lists"] += bool(PENDING.search(t))
-            s["over_two_decisions"] += (
-                len(DECISION_HEADING.findall(t)) > 1 or len(set(DECISION.findall(t))) > 2
-            )
+            s["over_two_decisions"] += too_many_decisions(t)
             lengths[d].append(len(t))
 
     def summarize(s: dict, lens: list[int]) -> dict:
