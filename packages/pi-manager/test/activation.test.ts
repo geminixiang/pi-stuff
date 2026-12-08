@@ -1,8 +1,8 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -63,6 +63,7 @@ const files = {
   status: join(dir, "status.json"),
   event: join(dir, "event.json"),
   drop: join(dir, "drop"),
+  resume: join(dir, "resume.json"),
 };
 writeFileSync(
   join(dir, "rex"),
@@ -92,7 +93,8 @@ if (args.includes("session.view")) {
 } else if (existsSync(${JSON.stringify(files.status)}) && args.includes("program_status")) {
   process.stdout.write(JSON.stringify({ records: [JSON.parse(readFileSync(${JSON.stringify(files.status)}, "utf8"))] }));
 } else if (args.includes("program_resume_records")) {
-  process.stdout.write(JSON.stringify({ records: [] }));
+  const resume = ${JSON.stringify(files.resume)};
+  process.stdout.write(existsSync(resume) ? readFileSync(resume) : JSON.stringify({ records: [] }));
 } else if (args.includes("format")) {
   process.stdout.write(JSON.stringify({ content: "worker output" }));
 } else if (args.includes("rename") && refused && refused === args.at(-2)) {
@@ -142,6 +144,7 @@ beforeEach(() => {
   rmSync(files.status, { force: true });
   rmSync(files.event, { force: true });
   rmSync(files.drop, { force: true });
+  rmSync(files.resume, { force: true });
   rmSync(join(dir, "view-manager.json"), { force: true });
   writeFileSync(files.sessions, JSON.stringify({ sessions: [{ session_id: "worker" }] }));
 });
@@ -597,6 +600,113 @@ test("a first done report that mgrd missed is sent once by the rebuilt session",
   );
 });
 
+async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?: string) {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000001";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "brief" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:50Z",
+        message: { role: "assistant", content: [{ type: "text", text: reply }] },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  if (reply !== undefined)
+    writeFileSync(
+      files.resume,
+      JSON.stringify({
+        records: [
+          {
+            command: ["pi", "--session", id, "--session-dir", sessions],
+            owner: { pid: 1, name: "node" },
+            reported_at: "2026-12-07T00:00:00Z",
+          },
+        ],
+      }),
+    );
+  const done = { state: "done", updated_at: "2026-12-07T00:01:00Z" };
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(done));
+  writeFileSync(
+    files.event,
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record: done },
+          },
+        },
+      },
+    }),
+  );
+  await eventually(() => reported("worker").length === 1);
+  const [event] = reported("worker");
+  assert.equal(event.get("type"), "worker.done");
+  const data = event.get("data");
+  assert.ok(data && typeof data === "object");
+  return new Map(Object.entries(data));
+}
+
+test("a done report carries the worker's whole verified reply, so the manager needs no second read", async (t) => {
+  const reply = "## Result\n\nPR opened.\n\nDecision needed: merge now or wait for review?";
+  const data = await finishPi(t, reply);
+  assert.equal(data.get("reply"), reply);
+  assert.equal(data.get("truncated"), undefined);
+  assert.match(String(data.get("content")), /Worker 1 .*done.*PR opened.*reply=pi-transcript/);
+});
+
+test("a long reply is cut at the cap and marked, pointing to worker_reply for the rest", async (t) => {
+  const reply = `${"é".repeat(20_000)}TAIL`;
+  const data = await finishPi(t, reply);
+  const carried = String(data.get("reply"));
+  assert.equal(data.get("truncated"), true);
+  assert.ok(Buffer.byteLength(carried) <= 16_384);
+  assert.ok(reply.startsWith(carried));
+  assert.doesNotMatch(carried, /TAIL/);
+  assert.match(String(data.get("content")), /worker_reply/);
+});
+
+test("a done report does not copy terminal fallback into the final reply field", async (t) => {
+  const data = await finishPi(t);
+  assert.equal(data.has("reply"), false);
+  assert.match(String(data.get("content")), /reply=terminal/);
+});
+
 test("a worker report advances the checkpoint only after mgrd stores it, and is resent next round", async (t) => {
   process.env.REX_BLOCK = block(50);
   t.after(() => delete process.env.REX_BLOCK);
@@ -648,6 +758,7 @@ test("a worker report advances the checkpoint only after mgrd stores it, and is 
     JSON.stringify(events[0].get("data")),
     /Worker 1 .*blocked \(question\).*Which branch/,
   );
+  assert.equal(JSON.stringify(events[0].get("data")).includes('"reply"'), false);
 });
 
 test("the footer shows the manager name while it is on", async (t) => {
