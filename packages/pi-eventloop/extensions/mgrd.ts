@@ -12,7 +12,7 @@ export type Pulled = {
 export type Instructions = Partial<Record<Pulled["level"], string>>;
 export type Turn = { mode: "turn" | "steer"; events: number };
 export type Transport = (
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT",
   path: string,
   signal: AbortSignal,
   body?: string,
@@ -30,7 +30,7 @@ export type Report = {
   data: Record<string, unknown>;
 };
 
-function refused(error: unknown) {
+export function refused(error: unknown) {
   return error instanceof Error && "code" in error && error.code === "ECONNREFUSED";
 }
 

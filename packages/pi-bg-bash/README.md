@@ -6,4 +6,6 @@ Awaited jobs can wake the Pi session that started them. In a session with manage
 
 State moves forward only when the agent has no copy yet; existing agent state takes precedence. Imported jobs keep their log references because a running process can still be writing to them.
 
+Jobs run through `bash`, so on Windows pi-bg-bash needs Pi running inside WSL or a `bash` from Git Bash on `PATH`; it has not been tested on Windows.
+
 The risky-command gate covers background launches, not Pi's separate foreground shell tool. Use a reviewed workspace; shell programs can observe their normal process environment and perform external effects.

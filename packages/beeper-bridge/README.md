@@ -14,6 +14,8 @@ Translates [Beeper Desktop API](https://developers.beeper.com/desktop-api/) mess
 
 ## Run as a launch agent (macOS)
 
+Run this bridge on one host only, even when several hosts run a manager and their own [mgrd](../mgrd); otherwise every host collects the same notifications. pi-manager does not install bridges. Only the macOS setup below has been run; on Linux or Windows, adapt mgrd's service files.
+
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

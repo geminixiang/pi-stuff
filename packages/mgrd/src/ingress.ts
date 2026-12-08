@@ -1,9 +1,14 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { fileURLToPath } from "node:url";
 import { port } from "./port.ts";
 import type { Store } from "./store.ts";
 import { ValidationError } from "./subscription.ts";
 
 export { port };
+const running = {
+  started: new Date(performance.timeOrigin).toISOString(),
+  source: fileURLToPath(new URL(".", import.meta.url)),
+};
 const maxBytes = 1 << 20;
 const constraintFailed = 19;
 const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules|instructions|rename)$/;
@@ -121,6 +126,8 @@ async function acknowledge(
 }
 
 async function handle(store: Store, request: IncomingMessage, response: ServerResponse) {
+  if (request.url === "/")
+    return request.method === "GET" ? json(response, running) : reply(response, 405);
   if (request.url === "/subscriptions")
     return request.method === "GET" ? json(response, store.subscriptions()) : reply(response, 405);
   if (request.url === "/events")

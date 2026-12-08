@@ -52,20 +52,18 @@ Renaming a subscription moves its rules, instructions, cursor, classifications a
 
 Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again. If you restore an older database backup, restart each manager’s Pi session or cycle `/manager off` then `/manager on <name>` with the same name to discard acknowledgements from the newer database. The instructions upgrade (schema 3) adds the column and copies the handling text pi-eventloop used to hardcode into a `manager` that existed before the upgrade; a new database and other names start without any. To revert it, stop mgrd, back up, run `ALTER TABLE subscription DROP COLUMN instructions; PRAGMA user_version = 2;` with `sqlite3`, then start the older release. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
 
-## Run as a launch agent (macOS)
+## Running it
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>mgrd</string>
-  <key>ProgramArguments</key>
-  <array><string>NODE</string><string>CHECKOUT/packages/mgrd/src/main.ts</string></array>
-  <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>LOG_FILE</string>
-</dict>
-</plist>
-```
+Every host that runs a manager session runs its own mgrd, because worker and background-job reports from that host reach the manager only through it. Bridges are different: each one (Beeper, GitHub) runs on one host only, so the same outside notification is not collected twice; install them by hand on that host.
 
-Replace `NODE`, `CHECKOUT` and `LOG_FILE` with absolute paths, save it under `~/Library/LaunchAgents/`, then `launchctl bootstrap gui/$(id -u) <plist>`.
+[pi-manager](../pi-manager) installs mgrd on the first `/manager on <name>` that finds nothing listening on the port. It says what it is about to install and where before writing anything, never overwrites an existing service of the same name, runs the mgrd of the pi-stuff copy it was loaded from with the same `node`, and starts it. `GET /` reports when this mgrd started and where its code lives. If that code changed after it started, or an older mgrd does not know `GET /`, pi-manager restarts it through the service manager, so a package update takes effect without another setting. It stays running: it uses almost no CPU while idle, so there is no socket activation or idle shutdown.
+
+The service it writes:
+
+- macOS: a launchd LaunchAgent, `~/Library/LaunchAgents/mgrd.plist`, with `KeepAlive`; errors go to `~/Library/Logs/mgrd.log`.
+- Linux: a systemd user unit, `~/.config/systemd/user/mgrd.service`, with `Restart=always`, enabled for the user's session. Run `loginctl enable-linger` if it should run without a login.
+- Windows: a Task Scheduler task named `mgrd`, started at logon, registered from `~/.local/share/manager/mgrd-task.xml` with restart on failure every minute. Task Scheduler restarts a task that fails, which is not quite launchd's `KeepAlive`: an mgrd that exits cleanly is not restarted until the next logon.
+
+Verified: on macOS the same LaunchAgent runs in daily use. The automatic install and restart run in tests against an injected command runner on every platform. They have not been run against a real launchd, systemd or Task Scheduler, so Linux and Windows remain unverified.
+
+To install by hand, write the same file with absolute paths to `node` and `packages/mgrd/src/main.ts` and load it: `launchctl bootstrap gui/$(id -u) <plist>`, `systemctl --user enable --now mgrd.service`, or `schtasks /Create /TN mgrd /XML <file>` then `schtasks /Run /TN mgrd`.

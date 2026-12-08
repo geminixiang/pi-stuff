@@ -9,6 +9,7 @@ import { after, beforeEach, test } from "node:test";
 import { createIngress } from "../../mgrd/src/ingress.ts";
 import { openStore } from "../../mgrd/src/store.ts";
 import { Rex, tag, type View } from "../extensions/rex.ts";
+import type { Host } from "../extensions/service.ts";
 
 const store = openStore(":memory:");
 const server = createIngress(store);
@@ -131,6 +132,22 @@ const renames = () =>
 
 type Entry = { type: "custom"; customType: string; data: unknown };
 
+const commands: string[][] = [];
+const service = { starts: false };
+const host: Host = {
+  platform: "linux",
+  home: join(dir, "home"),
+  uid: 501,
+  node: process.execPath,
+  run: async (file, args) => {
+    commands.push([file, ...args]);
+    if (service.starts && args.includes("--now") && !server.listening)
+      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  },
+  create: async () => true,
+  modified: async () => 0,
+};
+
 function harness() {
   const hooks = new EventEmitter();
   const events = new EventEmitter();
@@ -158,21 +175,24 @@ function harness() {
     roles.push(role);
     names.push(name);
   });
-  activate({
-    events,
-    on: hooks.on.bind(hooks),
-    registerFlag: (name: string) => flags.push(name),
-    getFlag: () => undefined,
-    registerTool: ({ name }: { name: string }) => tools.push(name),
-    registerCommand(name: string, spec: { handler: typeof command }) {
-      assert.equal(name, "manager");
-      command = spec.handler;
-    },
-    appendEntry: (customType: string, data: unknown) =>
-      entries.push({ type: "custom", customType, data }),
-    getActiveTools: () => [],
-    setActiveTools: () => {},
-  } as unknown as ExtensionAPI);
+  activate(
+    {
+      events,
+      on: hooks.on.bind(hooks),
+      registerFlag: (name: string) => flags.push(name),
+      getFlag: () => undefined,
+      registerTool: ({ name }: { name: string }) => tools.push(name),
+      registerCommand(name: string, spec: { handler: typeof command }) {
+        assert.equal(name, "manager");
+        command = spec.handler;
+      },
+      appendEntry: (customType: string, data: unknown) =>
+        entries.push({ type: "custom", customType, data }),
+      getActiveTools: () => [],
+      setActiveTools: () => {},
+    } as unknown as ExtensionAPI,
+    host,
+  );
   const promptGuidelines: string[] = [];
   return {
     events,
@@ -336,6 +356,71 @@ async function mgrdDown(t: { after: (fn: () => Promise<void>) => void }) {
       await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   });
 }
+
+test("when mgrd refuses the connection, /manager on says what it installs, starts it and retries", async (t) => {
+  commands.length = 0;
+  service.starts = true;
+  t.after(() => {
+    service.starts = false;
+  });
+  await mgrdDown(t);
+  const app = harness();
+  await app.start([]);
+  await app.run("on fresh");
+  assert.ok(
+    app.messages.some(
+      (message) =>
+        message.includes("Installing it as a systemd user unit at") &&
+        message.includes(join(dir, "home", ".config", "systemd", "user", "mgrd.service")),
+    ),
+  );
+  assert.deepEqual(commands, [
+    ["systemctl", "--user", "daemon-reload"],
+    ["systemctl", "--user", "enable", "--now", "mgrd.service"],
+  ]);
+  assert.ok(server.listening);
+  assert.deepEqual(store.rules("fresh"), [
+    {
+      level: "urgent",
+      filter: {
+        all: [
+          { any: [{ exact: { source: "worker" } }, { exact: { source: "bg-bash" } }] },
+          { exact: { owner: "fresh" } },
+        ],
+      },
+    },
+  ]);
+  assert.ok(!app.messages.some((message) => message.startsWith("pi-manager:")));
+  await app.run("off");
+});
+
+test("an existing subscription keeps its rules and a running mgrd is not reinstalled", async () => {
+  commands.length = 0;
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  assert.deepEqual(store.rules("alpha"), [
+    { level: "general", filter: { prefix: { source: "" } } },
+  ]);
+  assert.deepEqual(commands, []);
+  await app.run("off");
+});
+
+test("mgrd running older code than installed is restarted through its service", async () => {
+  commands.length = 0;
+  const saved = host.modified;
+  host.modified = async () => Date.now() + 60_000;
+  const app = harness();
+  try {
+    await app.start([]);
+    await app.run("on alpha");
+  } finally {
+    host.modified = saved;
+  }
+  assert.deepEqual(commands, [["systemctl", "--user", "restart", "mgrd.service"]]);
+  assert.ok(app.messages.some((message) => message.includes("runs older code than installed")));
+  await app.run("off");
+});
 
 test("the same watcher failure after a successful reconnect is reported again", async (t) => {
   process.env.REX_BLOCK = block(50);
@@ -527,6 +612,7 @@ test("a refused mgrd rename changes nothing and explains how to reconnect", asyn
   await app.run("on alpha");
   await assert.rejects(app.run("rename beta"), /already has a subscription named beta/);
   await app.run("on gamma");
+  store.db.exec("DELETE FROM subscription WHERE name = 'gamma'");
   await assert.rejects(
     app.run("rename delta"),
     /no subscription named gamma\. If an earlier rename already succeeded in mgrd, reconnect with \/manager on delta/,
@@ -730,6 +816,7 @@ test("a 404 after an earlier rename lists the commands that move the workers", a
   const app = harness();
   await app.start([]);
   await app.run("on alpha");
+  store.db.exec("DELETE FROM subscription WHERE name = 'alpha'");
   await assert.rejects(app.run("rename beta"), (error: Error) => {
     assert.equal(
       error.message,

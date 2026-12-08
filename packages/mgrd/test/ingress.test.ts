@@ -3,6 +3,7 @@ import { once } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { createConnection, type AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createIngress } from "../src/ingress.ts";
 import { openStore } from "../src/store.ts";
 
@@ -65,7 +66,7 @@ test("rejects requests that are not structured CloudEvents", async () => {
   assert.equal((await post("{", "application/cloudevents+json")).status, 400);
   assert.equal((await post([event])).status, 400);
   assert.equal((await fetch(url)).status, 405);
-  assert.equal((await fetch(url.replace("/events", "/"), { method: "POST" })).status, 404);
+  assert.equal((await fetch(url.replace("/events", "/unknown"), { method: "POST" })).status, 404);
   assert.equal((await post("x".repeat((1 << 20) + 1))).status, 413);
 });
 
@@ -176,4 +177,14 @@ test("the store rejects events with missing or mistyped attributes", async () =>
     { ...event, id: "v3", time: "2026-12-03T10:00:00.123456+08:00" },
   ];
   for (const body of valid) assert.equal((await post(body)).status, 201, JSON.stringify(body));
+});
+
+test("GET / reports when this mgrd started and where its code lives", async () => {
+  const response = await fetch(new URL("/", url));
+  assert.equal(response.status, 200);
+  const body: unknown = await response.json();
+  assert.ok(body && typeof body === "object" && "started" in body && "source" in body);
+  assert.equal(body.started, new Date(performance.timeOrigin).toISOString());
+  assert.equal(body.source, fileURLToPath(new URL("../src/", import.meta.url)));
+  assert.equal((await fetch(new URL("/", url), { method: "POST" })).status, 405);
 });
