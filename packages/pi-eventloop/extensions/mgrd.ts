@@ -12,10 +12,11 @@ export type Pulled = {
 export type Instructions = Partial<Record<Pulled["level"], string>>;
 export type Turn = { mode: "turn" | "steer"; events: number };
 export type Transport = (
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT",
   path: string,
   signal: AbortSignal,
   body?: string,
+  extra?: Record<string, string>,
 ) => Promise<{ status: number; body: string }>;
 
 const ingress = "/events";
@@ -30,7 +31,7 @@ export type Report = {
   data: Record<string, unknown>;
 };
 
-function refused(error: unknown) {
+export function refused(error: unknown) {
   return error instanceof Error && "code" in error && error.code === "ECONNREFUSED";
 }
 
@@ -52,7 +53,7 @@ export async function publish(report: Report, transport: Transport = http) {
   throw new Error(`mgrd answered ${response.status}`);
 }
 
-export const http: Transport = (method, target, signal, body) =>
+export const http: Transport = (method, target, signal, body, extra = {}) =>
   new Promise((resolve, reject) => {
     const call = request(
       {
@@ -61,12 +62,13 @@ export const http: Transport = (method, target, signal, body) =>
         method,
         path: target,
         signal,
-        headers: body
-          ? {
-              "Content-Type":
-                target === ingress ? "application/cloudevents+json" : "application/json",
-            }
-          : {},
+        headers: {
+          ...extra,
+          ...(body && {
+            "Content-Type":
+              target === ingress ? "application/cloudevents+json" : "application/json",
+          }),
+        },
       },
       (response) => {
         const chunks: Buffer[] = [];

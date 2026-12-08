@@ -38,9 +38,6 @@ const home = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
 const provider =
   (values["provider-extension"] && resolve(values["provider-extension"])) ||
   join(home, "npm/node_modules/@router-for-me/pi-cliproxyapi-provider/extensions/index.ts");
-const manager = fileURLToPath(
-  new URL("../../packages/pi-manager/extensions/index.ts", import.meta.url),
-);
 const fixture = fileURLToPath(new URL("./fixture.ts", import.meta.url));
 const suite = values.suite ? resolve(values.suite) : import.meta.dirname;
 const actionsFile = join(suite, "actions.json");
@@ -96,8 +93,6 @@ async function run(model, scenario, attempt) {
       "-e",
       provider,
       "-e",
-      manager,
-      "-e",
       fixture,
     ],
     {
@@ -146,7 +141,6 @@ async function run(model, scenario, attempt) {
     child.stdin.on("error", (fault) => {
       error = fault;
     });
-    await call("prompt", { message: `/manager on ${replayName}` });
     for (const tick of ticks(scenario.events)) {
       const start = replies.length;
       await call("prompt", {

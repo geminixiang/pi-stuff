@@ -307,6 +307,7 @@ test("an ack rejects a malformed turn", async () => {
 test("an automatic rollback preserves the original ack error", (t) => {
   const fresh = openStore(":memory:");
   t.after(() => fresh.close());
+  fresh.setRules("manager", [fallback]);
   fresh.add(JSON.stringify(message("a")));
   fresh.db.exec(`
     CREATE TRIGGER rollback_turn BEFORE INSERT ON turns
@@ -750,7 +751,7 @@ test("deleting a subscription removes its rules, cursor, classifications and tur
   assert.equal(fresh.db.prepare("SELECT count(*) AS n FROM events").get()?.n, 1);
   assert.deepEqual(
     ((await (await fetch(url)).json()) as { name: string }[]).map(({ name }) => name),
-    ["field", "manager"],
+    ["field"],
   );
   assert.equal((await remove("area")).status, 404);
   assert.equal((await fetch(`${url}/area`)).status, 405);
@@ -775,6 +776,7 @@ test("a long poll ends as soon as its subscription is deleted", async (t) => {
 test("the subscription list shows each name, cursor and backlog without changing them", async (t) => {
   const { fresh, url, snapshot } = await serve(t);
   fresh.setRules("area", [fallback]);
+  fresh.setRules("manager", [fallback]);
   for (const id of ["a", "b", "c"]) fresh.add(JSON.stringify(message(id)));
   fresh.pending("area");
   assert.equal(fresh.ack("area", 2), "ok");
@@ -826,6 +828,7 @@ test("the instructions upgrade moves the built-in text to manager, and reverts b
   t.after(() => rmSync(dir, { recursive: true }));
   const path = join(dir, "state.db");
   const v2 = openStore(path);
+  v2.setRules("manager", [fallback]);
   assert.deepEqual(v2.instructions("manager"), {});
   v2.setRules("area", [fallback]);
   v2.db.exec("ALTER TABLE subscription DROP COLUMN instructions; PRAGMA user_version = 2");
@@ -860,14 +863,11 @@ test("the instructions upgrade moves the built-in text to manager, and reverts b
   }
 });
 
-test("a new database starts manager without instructions", () => {
+test("a new database starts without any subscription, manager included", () => {
   const fresh = openStore(":memory:");
   try {
-    assert.deepEqual(fresh.instructions("manager"), {});
-    assert.deepEqual(
-      fresh.subscriptions().map(({ name, instructions }) => [name, instructions]),
-      [["manager", false]],
-    );
+    assert.equal(fresh.rules("manager"), undefined);
+    assert.deepEqual(fresh.subscriptions(), []);
   } finally {
     fresh.close();
   }

@@ -34,6 +34,9 @@ export default function fixture(pi: ExtensionAPI) {
     }
     return { status: 404, body: "" };
   });
+  pi.on("session_start", () =>
+    pi.events.emit("pi-stuff:role", { role: "manager", name: replayName }),
+  );
   pi.on("session_shutdown", () => store.close());
   pi.registerFlag("replay-actions", {
     description: "Replay action vocabulary file",

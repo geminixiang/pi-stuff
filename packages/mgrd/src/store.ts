@@ -318,6 +318,7 @@ function migrate(db: DatabaseSync) {
   try {
     const version = schemaVersion(db);
     db.exec(eventsSchema);
+    let fresh = false;
     if (version === 0) {
       const upgrading = db
         .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'subscription'")
@@ -327,6 +328,7 @@ function migrate(db: DatabaseSync) {
         for (const table of previous) db.exec(`ALTER TABLE ${table} RENAME TO ${table}_v0`);
       }
       db.exec(schema);
+      fresh = !upgrading;
       if (upgrading) {
         db.exec(`
           INSERT INTO subscription SELECT name, rules, cursor FROM subscription_v0;
@@ -338,7 +340,7 @@ function migrate(db: DatabaseSync) {
     }
     const managerExisted =
       db.prepare("SELECT 1 FROM subscription WHERE name = 'manager'").get() !== undefined;
-    if (version < 2) {
+    if (version < 2 && !fresh) {
       db.prepare(
         `INSERT OR IGNORE INTO subscription (name, rules, cursor) VALUES ('manager', '[]', ${newest})`,
       ).run();

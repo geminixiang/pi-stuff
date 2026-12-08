@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -42,8 +42,10 @@ test(
       setActiveTools() {},
       sendMessage: send,
     });
+    const roles = [];
+    events.on("pi-stuff:role", (state) => roles.push(state));
     hooks.emit("session_start", {}, { isIdle: () => true, ui: { setStatus() {} } });
-    events.emit("pi-stuff:role", { role: "manager", name: replayName });
+    assert.deepEqual(roles, [{ role: "manager", name: replayName }]);
     await commands.get("replay-tick")(
       JSON.stringify({ at: 0, events: [{ id: "named-1", content: { type: "worker_status" } }] }),
     );
@@ -53,3 +55,8 @@ test(
     assert.equal(existsSync(join(dir, "eventloop.jsonl")), false);
   },
 );
+
+test("the replay runner never loads pi-manager, so it cannot reach the real mgrd or a service manager", () => {
+  const runner = readFileSync(new URL("./run.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(runner, /pi-manager|\/manager on/);
+});
