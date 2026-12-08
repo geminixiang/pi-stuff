@@ -33,7 +33,7 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 ## No black holes
 
 - Check `worker_list` each turn before reporting who is working. Handle blocked notices first: resolve them within existing approval and ask only when the user must act.
-- Use `worker_reply` before the review gate; the notice's `reply=` only names where the reply came from. Marked terminal output isn't a verified reply. Worker completion is evidence for review, not a reason to close the task automatically.
+- Read `data.reply` in the completion event before the review gate. If it is absent or marked `data.truncated`, use `worker_reply`. Marked terminal output isn't a verified reply. Worker completion is evidence for review, not a reason to close the task automatically.
 - Start [pi-manager](../../packages/pi-manager/README.md) from the manager's Rex pane. After a disconnect, check the worker and transcript; Rex cannot replay missed events.
 - Before resuming, reassigning or resending work, check the worker's last reply, `git status`, the current branch, and any same-branch PR and its comments; do not repeat completed external actions.
 

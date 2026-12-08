@@ -19,6 +19,20 @@ import { http, publish, retryMs, type Report } from "../../pi-eventloop/extensio
 import { listing, panePrefix, panes, type Listed, type Pane, type Subscribed } from "./pane.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
+const maxReplyBytes = 16 * 1024;
+
+function completionReply({ state, reply }: Notice) {
+  if (state !== "done" || reply.source === "terminal" || reply.source === "unavailable") return;
+  if (Buffer.byteLength(reply.text) <= maxReplyBytes) return { reply: reply.text };
+  let bytes = 0;
+  let end = 0;
+  for (const char of reply.text) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > maxReplyBytes) break;
+    end += char.length;
+  }
+  return { reply: reply.text.slice(0, end), truncated: true };
+}
 const tab = Type.Object({ n: tabNumber });
 const text = (value: string) => [{ type: "text" as const, text: value }];
 const result = <T>(details: T) => ({ content: text(JSON.stringify(details)), details });
@@ -411,7 +425,8 @@ function registerManager(pi: ExtensionAPI) {
       ?.trim()
       .replace(/\s+/g, " ")
       .slice(0, 160);
-    const content = `Worker ${worker.n} ${worker.label}: ${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}`;
+    const completion = completionReply(notice);
+    const content = `Worker ${worker.n} ${worker.label}: ${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}${completion?.truncated ? " (truncated; use worker_reply for the rest)" : ""}`;
     return {
       id: `${checkpoint.blockId}:${digest(checkpoint.signature)}`,
       source: "worker",
@@ -419,7 +434,7 @@ function registerManager(pi: ExtensionAPI) {
       subject: `worker/${owner}/${worker.n}`,
       owner,
       time: new Date(checkpoint.at).toISOString(),
-      data: { content },
+      data: { content, ...completion },
     };
   }
 
