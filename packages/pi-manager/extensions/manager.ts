@@ -291,7 +291,7 @@ export class Watcher {
         this.statuses.set(block, status);
         if (!this.turnSince.has(block) && (status.state === "done" || status.state === "error")) {
           const at = Date.parse(status.updated_at);
-          if (Number.isFinite(at)) this.turnSince.set(block, at);
+          if (Number.isFinite(at)) this.turnSince.set(block, at + 1);
         }
       }
       if (exit !== undefined) {
@@ -355,7 +355,7 @@ export class Watcher {
     if (state === "done" || state === "error") {
       this.sawCompacting.delete(block);
       const at = Date.parse(status.updated_at);
-      if (Number.isFinite(at)) this.turnSince.set(block, at);
+      if (Number.isFinite(at)) this.turnSince.set(block, at + 1);
     }
     this.emit({
       worker: worker(tab, state),
@@ -372,16 +372,14 @@ export class Watcher {
     const old = this.statuses.get(block);
     if (old && Date.parse(status.updated_at) < Date.parse(old.updated_at)) return;
     this.statuses.set(block, status);
+    if (status.state === "idle" || (status.state === "working" && old?.state !== "working"))
+      this.sawCompacting.delete(block);
     if (
       status.state === "working" &&
       old?.state === "working" &&
       status.msg === "Compacting context"
     )
       this.sawCompacting.add(block);
-    if (status.state === "working" && old?.state !== "working" && this.turnSince.has(block)) {
-      const at = Date.parse(status.updated_at);
-      if (Number.isFinite(at)) this.turnSince.set(block, Math.max(this.turnSince.get(block)!, at));
-    }
     if (!reportable.has(status.state)) return;
     const saved = this.saved.get(block);
     if (
@@ -391,6 +389,10 @@ export class Watcher {
       return;
     if (saved?.signature !== signature(status))
       await this.report(block, status, status.state === "done");
+    else if (status.state === "done" || status.state === "error") {
+      const at = Date.parse(status.updated_at);
+      if (Number.isFinite(at)) this.turnSince.set(block, at + 1);
+    }
   }
 
   private async exit(block: string, code: number) {
