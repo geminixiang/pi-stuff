@@ -12,7 +12,14 @@ import {
   type Status,
   type Tab,
 } from "./rex.ts";
-import { fromJournal, journalNames, piReply, type Reply } from "./replies.ts";
+import {
+  fromJournal,
+  journalNames,
+  piErrors,
+  piReply,
+  type PiError,
+  type Reply,
+} from "./replies.ts";
 import { launchCommand, lineWorker, workerJournal } from "./worker.ts";
 
 export type Worker = Omit<Tab, "windowId"> & { state: string };
@@ -21,6 +28,7 @@ export interface Notice {
   state: string;
   kind?: string;
   reason?: string;
+  errors?: PiError[];
   reply: Reply;
   checkpoint: Checkpoint;
 }
@@ -192,6 +200,7 @@ export class Manager {
     if (tab.kind === "pi") {
       const text = await piReply(await this.rex.resume(tab.blockId), status?.owner, {
         until: status ? Date.parse(status.updated_at) : undefined,
+        currentTurn: status !== undefined,
       });
       if (text) return { text, source: "pi-transcript" };
     }
@@ -301,14 +310,14 @@ export class Watcher {
     this.saved.set(block, checkpoint);
     let state = status.state;
     let reason = status.msg;
-    if (tab.kind === "pi" && state === "done") {
-      const failure = await piReply(await this.manager.rex.resume(block), status.owner, {
+    let errors: PiError[] | undefined;
+    if (tab.kind === "pi" && (state === "done" || state === "error")) {
+      errors = await piErrors(await this.manager.rex.resume(block), status.owner, {
         until: Date.parse(status.updated_at),
-        failure: true,
       });
-      if (failure) {
+      if (errors?.length) {
         state = "error";
-        reason = failure;
+        reason = errors.map((item) => item.message).join(" → ");
       }
     }
     if (tab.kind === "pi" && exited && reply.source !== "pi-transcript") {
@@ -320,6 +329,7 @@ export class Watcher {
       state,
       kind: status.kind,
       reason,
+      ...(errors?.length ? { errors } : {}),
       reply,
       checkpoint,
     });

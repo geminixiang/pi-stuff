@@ -600,7 +600,15 @@ test("a first done report that mgrd missed is sent once by the rebuilt session",
   );
 });
 
-async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?: string) {
+async function finishPiSession(
+  t: { after: (fn: () => Promise<void>) => void },
+  entries: Record<string, unknown>[],
+  status: { state: string; msg?: string; updated_at: string } = {
+    state: "done",
+    updated_at: "2026-12-07T00:01:00Z",
+  },
+  expectedType = `worker.${status.state}`,
+) {
   process.env.REX_BLOCK = block(50);
   store.db.exec("DELETE FROM events");
   const id = "01a00000-0000-7000-8000-000000000001";
@@ -609,40 +617,20 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
   mkdirSync(sessions);
   writeFileSync(
     join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
-    [
-      { type: "session", id },
-      {
-        type: "message",
-        id: "u1",
-        parentId: null,
-        timestamp: "2026-12-07T00:00:10Z",
-        message: { role: "user", content: "brief" },
-      },
-      {
-        type: "message",
-        id: "a1",
-        parentId: "u1",
-        timestamp: "2026-12-07T00:00:50Z",
-        message: { role: "assistant", content: [{ type: "text", text: reply }] },
-      },
-    ]
-      .map((line) => JSON.stringify(line))
-      .join("\n"),
+    [{ type: "session", id }, ...entries].map((line) => JSON.stringify(line)).join("\n"),
   );
-  if (reply !== undefined)
-    writeFileSync(
-      files.resume,
-      JSON.stringify({
-        records: [
-          {
-            command: ["pi", "--session", id, "--session-dir", sessions],
-            owner: { pid: 1, name: "node" },
-            reported_at: "2026-12-07T00:00:00Z",
-          },
-        ],
-      }),
-    );
-  const done = { state: "done", updated_at: "2026-12-07T00:01:00Z" };
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
   writeFileSync(
     files.status,
     JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
@@ -657,7 +645,7 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(done));
+  writeFileSync(files.status, JSON.stringify(status));
   writeFileSync(
     files.event,
     JSON.stringify({
@@ -668,7 +656,7 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
           payload: {
             block_id: block(1),
             name: "program_status_changed",
-            payload: { id: "", record: done },
+            payload: { id: "", record: status },
           },
         },
       },
@@ -676,21 +664,87 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
   );
   await eventually(() => reported("worker").length === 1);
   const [event] = reported("worker");
-  assert.equal(event.get("type"), "worker.done");
+  assert.equal(event.get("type"), expectedType);
   const data = event.get("data");
   assert.ok(data && typeof data === "object");
   return new Map(Object.entries(data));
 }
 
-test("a done report carries the worker's whole verified reply, so the manager needs no second read", async (t) => {
+async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?: string) {
+  if (reply === undefined) {
+    process.env.REX_BLOCK = block(50);
+    store.db.exec("DELETE FROM events");
+    writeFileSync(files.resume, JSON.stringify({ records: [] }));
+    const done = { state: "done", updated_at: "2026-12-07T00:01:00Z" };
+    writeFileSync(
+      files.status,
+      JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+    );
+    const app = harness();
+    t.after(async () => {
+      await app.run("off");
+      delete process.env.REX_BLOCK;
+    });
+    await app.start([]);
+    await app.run("on alpha");
+    await eventually(() =>
+      readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+    );
+    writeFileSync(files.status, JSON.stringify(done));
+    writeFileSync(
+      files.event,
+      JSON.stringify({
+        type: "session_event",
+        payload: {
+          event: {
+            type: "block_event",
+            payload: {
+              block_id: block(1),
+              name: "program_status_changed",
+              payload: { id: "", record: done },
+            },
+          },
+        },
+      }),
+    );
+    await eventually(() => reported("worker").length === 1);
+    const [event] = reported("worker");
+    assert.equal(event.get("type"), "worker.done");
+    const data = event.get("data");
+    assert.ok(data && typeof data === "object");
+    return new Map(Object.entries(data));
+  }
+  return finishPiSession(t, [
+    {
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-12-07T00:00:10Z",
+      message: { role: "user", content: "brief" },
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-12-07T00:00:50Z",
+      message: { role: "assistant", content: [{ type: "text", text: reply }] },
+    },
+  ]);
+}
+
+test("a done report carries the worker's turn reply with neutral wording", async (t) => {
   const reply = "## Result\n\nPR opened.\n\nDecision needed: merge now or wait for review?";
   const data = await finishPi(t, reply);
   assert.equal(data.get("reply"), reply);
   assert.equal(data.get("truncated"), undefined);
-  assert.match(String(data.get("content")), /Worker 1 .*done.*PR opened.*reply=pi-transcript/);
+  assert.match(
+    String(data.get("content")),
+    /Worker 1 .*turn ended \(outcome unverified\).*PR opened.*reply=pi-transcript/,
+  );
+  assert.doesNotMatch(String(data.get("content")), /: done\b/);
 });
 
-test("a long reply is cut at the cap and marked, pointing to worker_reply for the rest", async (t) => {
+test("a long reply is cut at the cap and notes that worker_reply reads the latest reply", async (t) => {
   const reply = `${"é".repeat(20_000)}TAIL`;
   const data = await finishPi(t, reply);
   const carried = String(data.get("reply"));
@@ -698,13 +752,179 @@ test("a long reply is cut at the cap and marked, pointing to worker_reply for th
   assert.ok(Buffer.byteLength(carried) <= 16_384);
   assert.ok(reply.startsWith(carried));
   assert.doesNotMatch(carried, /TAIL/);
-  assert.match(String(data.get("content")), /worker_reply/);
+  assert.match(String(data.get("content")), /worker_reply reads the worker's latest reply/);
+  assert.doesNotMatch(String(data.get("content")), /for the rest/);
 });
 
-test("a done report does not copy terminal fallback into the final reply field", async (t) => {
+test("a done report does not copy terminal fallback into the reply field", async (t) => {
   const data = await finishPi(t);
   assert.equal(data.has("reply"), false);
   assert.match(String(data.get("content")), /reply=terminal/);
+});
+
+test("manual /compact finishing without a new assistant reply does not attach the prior turn reply", async (t) => {
+  const data = await finishPiSession(t, [
+    {
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-12-07T00:00:10Z",
+      message: { role: "user", content: "brief A" },
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-12-07T00:00:30Z",
+      message: { role: "assistant", content: [{ type: "text", text: "A-only reply" }] },
+    },
+    {
+      type: "compaction",
+      id: "c1",
+      parentId: "a1",
+      timestamp: "2026-12-07T00:00:55Z",
+      summary: "compacted",
+    },
+  ]);
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /A-only reply/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("a turn ending with no new assistant reply after a new user message does not attach the prior turn reply", async (t) => {
+  const data = await finishPiSession(t, [
+    {
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-12-07T00:00:10Z",
+      message: { role: "user", content: "brief A" },
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-12-07T00:00:30Z",
+      message: { role: "assistant", content: [{ type: "text", text: "old turn A reply" }] },
+    },
+    {
+      type: "message",
+      id: "u2",
+      parentId: "a1",
+      timestamp: "2026-12-07T00:00:50Z",
+      message: { role: "user", content: "brief B" },
+    },
+  ]);
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /old turn A reply/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("an OSC error turn reads consecutive Pi errors across context_edit and does not attach an older reply", async (t) => {
+  const data = await finishPiSession(
+    t,
+    [
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "older brief" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:20Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "older completed reply" }],
+        },
+      },
+      {
+        type: "message",
+        id: "u2",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:40Z",
+        message: { role: "user", content: "new brief" },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "u2",
+        timestamp: "2026-12-07T00:00:41Z",
+        message: {
+          role: "assistant",
+          provider: "provider-a",
+          model: "model-a",
+          stopReason: "error",
+          errorMessage: "All credentials for model-a are cooling down.",
+          content: [],
+        },
+      },
+      {
+        type: "context_edit",
+        id: "ce1",
+        parentId: "e1",
+        timestamp: "2026-12-07T00:00:42Z",
+        targetId: "e1",
+        replacement: null,
+      },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "ce1",
+        timestamp: "2026-12-07T00:00:45Z",
+        message: {
+          role: "assistant",
+          provider: "provider-a",
+          model: "model-a",
+          stopReason: "error",
+          errorMessage: "All credentials for model-a are cooling down (retry).",
+          content: [],
+        },
+      },
+      {
+        type: "context_edit",
+        id: "ce2",
+        parentId: "e2",
+        timestamp: "2026-12-07T00:00:46Z",
+        targetId: "e2",
+        replacement: null,
+      },
+      {
+        type: "message",
+        id: "e3",
+        parentId: "ce2",
+        timestamp: "2026-12-07T00:00:50Z",
+        message: {
+          role: "assistant",
+          provider: "provider-b",
+          model: "model-b",
+          stopReason: "error",
+          errorMessage: "Usage limit reached.",
+          content: [],
+        },
+      },
+    ],
+    { state: "error", msg: "Usage limit reached.", updated_at: "2026-12-07T00:01:00Z" },
+    "worker.error",
+  );
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /older completed reply/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+  assert.match(String(data.get("content")), /cooling down.*Usage limit reached/s);
+  const errors = data.get("errors");
+  assert.ok(Array.isArray(errors));
+  assert.deepEqual(
+    errors.map((e: Record<string, unknown>) => [e.provider, e.model, e.message]),
+    [
+      ["provider-a", "model-a", "All credentials for model-a are cooling down."],
+      ["provider-a", "model-a", "All credentials for model-a are cooling down (retry)."],
+      ["provider-b", "model-b", "Usage limit reached."],
+    ],
+  );
 });
 
 test("a worker report advances the checkpoint only after mgrd stores it, and is resent next round", async (t) => {
