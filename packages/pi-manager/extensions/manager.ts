@@ -192,7 +192,13 @@ export class Manager {
     throw new Error("Send not confirmed; inspect the worker before retrying");
   }
 
-  async resolveReply(tab: Tab, status?: Status, chosen?: string, latest = true): Promise<Reply> {
+  async resolveReply(
+    tab: Tab,
+    status?: Status,
+    chosen?: string,
+    latest = true,
+    since?: number,
+  ): Promise<Reply> {
     const journal = this.journal(tab);
     const name = chosen ?? (latest ? (await journalNames(journal)).at(-1) : undefined);
     const hook = name ? await fromJournal(journal, name) : undefined;
@@ -200,6 +206,7 @@ export class Manager {
     if (tab.kind === "pi") {
       const text = await piReply(await this.rex.resume(tab.blockId), status?.owner, {
         until: status ? Date.parse(status.updated_at) : undefined,
+        since,
         currentTurn: status !== undefined,
       });
       if (text) return { text, source: "pi-transcript" };
@@ -232,6 +239,7 @@ export class Watcher {
   private exited = new Set<string>();
   private saved = new Map<string, Checkpoint>();
   private cursors = new Map<string, string>();
+  private turnSince = new Map<string, number>();
   connectedAt?: string;
 
   constructor(
@@ -264,6 +272,7 @@ export class Watcher {
       if (this.tabs.has(block)) continue;
       this.statuses.delete(block);
       this.exited.delete(block);
+      this.turnSince.delete(block);
     }
     if (!reconcile) return;
     this.connectedAt = new Date().toISOString();
@@ -274,7 +283,13 @@ export class Watcher {
       const saved = this.saved.get(block);
       if (status && (previous || saved || status.state === "blocked"))
         await this.transition(block, status);
-      else if (status) this.statuses.set(block, status);
+      else if (status) {
+        this.statuses.set(block, status);
+        if (!this.turnSince.has(block) && (status.state === "done" || status.state === "error")) {
+          const at = Date.parse(status.updated_at);
+          if (Number.isFinite(at)) this.turnSince.set(block, at);
+        }
+      }
       if (exit !== undefined) {
         if (previous && !this.exited.has(block)) await this.exit(block, exit);
         else this.exited.add(block);
@@ -300,7 +315,8 @@ export class Watcher {
       entry = (await journalNames(this.manager.journal(tab))).find((name) => name > old);
       if (entry) this.cursors.set(block, entry);
     }
-    const reply = await this.manager.resolveReply(tab, status, entry, !consume);
+    const since = this.turnSince.get(block);
+    const reply = await this.manager.resolveReply(tab, status, entry, !consume, since);
     const checkpoint = {
       blockId: block,
       signature: signature(status),
@@ -314,15 +330,20 @@ export class Watcher {
     if (tab.kind === "pi" && (state === "done" || state === "error")) {
       errors = await piErrors(await this.manager.rex.resume(block), status.owner, {
         until: Date.parse(status.updated_at),
+        since,
       });
       if (errors?.length) {
         state = "error";
         reason = errors.map((item) => item.message).join(" → ");
       }
     }
-    if (tab.kind === "pi" && exited && reply.source !== "pi-transcript") {
+    if (tab.kind === "pi" && exited && reply.source !== "pi-transcript" && !errors?.length) {
       state = "error";
       reason = `${status.msg ?? "exited"} without a reply`;
+    }
+    if (state === "done" || state === "error") {
+      const at = Date.parse(status.updated_at);
+      if (Number.isFinite(at)) this.turnSince.set(block, at);
     }
     this.emit({
       worker: worker(tab, state),
@@ -339,6 +360,10 @@ export class Watcher {
     const old = this.statuses.get(block);
     if (old && Date.parse(status.updated_at) < Date.parse(old.updated_at)) return;
     this.statuses.set(block, status);
+    if (status.state === "working" && old?.state !== "working" && this.turnSince.has(block)) {
+      const at = Date.parse(status.updated_at);
+      if (Number.isFinite(at)) this.turnSince.set(block, Math.max(this.turnSince.get(block)!, at));
+    }
     if (!reportable.has(status.state)) return;
     const saved = this.saved.get(block);
     if (

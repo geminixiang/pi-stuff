@@ -86,7 +86,6 @@ async function readPi(
     until?: number;
     since?: number;
     role?: string;
-    failure?: boolean;
     currentTurn?: boolean;
   },
 ) {
@@ -120,22 +119,13 @@ async function readPi(
   }
   while (leaf) {
     if (
-      options.failure &&
-      object(leaf.message) &&
-      leaf.type === "message" &&
-      leaf.message.role === "assistant"
-    )
-      return leaf.message.stopReason === "error"
-        ? String(leaf.message.errorMessage ?? "provider error")
-        : undefined;
-    if (
       options.currentTurn &&
       (leaf.type === "compaction" ||
         leaf.type === "custom_message" ||
         (leaf.type === "message" && object(leaf.message) && leaf.message.role === "user"))
     )
       return undefined;
-    const text = options.failure ? undefined : textOf(leaf, role);
+    const text = textOf(leaf, role);
     if (text !== undefined) {
       return options.since === undefined ||
         (typeof leaf.timestamp === "string" && Date.parse(leaf.timestamp) >= options.since)
@@ -150,7 +140,7 @@ async function readPi(
 
 async function readPiErrors(
   path: string,
-  options: { session?: string; until?: number },
+  options: { session?: string; until?: number; since?: number },
 ): Promise<PiError[] | undefined> {
   if (!isAbsolute(path)) return;
   const lines = (await readFile(path, "utf8")).split("\n");
@@ -177,7 +167,7 @@ async function readPiErrors(
   }
   const found: PiError[] = [];
   while (leaf) {
-    if (leaf.type === "context_edit") {
+    if (leaf.type !== "message" && leaf.type !== "compaction" && leaf.type !== "custom_message") {
       const parent = leaf.parentId;
       if (typeof leaf.id === "string") entries.delete(leaf.id);
       leaf = typeof parent === "string" ? entries.get(parent) : undefined;
@@ -189,6 +179,12 @@ async function readPiErrors(
       leaf.message.role === "assistant" &&
       leaf.message.stopReason === "error"
     ) {
+      if (
+        options.since !== undefined &&
+        typeof leaf.timestamp === "string" &&
+        Date.parse(leaf.timestamp) < options.since
+      )
+        break;
       const item: PiError = {
         message: String(leaf.message.errorMessage ?? "provider error"),
       };
@@ -286,7 +282,7 @@ export async function piReply(
 export async function piErrors(
   records: Resume[],
   owner?: Status["owner"],
-  options: { until?: number } = {},
+  options: { until?: number; since?: number } = {},
 ) {
   const found = await piSessionFile(records, owner, options.until);
   if (!found) return;
