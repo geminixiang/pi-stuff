@@ -15,7 +15,15 @@ import {
   tag,
   type Tab,
 } from "./rex.ts";
-import { http, publish, retryMs, type Report } from "../../pi-eventloop/extensions/mgrd.ts";
+import {
+  http,
+  publish,
+  refused,
+  retryMs,
+  type Report,
+} from "../../pi-eventloop/extensions/mgrd.ts";
+import { install, lockFile, restart, service, systemHost, type Host } from "./service.ts";
+import { setTimeout as wait } from "node:timers/promises";
 import { listing, panePrefix, panes, type Listed, type Pane, type Subscribed } from "./pane.ts";
 
 const checkpointKey = "pi-manager-checkpoint";
@@ -144,7 +152,52 @@ function sameName(count: number, name: string) {
   return `${count} panes have manager ${name} on. Two panes with one name interrupt each other and compete for the same subscription and workers; turn all but one off.`;
 }
 
-export default function (pi: ExtensionAPI) {
+type Running = { started: string; code: string };
+
+async function probe(): Promise<Running | "outdated" | "refused"> {
+  let response: { status: number; body: string };
+  try {
+    response = await http("GET", "/", AbortSignal.timeout(5000));
+  } catch (error) {
+    if (refused(error)) return "refused";
+    throw error;
+  }
+  if (response.status === 404) return "outdated";
+  if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
+  const value: unknown = JSON.parse(response.body);
+  if (!object(value) || typeof value.started !== "string" || typeof value.code !== "string")
+    throw new Error("mgrd sent an unexpected status");
+  return { started: value.started, code: value.code };
+}
+
+export const settle = { polls: 20, ms: 500 };
+
+async function settled(previous?: string) {
+  for (let attempt = 0; attempt < settle.polls; attempt++) {
+    let state: Awaited<ReturnType<typeof probe>> | undefined;
+    try {
+      state = await probe();
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+    }
+    if (typeof state === "object" && state.started !== previous) return state;
+    await wait(settle.ms);
+  }
+}
+
+const ownRules = (owner: string) => [
+  {
+    level: "urgent",
+    filter: {
+      all: [
+        { any: [{ exact: { source: "worker" } }, { exact: { source: "bg-bash" } }] },
+        { exact: { owner } },
+      ],
+    },
+  },
+];
+
+export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   const rex = new Rex("worker");
   let name: string | undefined;
   let controls: ReturnType<typeof registerManager> | undefined;
@@ -269,11 +322,96 @@ export default function (pi: ExtensionAPI) {
     await new Rex(target.session).focus(target.blockId);
   }
 
+  let ready: string | undefined;
+
+  async function running(ctx: ExtensionContext) {
+    const definition = service(host);
+    const first = await probe();
+    let current: Running | "outdated";
+    let installed = false;
+    if (first === "refused") {
+      if (!definition)
+        throw new Error(
+          `mgrd is not running and cannot be installed automatically on ${host.platform}; start it as described in the mgrd README`,
+        );
+      ctx.ui.notify(
+        `mgrd is not running, so worker reports cannot reach this manager. Installing it as a ${definition.kind} at ${definition.file} (kept if it already exists) and starting it.`,
+        "info",
+      );
+      await install(host, definition);
+      const started = await settled();
+      if (!started) throw new Error(`mgrd did not start; see ${definition.log}`);
+      current = started;
+      installed = true;
+    } else current = first;
+    if (!installed && (current === "outdated" || current.code !== host.installed)) {
+      if (!definition)
+        throw new Error("mgrd runs different code than installed; restart it to load the update");
+      const previous = current === "outdated" ? undefined : current.started;
+      const lock = lockFile(host, previous ?? "outdated");
+      let after: Running | undefined;
+      if (await host.create(lock, "")) {
+        ctx.ui.notify(
+          `mgrd runs older code than installed; restarting its ${definition.kind}.`,
+          "info",
+        );
+        try {
+          await restart(host, definition);
+          after = await settled(previous);
+        } finally {
+          await host.remove(lock);
+        }
+      } else after = await settled(previous);
+      if (!after)
+        throw new Error(`mgrd did not come back after the restart; see ${definition.log}`);
+      current = after;
+    }
+    if (current === "outdated" || current.code !== host.installed)
+      ctx.ui.notify(
+        `pi-manager: mgrd runs different code from this pi-stuff copy even after starting it, so its service probably points at another copy${definition ? ` (${definition.file})` : ""}; update that copy or point the service here.`,
+        "warning",
+      );
+  }
+
+  async function prepare(owner: string, ctx: ExtensionContext) {
+    try {
+      await running(ctx);
+      const path = `/subscriptions/${encodeURIComponent(owner)}/rules`;
+      const found = await http("GET", path, AbortSignal.timeout(5000));
+      if (found.status === 404) {
+        const created = await http(
+          "PUT",
+          path,
+          AbortSignal.timeout(5000),
+          JSON.stringify(ownRules(owner)),
+          { "If-None-Match": "*" },
+        );
+        if (created.status === 204)
+          ctx.ui.notify(
+            `Created the mgrd subscription ${owner}: its own worker and background-job reports are urgent. Change it with PUT /subscriptions/${owner}/rules.`,
+            "info",
+          );
+        else if (created.status !== 412)
+          throw new Error(`mgrd answered ${created.status} creating ${owner}: ${created.body}`);
+      } else if (found.status !== 200)
+        throw new Error(`mgrd answered ${found.status} reading the rules of ${owner}`);
+      ready = owner;
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      ctx.ui.notify(
+        `pi-manager: ${error.message}. Run /manager on ${owner} again to retry.`,
+        "warning",
+      );
+    }
+  }
+
   async function apply(next: string | undefined, ctx: ExtensionContext) {
     await controls?.stop();
     name = next;
     ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
     await label(next, ctx);
+    ready = undefined;
+    if (next) await prepare(next, ctx);
     const stopping: Promise<unknown>[] = [];
     pi.events.emit("pi-stuff:role", {
       role: next ? "manager" : undefined,
@@ -361,6 +499,7 @@ export default function (pi: ExtensionAPI) {
           await apply(next, ctx);
         } else if (next) {
           await label(next, ctx);
+          if (ready !== next) await prepare(next, ctx);
           pi.events.emit("pi-stuff:role", { role: "manager", name: next });
         } else {
           await label(undefined, ctx);
