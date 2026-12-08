@@ -1218,6 +1218,106 @@ test("an active turn that unblocks and writes a new reply still attaches that re
   assert.match(String(data.get("content")), /reply=pi-transcript/);
 });
 
+test("auto-compaction at the end of a turn (working->working(Compacting context)->working->done) still attaches that turn's reply", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000005";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "brief B" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:30Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "Turn B reply before auto-compaction" }],
+        },
+      },
+      {
+        type: "compaction",
+        id: "c1",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:40Z",
+        summary: "auto-compacted",
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "working",
+        msg: "Compacting context",
+        updated_at: "2026-12-07T00:00:35Z",
+      }),
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:45Z" }),
+      statusEvent({ state: "done", updated_at: "2026-12-07T00:00:50Z" }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 1);
+  const [first] = reported("worker");
+  assert.equal(first.get("type"), "worker.done");
+  const data = new Map(Object.entries(first.get("data") as Record<string, unknown>));
+  assert.equal(data.get("reply"), "Turn B reply before auto-compaction");
+  assert.match(String(data.get("content")), /reply=pi-transcript/);
+});
+
 test("a worker report advances the checkpoint only after mgrd stores it, and is resent next round", async (t) => {
   process.env.REX_BLOCK = block(50);
   t.after(() => delete process.env.REX_BLOCK);

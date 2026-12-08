@@ -198,6 +198,7 @@ export class Manager {
     chosen?: string,
     latest = true,
     since?: number,
+    allowCompaction = false,
   ): Promise<Reply> {
     const journal = this.journal(tab);
     const name = chosen ?? (latest ? (await journalNames(journal)).at(-1) : undefined);
@@ -208,6 +209,7 @@ export class Manager {
         until: status ? Date.parse(status.updated_at) : undefined,
         since,
         currentTurn: status !== undefined,
+        allowCompaction,
       });
       if (text) return { text, source: "pi-transcript" };
     }
@@ -240,6 +242,7 @@ export class Watcher {
   private saved = new Map<string, Checkpoint>();
   private cursors = new Map<string, string>();
   private turnSince = new Map<string, number>();
+  private sawCompacting = new Set<string>();
   connectedAt?: string;
 
   constructor(
@@ -273,6 +276,7 @@ export class Watcher {
       this.statuses.delete(block);
       this.exited.delete(block);
       this.turnSince.delete(block);
+      this.sawCompacting.delete(block);
     }
     if (!reconcile) return;
     this.connectedAt = new Date().toISOString();
@@ -316,7 +320,14 @@ export class Watcher {
       if (entry) this.cursors.set(block, entry);
     }
     const since = this.turnSince.get(block);
-    const reply = await this.manager.resolveReply(tab, status, entry, !consume, since);
+    const reply = await this.manager.resolveReply(
+      tab,
+      status,
+      entry,
+      !consume,
+      since,
+      this.sawCompacting.has(block),
+    );
     const checkpoint = {
       blockId: block,
       signature: signature(status),
@@ -342,6 +353,7 @@ export class Watcher {
       reason = `${status.msg ?? "exited"} without a reply`;
     }
     if (state === "done" || state === "error") {
+      this.sawCompacting.delete(block);
       const at = Date.parse(status.updated_at);
       if (Number.isFinite(at)) this.turnSince.set(block, at);
     }
@@ -360,6 +372,12 @@ export class Watcher {
     const old = this.statuses.get(block);
     if (old && Date.parse(status.updated_at) < Date.parse(old.updated_at)) return;
     this.statuses.set(block, status);
+    if (
+      status.state === "working" &&
+      old?.state === "working" &&
+      status.msg === "Compacting context"
+    )
+      this.sawCompacting.add(block);
     if (status.state === "working" && old?.state !== "working" && this.turnSince.has(block)) {
       const at = Date.parse(status.updated_at);
       if (Number.isFinite(at)) this.turnSince.set(block, Math.max(this.turnSince.get(block)!, at));

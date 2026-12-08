@@ -87,6 +87,7 @@ async function readPi(
     since?: number;
     role?: string;
     currentTurn?: boolean;
+    allowCompaction?: boolean;
   },
 ) {
   if (!isAbsolute(path)) return;
@@ -120,7 +121,7 @@ async function readPi(
   while (leaf) {
     if (
       options.currentTurn &&
-      (leaf.type === "compaction" ||
+      ((leaf.type === "compaction" && !options.allowCompaction) ||
         leaf.type === "custom_message" ||
         (leaf.type === "message" && object(leaf.message) && leaf.message.role === "user"))
     )
