@@ -15,9 +15,7 @@ export interface PiError {
   model?: string;
   message: string;
 }
-export type Journal =
-  | { session: string; entry: string }
-  | { text: string; source: "stop-hook" | "agy-stream" };
+export type Journal = { text: string; source: "stop-hook" | "agy-stream" };
 
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -81,7 +79,6 @@ function parse(line: string): unknown {
 async function readPi(
   path: string,
   options: {
-    entry?: string;
     session?: string;
     until?: number;
     since?: number;
@@ -105,10 +102,6 @@ async function readPi(
   for (const line of lines.slice(1)) {
     const entry = parse(line);
     if (!object(entry) || typeof entry.id !== "string") continue;
-    if (options.entry) {
-      if (entry.id === options.entry) return textOf(entry, role);
-      continue;
-    }
     if (
       options.until !== undefined &&
       typeof entry.timestamp === "string" &&
@@ -221,11 +214,6 @@ export async function fromJournal(dir: string, name: string): Promise<Reply | un
   ) {
     return { text: data.text, source: data.source };
   }
-  if (typeof data.session !== "string" || typeof data.entry !== "string") return;
-  const session = data.session;
-  const entry = data.entry;
-  const text = await optionalFile(() => readPi(session, { entry }));
-  if (text !== undefined) return { text, source: "pi-transcript" };
 }
 
 async function piSessionFile(

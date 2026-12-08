@@ -145,13 +145,8 @@ export async function subscribe(
         if (fresh.length) {
           const found = await transport("GET", `${path}/instructions`, signal);
           if (signal.aborted) return;
-          if (found.status !== 200 && found.status !== 404)
-            throw new Error(`mgrd answered ${found.status}`);
-          turn = await deliver(
-            fresh,
-            found.status === 200 ? instructionsFrom(found.body) : {},
-            signal,
-          );
+          if (found.status !== 200) throw new Error(`mgrd answered ${found.status}`);
+          turn = await deliver(fresh, instructionsFrom(found.body), signal);
         }
         if (signal.aborted) return;
         handed = Math.max(handed, seq);

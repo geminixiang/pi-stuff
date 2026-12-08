@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import { basename, dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
 const escape = (text: string) =>
@@ -39,7 +38,7 @@ function card(task: Record<string, SQLOutputValue>, path: string) {
   const agent = string(task.agent_id);
   const due = string(task.due);
   const note = string(task.note);
-  return `<article><h3>#${escape(String(task.id))} ${escape(string(task.title))}</h3><small>${escape(basename(dirname(path)) === ".pi" ? dirname(dirname(path)) : path)}</small>
+  return `<article><h3>#${escape(String(task.id))} ${escape(string(task.title))}</h3><small>${escape(path)}</small>
 ${agent ? `<p>Agent: ${escape(agent)}</p>` : ""}
 ${due ? `<p>Due: ${escape(due)}</p>` : ""}
 ${note ? `<p>${escape(note)}</p>` : ""}

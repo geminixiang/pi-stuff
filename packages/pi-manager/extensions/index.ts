@@ -168,7 +168,7 @@ function sameName(count: number, name: string) {
 
 type Running = { started: string; code: string };
 
-async function probe(): Promise<Running | "outdated" | "refused"> {
+async function probe(): Promise<Running | "refused"> {
   let response: { status: number; body: string };
   try {
     response = await http("GET", "/", AbortSignal.timeout(5000));
@@ -176,7 +176,6 @@ async function probe(): Promise<Running | "outdated" | "refused"> {
     if (refused(error)) return "refused";
     throw error;
   }
-  if (response.status === 404) return "outdated";
   if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
   const value: unknown = JSON.parse(response.body);
   if (!object(value) || typeof value.started !== "string" || typeof value.code !== "string")
@@ -265,8 +264,6 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     let subscriptions: Subscribed[];
     try {
       const response = await http("GET", "/subscriptions", AbortSignal.timeout(10_000));
-      if (response.status === 404)
-        throw new Error("mgrd answered 404; restart mgrd so it can list subscriptions");
       if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
       subscriptions = subscriptionList(JSON.parse(response.body));
     } catch (error) {
@@ -341,7 +338,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   async function running(ctx: ExtensionContext) {
     const definition = service(host);
     const first = await probe();
-    let current: Running | "outdated";
+    let current: Running;
     let installed = false;
     if (first === "refused") {
       if (!definition)
@@ -358,11 +355,11 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       current = started;
       installed = true;
     } else current = first;
-    if (!installed && (current === "outdated" || current.code !== host.installed)) {
+    if (!installed && current.code !== host.installed) {
       if (!definition)
         throw new Error("mgrd runs different code than installed; restart it to load the update");
-      const previous = current === "outdated" ? undefined : current.started;
-      const lock = lockFile(host, previous ?? "outdated");
+      const previous = current.started;
+      const lock = lockFile(host, previous);
       let after: Running | undefined;
       if (await host.create(lock, "")) {
         ctx.ui.notify(
@@ -380,7 +377,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
         throw new Error(`mgrd did not come back after the restart; see ${definition.log}`);
       current = after;
     }
-    if (current === "outdated" || current.code !== host.installed)
+    if (current.code !== host.installed)
       ctx.ui.notify(
         `pi-manager: mgrd runs different code from this pi-stuff copy even after starting it, so its service probably points at another copy${definition ? ` (${definition.file})` : ""}; update that copy or point the service here.`,
         "warning",
@@ -444,7 +441,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       .getEntries()
       .findLast((entry) => entry.type === "custom" && entry.customType === managerKey);
     const saved = entry?.type === "custom" ? entry.data : undefined;
-    await apply(saved === true ? "manager" : isManagerName(saved) ? saved : undefined, ctx);
+    await apply(isManagerName(saved) ? saved : undefined, ctx);
   });
   pi.on("session_shutdown", async (_event, ctx) => {
     name = undefined;

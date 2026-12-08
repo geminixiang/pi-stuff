@@ -333,14 +333,14 @@ test("manager mode is off by default, changes in place, and follows the session 
   await assert.rejects(app.run("invalid"), /Use \/manager/);
 });
 
-test("a name persists on resume, can change in place, and accepts old entries", async (t) => {
+test("a name persists on resume and can change in place", async (t) => {
   const previous = process.env.REX_BLOCK;
   delete process.env.REX_BLOCK;
   t.after(() => {
     if (previous !== undefined) process.env.REX_BLOCK = previous;
   });
   const app = harness();
-  await app.start([{ type: "custom", customType: "pi-manager-enabled", data: true }]);
+  await app.start([{ type: "custom", customType: "pi-manager-enabled", data: "manager" }]);
   await app.run("on project-2");
   await assert.rejects(app.run("on Bad/Name"), /lowercase/);
   await assert.rejects(app.run("on two names"), /Use \/manager/);
@@ -353,13 +353,6 @@ test("a name persists on resume, can change in place, and accepts old entries", 
   await resumed.run("on");
   assert.deepEqual(resumed.names, ["project-2", "project-2"]);
   assert.equal(resumed.entries().at(-1)?.data, "project-2");
-  const legacy = harness();
-  await legacy.start([{ type: "custom", customType: "pi-manager-enabled", data: true }]);
-  await legacy.run("on");
-  assert.deepEqual(legacy.names, ["manager", "manager"]);
-  assert.deepEqual(legacy.entries(), [
-    { type: "custom", customType: "pi-manager-enabled", data: true },
-  ]);
 });
 
 test("no launch role exists: every session is an ordinary agent until /manager on", async () => {

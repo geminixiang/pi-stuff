@@ -15,7 +15,7 @@ The manager's local event store. External events reach the manager through one i
 
 Each manager is a named subscriber with its own rules and cursor. Following [CloudEvents Subscriptions](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md), only matching events are delivered. The first matching rule sets the level, so put exceptions before broader rules. Keep priority and routing in the subscriber's rules, not in the bridges.
 
-Create or change rules only through `PUT /subscriptions/<name>/rules`, which validates them. Do not edit the database directly. Create a new name through its first successful PUT; it starts with new events, not the existing log. Put a catch-all last if a subscriber should receive everything. The built-in subscriber gets one on upgrade so existing routing does not change.
+Create or change rules only through `PUT /subscriptions/<name>/rules`, which validates them. Do not edit the database directly. Create a new name through its first successful PUT; it starts with new events, not the existing log. Put a catch-all last if a subscriber should receive everything.
 
 To receive everything from GitHub except repositories owned by `example`, use this rule list without a catch-all. The trailing slash matches the whole owner name in the `owner/repo` subject.
 
@@ -50,9 +50,9 @@ Renaming a subscription moves its rules, instructions, cursor, classifications a
 - Acknowledgement means an event reached the session, not that a turn already processed it.
 - SQLite uses a synchronous busy timeout: while it waits for a lock, mgrd cannot handle other requests.
 
-## Schema upgrades
+## Schema version
 
-Back up before restarting on newer code. mgrd migrates older databases in a transaction and refuses to open a newer schema. The subscription-filter upgrade leaves the tables intact; a rollback to the named-subscriber release does not require restoring stale data. Its implicit fallback does mean nonmatching events will be delivered again. If you restore an older database backup, restart each manager’s Pi session or cycle `/manager off` then `/manager on <name>` with the same name to discard acknowledgements from the newer database. The instructions upgrade (schema 3) adds the column and copies the handling text pi-eventloop used to hardcode into a `manager` that existed before the upgrade; other names start without any. To revert it, stop mgrd, back up, run `ALTER TABLE subscription DROP COLUMN instructions; PRAGMA user_version = 2;` with `sqlite3`, then start the older release. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
+mgrd opens schema version 3 and initializes version 0 only when the database has no tables. It rejects all other databases before changing their journal mode. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
 
 ## Running it
 
@@ -60,9 +60,9 @@ Every host that runs a manager session runs its own mgrd, because worker and bac
 
 [pi-manager](../pi-manager) installs mgrd on the first `/manager on <name>` that finds nothing listening on the port. It says what it is about to install and where before writing anything, never overwrites an existing service of the same name, and starts it. The service runs the mgrd of the pi-stuff copy it was loaded from, with the `node` found on `PATH` that leads to the running executable rather than its versioned install path, so upgrading Node through a package manager does not break the service. A failed step is shown with the service manager's own message and where its log is; the same `/manager on <name>` tries again. mgrd stays running: it uses almost no CPU while idle, so there is no socket activation or idle shutdown.
 
-`GET /` reports when this mgrd started and a hash of the code it loaded (`src/code.ts`). pi-manager compares that hash with the mgrd code of its own copy. When they differ, or an older mgrd does not know `GET /`, it restarts mgrd through the service manager, so a package update takes effect without a version setting. Panes that notice the same update together restart it once: a lock file next to the database, named after the running instance, lets the first pane restart it while the others wait for the new instance. If the restarted mgrd still runs different code, its service points at another copy of pi-stuff; pi-manager says so and leaves the service alone.
+`GET /` reports when this mgrd started and a hash of the code it loaded (`src/code.ts`). pi-manager compares that hash with the mgrd code of its own copy. When they differ, it restarts mgrd through the service manager, so a package update takes effect without a version setting. Panes that notice the same update together restart it once: a lock file next to the database, named after the running instance, lets the first pane restart it while the others wait for the new instance. If the restarted mgrd still runs different code, its service points at another copy of pi-stuff; pi-manager says so and leaves the service alone.
 
-A new name gets its first rule with a conditional `PUT` (`If-None-Match: *`), which mgrd answers with 412 when the subscription already exists, so rules someone wrote in the meantime are never replaced. A new database starts without any subscription; only a database upgraded from the single-subscriber release keeps its `manager`.
+A new name gets its first rule with a conditional `PUT` (`If-None-Match: *`), which mgrd answers with 412 when the subscription already exists, so rules someone wrote in the meantime are never replaced. A new database starts without any subscription.
 
 The service files, as pi-manager writes them (source: `packages/pi-manager/extensions/service.ts`); to install by hand, replace `NODE`, `MAIN` (`packages/mgrd/src/main.ts`) and `HOME` with absolute paths.
 

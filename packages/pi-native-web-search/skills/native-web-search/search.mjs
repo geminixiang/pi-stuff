@@ -181,9 +181,7 @@ function collectModuleCandidates(fileName = "index.js") {
 	for (const start of [cwd, scriptDir]) {
 		let dir = start;
 		for (let i = 0; i < 8; i++) {
-			for (const scope of ["@earendil-works", "@mariozechner"]) {
-			add(join(dir, "node_modules", scope, "pi-ai", "dist", fileName));
-		}
+			add(join(dir, "node_modules", "@earendil-works", "pi-ai", "dist", fileName));
 			add(join(dir, "packages", "ai", "dist", fileName));
 			add(join(dir, "ai", "dist", fileName));
 			const parent = dirname(dir);
@@ -199,10 +197,8 @@ function collectModuleCandidates(fileName = "index.js") {
 			const piDir = dirname(piReal);
 			add(join(piDir, "..", "..", "ai", "dist", fileName));
 			add(join(piDir, "..", "..", "pi-ai", "dist", fileName));
-			for (const scope of ["@earendil-works", "@mariozechner"]) {
-				add(join(piDir, "..", "node_modules", scope, "pi-ai", "dist", fileName));
-				add(join(piDir, "..", "..", "node_modules", scope, "pi-ai", "dist", fileName));
-			}
+			add(join(piDir, "..", "node_modules", "@earendil-works", "pi-ai", "dist", fileName));
+			add(join(piDir, "..", "..", "node_modules", "@earendil-works", "pi-ai", "dist", fileName));
 		} catch {
 			// ignore
 		}
@@ -214,17 +210,15 @@ function collectModuleCandidates(fileName = "index.js") {
 }
 
 async function importPiAiSubpath(subpath = "") {
-	const packages = ["@earendil-works/pi-ai", "@mariozechner/pi-ai"];
-	const tried = [];
-	for (const packageName of packages) {
-		const specifier = `${packageName}${subpath}`;
-		try {
-			return { module: await import(specifier), tried };
-		} catch (err) {
-			tried.push(`${specifier} (${err?.code || err?.message || "not found"})`);
-		}
+	const specifier = `@earendil-works/pi-ai${subpath}`;
+	try {
+		return { module: await import(specifier), tried: [] };
+	} catch (err) {
+		return {
+			module: undefined,
+			tried: [`${specifier} (${err?.code || err?.message || "not found"})`],
+		};
 	}
-	return { module: undefined, tried };
 }
 
 async function loadPiAi() {
@@ -242,7 +236,7 @@ async function loadPiAi() {
 	}
 
 	throw new Error(
-		`Could not load @earendil-works/pi-ai (or legacy @mariozechner/pi-ai). Install Pi with its bundled pi-ai.\nTried:\n- ${tried.join("\n- ")}`,
+		`Could not load @earendil-works/pi-ai. Install Pi with its bundled pi-ai.\nTried:\n- ${tried.join("\n- ")}`,
 	);
 }
 

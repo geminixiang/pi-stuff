@@ -12,8 +12,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
-import { migrateState } from "../../pi-state/migrate.ts";
 import { isAbsolute, join, resolve } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Box, Text } from "@earendil-works/pi-tui";
@@ -185,8 +183,6 @@ export function createBgBash(options: BgBashOptions = {}) {
     const stateDir =
       options.stateDir ?? join(getAgentDir(), "bg-bash");
     const registryPath = join(stateDir, "jobs.json");
-    if (options.stateDir === undefined)
-      migrateState(join(homedir(), ".pi", "bg-bash", "jobs.json"), registryPath);
     const logDir = join(stateDir, "logs");
     const enqueue = createQueue(pi, 500);
     let run = 0;
@@ -809,12 +805,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         keep.push(j);
         if (j.owner !== owner || jobs.has(j.id)) continue;
         // Same pid is not enough: in-process subagent sessions share it. Only adopt
-        // our own session's jobs; legacy records without a session go to the first
-        // session that adopts them and are claimed so no other session touches them.
-        if (j.session === undefined && session !== undefined) {
-          j.session = session;
-          changed = true;
-        }
+        // our own session's jobs.
         if (j.session === session) jobs.set(j.id, j);
       }
       if (changed) {

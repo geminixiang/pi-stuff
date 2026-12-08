@@ -5,7 +5,7 @@
 
 Sources:
 - the manager's pi session log (dispatch tool calls and worker notices)
-- the task DB (`.pi/tasks.db`, pi-tasks)
+- the task DB (`~/.pi/agent/tasks/<sha256>.db`, pi-tasks)
 - legacy watcher logs for historical comparisons
 
 Metrics:
@@ -64,7 +64,15 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("session", type=Path)
     ap.add_argument("--tasks-db", type=Path, default=project_task_db())
-    ap.add_argument("--watch-logs", default=str(Path.home() / ".pi/bg-bash/logs/*.log"))
+    ap.add_argument(
+        "--watch-logs",
+        default=str(
+            Path(os.environ.get("PI_CODING_AGENT_DIR", Path.home() / ".pi" / "agent"))
+            / "bg-bash"
+            / "logs"
+            / "*.log"
+        ),
+    )
     ap.add_argument("--since", default="2026-11-10")
     ap.add_argument("--until")
     args = ap.parse_args()
