@@ -1,7 +1,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -65,25 +73,36 @@ const files = {
   drop: join(dir, "drop"),
   resume: join(dir, "resume.json"),
 };
+const atomicWrite = (file: string, content: string) => {
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, content);
+  renameSync(tmp, file);
+};
+
 writeFileSync(
   join(dir, "rex"),
   `#!/usr/bin/env node
 const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 const args = process.argv.slice(2);
-appendFileSync(${JSON.stringify(files.log)}, JSON.stringify(args) + "\\n");
+const log = () => appendFileSync(${JSON.stringify(files.log)}, JSON.stringify(args) + "\\n");
 const refused = existsSync(${JSON.stringify(files.refuse)}) ? readFileSync(${JSON.stringify(files.refuse)}, "utf8") : "";
 if (args.includes("session.view")) {
+  log();
   if (refused === "view") { process.stderr.write("Rex is not running"); process.exit(1); }
   const own = ${JSON.stringify(dir)} + "/view-" + args[args.indexOf("-s") + 1] + ".json";
   process.stdout.write(readFileSync(existsSync(own) ? own : ${JSON.stringify(files.view)}));
 } else if (args.includes("ls")) {
+  log();
   if (refused === "ls") { process.stdout.write("not json"); process.exit(0); }
   process.stdout.write(readFileSync(${JSON.stringify(files.sessions)}));
 } else if (args.includes("inspect")) {
+  log();
   process.stdout.write(readFileSync(${JSON.stringify(files.inspect)}));
 } else if (existsSync(${JSON.stringify(files.drop)}) && args.includes("events")) {
+  log();
   process.exit(0);
 } else if (existsSync(${JSON.stringify(files.status)}) && args.includes("events")) {
+  log();
   let sent = false;
   setInterval(() => {
     if (sent || !existsSync(${JSON.stringify(files.event)})) return;
@@ -92,14 +111,20 @@ if (args.includes("session.view")) {
   }, 20);
 } else if (existsSync(${JSON.stringify(files.status)}) && args.includes("program_status")) {
   process.stdout.write(JSON.stringify({ records: [JSON.parse(readFileSync(${JSON.stringify(files.status)}, "utf8"))] }));
+  log();
 } else if (args.includes("program_resume_records")) {
+  log();
   const resume = ${JSON.stringify(files.resume)};
   process.stdout.write(existsSync(resume) ? readFileSync(resume) : JSON.stringify({ records: [] }));
 } else if (args.includes("format")) {
+  log();
   process.stdout.write(JSON.stringify({ content: "worker output" }));
 } else if (args.includes("rename") && refused && refused === args.at(-2)) {
+  log();
   process.stderr.write("block not found");
   process.exit(1);
+} else {
+  log();
 }
 `,
 );
@@ -553,7 +578,7 @@ test("a first done report that mgrd missed is sent once by the rebuilt session",
   store.db.exec("DELETE FROM events");
   const working = { state: "working", updated_at: "2026-12-07T00:00:00Z" };
   const done = { state: "done", updated_at: "2026-12-07T00:01:00Z" };
-  writeFileSync(files.status, JSON.stringify(working));
+  atomicWrite(files.status, JSON.stringify(working));
   await mgrdDown(t);
   const before = harness();
   await before.start([]);
@@ -561,7 +586,7 @@ test("a first done report that mgrd missed is sent once by the rebuilt session",
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(done));
+  atomicWrite(files.status, JSON.stringify(done));
   writeFileSync(
     files.event,
     JSON.stringify({
@@ -645,7 +670,7 @@ async function finishPiSession(
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(status));
+  atomicWrite(files.status, JSON.stringify(status));
   writeFileSync(
     files.event,
     JSON.stringify({
@@ -690,7 +715,7 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
     await eventually(() =>
       readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
     );
-    writeFileSync(files.status, JSON.stringify(done));
+    atomicWrite(files.status, JSON.stringify(done));
     writeFileSync(
       files.event,
       JSON.stringify({
@@ -1393,8 +1418,8 @@ test("after restoring a confirmed checkpoint (/manager off then on), opening and
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(doneA));
-  writeFileSync(files.event, statusEvent(doneA));
+  atomicWrite(files.status, JSON.stringify(doneA));
+  atomicWrite(files.event, statusEvent(doneA));
   await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
   await app.run("off");
   rmSync(files.event, { force: true });
@@ -1505,8 +1530,8 @@ test("after restoring a confirmed checkpoint (/manager off then on), a failed ma
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(errA));
-  writeFileSync(files.event, statusEvent(errA));
+  atomicWrite(files.status, JSON.stringify(errA));
+  atomicWrite(files.event, statusEvent(errA));
   await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
   await app.run("off");
   rmSync(files.event, { force: true });
@@ -1616,8 +1641,8 @@ test("after restoring while worker is blocked (auth), closing the dialog does no
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(blockedAuth));
-  writeFileSync(files.event, [statusEvent(doneA), statusEvent(blockedAuth)].join("\n"));
+  atomicWrite(files.status, JSON.stringify(blockedAuth));
+  atomicWrite(files.event, [statusEvent(doneA), statusEvent(blockedAuth)].join("\n"));
   await eventually(() => reported("worker").length === 2 && confirmed(app.entries()).length === 2);
   await app.run("off");
   rmSync(files.event, { force: true });
@@ -1626,7 +1651,7 @@ test("after restoring while worker is blocked (auth), closing the dialog does no
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.event, statusEvent({ state: "done", updated_at: "2026-12-07T00:00:45Z" }));
+  atomicWrite(files.event, statusEvent({ state: "done", updated_at: "2026-12-07T00:00:45Z" }));
   const forWorker1 = () =>
     reported("worker").filter((event) => event.get("subject") === "worker/alpha/1");
   await eventually(() => forWorker1().length === 3);
@@ -1855,7 +1880,7 @@ test("after restoring on an idle snapshot following an aborted 429 retry, a fail
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(idleB));
+  atomicWrite(files.status, JSON.stringify(idleB));
   writeFileSync(
     files.event,
     [
@@ -1989,7 +2014,7 @@ test("after restoring on an idle snapshot following an aborted stream, a failed 
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(idleB));
+  atomicWrite(files.status, JSON.stringify(idleB));
   writeFileSync(
     files.event,
     [
