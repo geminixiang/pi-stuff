@@ -1,31 +1,56 @@
 import assert from "node:assert/strict";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { install, restart, service, stale, type Host } from "../extensions/service.ts";
+import {
+  install,
+  restart,
+  service,
+  stableNode,
+  systemHost,
+  type Host,
+} from "../extensions/service.ts";
 
-function fake(platform: NodeJS.Platform, exists = false, failing: string[] = []) {
+function fake(platform: NodeJS.Platform, succeeding: string[] = [], failing: string[] = []) {
   const runs: string[][] = [];
   const written: string[] = [];
   const host: Host = {
     platform,
     home: "/home/someone",
     uid: 501,
+    user: "HOST\\someone",
     node: "/usr/bin/node",
+    installed: "abc",
     async run(file, args) {
       runs.push([file, ...args]);
-      if (failing.includes(args[0])) throw new Error(`${file} ${args[0]} failed`);
+      const step = args[0];
+      if (
+        failing.includes(step) ||
+        ((step === "print" || step === "/Query") && !succeeding.includes(step))
+      )
+        throw new Error(`${file} ${step} failed`);
     },
     async create(file) {
       written.push(file);
-      return !exists;
+      return true;
     },
-    modified: async () => Date.parse("2026-12-08T00:00:00Z"),
+    remove: async () => {},
   };
   return { host, runs, written };
 }
 
-test("macOS installs a KeepAlive LaunchAgent and tolerates an already loaded job", async () => {
-  const { host, runs, written } = fake("darwin", true, ["bootstrap"]);
-  const definition = service(host, "/pkg/mgrd/src/main.ts");
+test("macOS installs a KeepAlive LaunchAgent and only bootstraps a job launchd does not know", async () => {
+  const loaded = fake("darwin", ["print"]);
+  const definition = service(loaded.host, "/pkg/mgrd/src/main.ts");
   assert.ok(definition);
   assert.equal(definition.file, "/home/someone/Library/LaunchAgents/mgrd.plist");
   assert.match(definition.text, /<key>KeepAlive<\/key><true\/>/);
@@ -33,29 +58,38 @@ test("macOS installs a KeepAlive LaunchAgent and tolerates an already loaded job
     definition.text,
     /<string>\/usr\/bin\/node<\/string><string>\/pkg\/mgrd\/src\/main.ts<\/string>/,
   );
-  assert.equal(await install(host, definition), false);
-  assert.deepEqual(written, [definition.file]);
-  assert.deepEqual(runs, [
+  await install(loaded.host, definition);
+  assert.deepEqual(loaded.runs, [
+    ["launchctl", "print", "gui/501/mgrd"],
+    ["launchctl", "kickstart", "gui/501/mgrd"],
+  ]);
+  const unknown = fake("darwin");
+  await install(unknown.host, definition);
+  assert.deepEqual(unknown.runs, [
+    ["launchctl", "print", "gui/501/mgrd"],
     ["launchctl", "bootstrap", "gui/501", definition.file],
     ["launchctl", "kickstart", "gui/501/mgrd"],
   ]);
 });
 
-test("a failing start command that must succeed is reported", async () => {
-  const { host } = fake("darwin", false, ["kickstart"]);
+test("a failing bootstrap is reported with launchctl's own message", async () => {
+  const { host } = fake("darwin", [], ["bootstrap"]);
   const definition = service(host);
   assert.ok(definition);
-  await assert.rejects(install(host, definition), /kickstart failed/);
+  await assert.rejects(install(host, definition), /launchctl bootstrap failed/);
 });
 
-test("Linux uses a systemd user unit that always restarts", async () => {
+test("Linux uses a systemd user unit that always restarts and escapes % and $", async () => {
   const { host, runs } = fake("linux");
-  const definition = service(host, "/pkg/mgrd/src/main.ts");
+  const definition = service(host, "/pkg/100%/$HOME/main.ts");
   assert.ok(definition);
   assert.equal(definition.file, "/home/someone/.config/systemd/user/mgrd.service");
-  assert.match(definition.text, /^ExecStart="\/usr\/bin\/node" "\/pkg\/mgrd\/src\/main.ts"$/m);
+  assert.match(
+    definition.text,
+    /^ExecStart="\/usr\/bin\/node" "\/pkg\/100%%\/\$\$HOME\/main.ts"$/m,
+  );
   assert.match(definition.text, /^Restart=always$/m);
-  assert.equal(await install(host, definition), true);
+  await install(host, definition);
   await restart(host, definition);
   assert.deepEqual(runs, [
     ["systemctl", "--user", "daemon-reload"],
@@ -64,25 +98,73 @@ test("Linux uses a systemd user unit that always restarts", async () => {
   ]);
 });
 
-test("Windows registers a logon task that restarts on failure", async () => {
-  const { host, runs } = fake("win32", false, ["/End"]);
+test("Windows registers a logon task for the current user, quoted for paths with spaces", async () => {
+  const { host, runs } = fake("win32");
+  host.node = "C:\\Program Files\\nodejs\\node.exe";
   const definition = service(host, "C:\\pkg\\mgrd\\src\\main.ts");
   assert.ok(definition);
-  assert.match(definition.text, /<LogonTrigger>/);
-  assert.match(definition.text, /<RestartOnFailure>/);
+  assert.match(
+    definition.text,
+    /<LogonTrigger><Enabled>true<\/Enabled><UserId>HOST\\someone<\/UserId><\/LogonTrigger>/,
+  );
+  assert.match(definition.text, /<LogonType>InteractiveToken<\/LogonType>/);
+  assert.match(definition.text, /<RunLevel>LeastPrivilege<\/RunLevel>/);
+  assert.match(definition.text, /<MultipleInstancesPolicy>StopExisting<\/MultipleInstancesPolicy>/);
+  assert.match(
+    definition.text,
+    /<Command>&quot;C:\\Program Files\\nodejs\\node.exe&quot;<\/Command>/,
+  );
+  assert.match(definition.text, /<Arguments>&quot;C:\\pkg\\mgrd\\src\\main.ts&quot;<\/Arguments>/);
+  await install(host, definition);
   await restart(host, definition);
   assert.deepEqual(runs, [
-    ["schtasks", "/End", "/TN", "mgrd"],
+    ["schtasks", "/Query", "/TN", "mgrd"],
+    ["schtasks", "/Create", "/TN", "mgrd", "/XML", definition.file],
+    ["schtasks", "/Run", "/TN", "mgrd"],
     ["schtasks", "/Run", "/TN", "mgrd"],
   ]);
+});
+
+test("Windows keeps an existing task and reports a failed registration", async () => {
+  const existing = fake("win32", ["/Query"]);
+  const definition = service(existing.host);
+  assert.ok(definition);
+  await install(existing.host, definition);
+  assert.deepEqual(existing.runs, [
+    ["schtasks", "/Query", "/TN", "mgrd"],
+    ["schtasks", "/Run", "/TN", "mgrd"],
+  ]);
+  const denied = fake("win32", [], ["/Create"]);
+  await assert.rejects(install(denied.host, definition), /schtasks \/Create failed/);
+  assert.equal(denied.runs.length, 2);
 });
 
 test("other platforms get no service", () => {
   assert.equal(service(fake("aix").host), undefined);
 });
 
-test("mgrd is stale when its source changed after it started", async () => {
-  const { host } = fake("linux");
-  assert.equal(await stale(host, { started: "2026-12-07T00:00:00Z", source: "/pkg" }), true);
-  assert.equal(await stale(host, { started: "2026-12-09T00:00:00Z", source: "/pkg" }), false);
+test("the service uses the node on PATH that leads to this executable, not its versioned target", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-manager-node-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cellar = join(dir, "Cellar", "node", "26.1.0", "bin");
+  const bin = join(dir, "bin");
+  mkdirSync(cellar, { recursive: true });
+  mkdirSync(bin);
+  const real = join(cellar, "node");
+  writeFileSync(real, "");
+  symlinkSync(real, join(bin, "node"));
+  assert.equal(stableNode(real, `${join(dir, "missing")}:${bin}`), join(bin, "node"));
+  assert.equal(stableNode(realpathSync(real), join(dir, "missing")), realpathSync(real));
+});
+
+test("the system host never overwrites an existing service file", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-manager-service-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "nested", "mgrd.service");
+  const host = systemHost();
+  assert.equal(await host.create(file, "first"), true);
+  assert.equal(await host.create(file, "second"), false);
+  assert.equal(readFileSync(file, "utf8"), "first");
+  await host.remove(file);
+  assert.equal(await host.create(file, "third"), true);
 });

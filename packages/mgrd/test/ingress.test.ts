@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { createConnection, type AddressInfo } from "node:net";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { codeIdentity } from "../src/code.ts";
 import { createIngress } from "../src/ingress.ts";
 import { openStore } from "../src/store.ts";
 
 const store = openStore(":memory:");
+store.setRules("manager", [{ level: "general", filter: { prefix: { source: "" } } }]);
 const server = createIngress(store);
 let url = "";
 
@@ -179,12 +183,39 @@ test("the store rejects events with missing or mistyped attributes", async () =>
   for (const body of valid) assert.equal((await post(body)).status, 201, JSON.stringify(body));
 });
 
-test("GET / reports when this mgrd started and where its code lives", async () => {
+test("GET / reports when this mgrd started and which code it runs, without paths", async () => {
   const response = await fetch(new URL("/", url));
   assert.equal(response.status, 200);
-  const body: unknown = await response.json();
-  assert.ok(body && typeof body === "object" && "started" in body && "source" in body);
-  assert.equal(body.started, new Date(performance.timeOrigin).toISOString());
-  assert.equal(body.source, fileURLToPath(new URL("../src/", import.meta.url)));
+  assert.deepEqual(await response.json(), {
+    started: new Date(performance.timeOrigin).toISOString(),
+    code: codeIdentity(),
+  });
   assert.equal((await fetch(new URL("/", url), { method: "POST" })).status, 405);
+});
+
+test("a conditional PUT creates rules only when the subscription does not exist", async () => {
+  const put = (rules: unknown) =>
+    fetch(new URL("/subscriptions/racing/rules", url), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "If-None-Match": "*" },
+      body: JSON.stringify(rules),
+    });
+  const mine = [{ level: "low", filter: { exact: { source: "beeper" } } }];
+  assert.equal((await put(mine)).status, 204);
+  const response = await put([{ level: "urgent", filter: { exact: { source: "worker" } } }]);
+  assert.equal(response.status, 412);
+  assert.deepEqual(store.rules("racing"), mine);
+});
+
+test("the code identity changes with the content, not the modification time", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "mgrd-code-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "main.ts"), "one");
+  writeFileSync(join(dir, "notes.txt"), "ignored");
+  const before = codeIdentity(dir);
+  utimesSync(join(dir, "main.ts"), new Date(), new Date(Date.now() + 60_000));
+  writeFileSync(join(dir, "notes.txt"), "changed");
+  assert.equal(codeIdentity(dir), before);
+  writeFileSync(join(dir, "main.ts"), "two");
+  assert.notEqual(codeIdentity(dir), before);
 });

@@ -14,7 +14,7 @@ Translates [Beeper Desktop API](https://developers.beeper.com/desktop-api/) mess
 
 ## Run as a launch agent (macOS)
 
-Run this bridge on one host only, even when several hosts run a manager and their own [mgrd](../mgrd); otherwise every host collects the same notifications. pi-manager does not install bridges. Only the macOS setup below has been run; on Linux or Windows, adapt mgrd's service files.
+Run this bridge on one host only, even when several hosts run a manager and their own [mgrd](../mgrd); otherwise every host collects the same notifications. pi-manager does not install bridges. Only the macOS setup below has been run; on Linux or Windows, adapt the systemd unit or Task Scheduler task in [mgrd's README](../mgrd/README.md#running-it) to this bridge's command.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>

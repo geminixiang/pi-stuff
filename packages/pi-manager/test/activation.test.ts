@@ -1,18 +1,41 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { createServer } from "node:http";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
+import { codeIdentity } from "../../mgrd/src/code.ts";
 import { createIngress } from "../../mgrd/src/ingress.ts";
 import { openStore } from "../../mgrd/src/store.ts";
 import { Rex, tag, type View } from "../extensions/rex.ts";
 import type { Host } from "../extensions/service.ts";
 
 const store = openStore(":memory:");
-const server = createIngress(store);
+const ingress = createIngress(store);
+const daemon = { started: "2026-12-08T00:00:00.000Z", code: codeIdentity(), resets: 0 };
+const failing = new Map<string, number>();
+const server = createServer((request, response) => {
+  if (request.url === "/" && request.method === "GET") {
+    if (daemon.resets > 0) {
+      daemon.resets--;
+      request.socket.destroy();
+      return;
+    }
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify({ started: daemon.started, code: daemon.code }));
+    return;
+  }
+  const status = [...failing].find(([path]) => request.url === path)?.[1];
+  if (status) {
+    response.writeHead(status);
+    response.end();
+    return;
+  }
+  ingress.emit("request", request, response);
+});
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const address = server.address();
 assert.ok(address && typeof address === "object");
@@ -133,19 +156,40 @@ const renames = () =>
 type Entry = { type: "custom"; customType: string; data: unknown };
 
 const commands: string[][] = [];
-const service = { starts: false };
+const service = { starts: false, installs: 0, refuse: 0, restarted: codeIdentity() };
+const created = new Set<string>();
 const host: Host = {
   platform: "linux",
   home: join(dir, "home"),
   uid: 501,
+  user: "someone",
   node: process.execPath,
+  installed: codeIdentity(),
   run: async (file, args) => {
     commands.push([file, ...args]);
-    if (service.starts && args.includes("--now") && !server.listening)
-      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+    if (args.includes("--now")) {
+      service.installs++;
+      if (service.refuse > 0) {
+        service.refuse--;
+        throw new Error("systemctl --user enable --now mgrd.service failed: no user bus");
+      }
+      if (!service.starts) throw new Error("systemctl is not available in this test");
+      if (!server.listening)
+        await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+    }
+    if (args.includes("restart")) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      daemon.started = new Date().toISOString();
+      daemon.code = service.restarted;
+      daemon.resets = 1;
+    }
   },
-  create: async () => true,
-  modified: async () => 0,
+  create: async (file) => {
+    if (created.has(file)) return false;
+    created.add(file);
+    return true;
+  },
+  remove: async (file) => void created.delete(file),
 };
 
 function harness() {
@@ -357,12 +401,33 @@ async function mgrdDown(t: { after: (fn: () => Promise<void>) => void }) {
   });
 }
 
-test("when mgrd refuses the connection, /manager on says what it installs, starts it and retries", async (t) => {
+const ownRule = (owner: string) => [
+  {
+    level: "urgent",
+    filter: {
+      all: [
+        { any: [{ exact: { source: "worker" } }, { exact: { source: "bg-bash" } }] },
+        { exact: { owner } },
+      ],
+    },
+  },
+];
+
+function fresh(t: { after: (fn: () => void) => void }) {
   commands.length = 0;
-  service.starts = true;
+  created.clear();
+  failing.clear();
+  Object.assign(service, { starts: true, installs: 0, refuse: 0, restarted: codeIdentity() });
+  Object.assign(daemon, { started: "2026-12-08T00:00:00.000Z", code: codeIdentity(), resets: 0 });
   t.after(() => {
     service.starts = false;
+    daemon.code = codeIdentity();
+    failing.clear();
   });
+}
+
+test("when mgrd refuses the connection, /manager on says what it installs, starts it and retries", async (t) => {
+  fresh(t);
   await mgrdDown(t);
   const app = harness();
   await app.start([]);
@@ -378,24 +443,46 @@ test("when mgrd refuses the connection, /manager on says what it installs, start
     ["systemctl", "--user", "daemon-reload"],
     ["systemctl", "--user", "enable", "--now", "mgrd.service"],
   ]);
-  assert.ok(server.listening);
-  assert.deepEqual(store.rules("fresh"), [
-    {
-      level: "urgent",
-      filter: {
-        all: [
-          { any: [{ exact: { source: "worker" } }, { exact: { source: "bg-bash" } }] },
-          { exact: { owner: "fresh" } },
-        ],
-      },
-    },
-  ]);
+  assert.deepEqual(store.rules("fresh"), ownRule("fresh"));
   assert.ok(!app.messages.some((message) => message.startsWith("pi-manager:")));
   await app.run("off");
 });
 
-test("an existing subscription keeps its rules and a running mgrd is not reinstalled", async () => {
-  commands.length = 0;
+test("after a failed install, the same /manager on <name> tries again", async (t) => {
+  fresh(t);
+  service.refuse = 1;
+  await mgrdDown(t);
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  assert.equal(service.installs, 1);
+  assert.ok(
+    app.messages.some((message) => /no user bus\. Run \/manager on alpha again/.test(message)),
+  );
+  await app.run("on alpha");
+  assert.equal(service.installs, 2);
+  assert.ok(server.listening);
+  await app.run("off");
+});
+
+test("rules that mgrd cannot read are reported instead of treated as existing", async (t) => {
+  fresh(t);
+  failing.set("/subscriptions/broken/rules", 500);
+  const app = harness();
+  await app.start([]);
+  await app.run("on broken");
+  assert.ok(
+    app.messages.some((message) => /answered 500 reading the rules of broken/.test(message)),
+  );
+  assert.equal(store.rules("broken"), undefined);
+  failing.clear();
+  await app.run("on broken");
+  assert.deepEqual(store.rules("broken"), ownRule("broken"));
+  await app.run("off");
+});
+
+test("an existing subscription keeps its rules and a current mgrd is left alone", async (t) => {
+  fresh(t);
   const app = harness();
   await app.start([]);
   await app.run("on alpha");
@@ -406,19 +493,31 @@ test("an existing subscription keeps its rules and a running mgrd is not reinsta
   await app.run("off");
 });
 
-test("mgrd running older code than installed is restarted through its service", async () => {
-  commands.length = 0;
-  const saved = host.modified;
-  host.modified = async () => Date.now() + 60_000;
-  const app = harness();
-  try {
-    await app.start([]);
-    await app.run("on alpha");
-  } finally {
-    host.modified = saved;
-  }
+test("an update restarts the shared mgrd once even when two panes notice it together", async (t) => {
+  fresh(t);
+  daemon.code = "0000000000000000";
+  const first = harness();
+  const second = harness();
+  await Promise.all([first.start([]), second.start([])]);
+  await Promise.all([first.run("on alpha"), second.run("on beta")]);
   assert.deepEqual(commands, [["systemctl", "--user", "restart", "mgrd.service"]]);
-  assert.ok(app.messages.some((message) => message.includes("runs older code than installed")));
+  assert.equal(daemon.code, codeIdentity());
+  assert.equal(created.size, 0);
+  for (const app of [first, second]) {
+    assert.ok(!app.messages.some((message) => message.startsWith("pi-manager:")));
+    await app.run("off");
+  }
+});
+
+test("a restart that still loads other code says so instead of claiming the update", async (t) => {
+  fresh(t);
+  daemon.code = "0000000000000000";
+  service.restarted = "1111111111111111";
+  const app = harness();
+  await app.start([]);
+  await app.run("on alpha");
+  assert.deepEqual(commands, [["systemctl", "--user", "restart", "mgrd.service"]]);
+  assert.ok(app.messages.some((message) => message.includes("probably points at another copy")));
   await app.run("off");
 });
 

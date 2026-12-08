@@ -1,14 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { fileURLToPath } from "node:url";
+import { codeIdentity } from "./code.ts";
 import { port } from "./port.ts";
 import type { Store } from "./store.ts";
 import { ValidationError } from "./subscription.ts";
 
 export { port };
-const running = {
-  started: new Date(performance.timeOrigin).toISOString(),
-  source: fileURLToPath(new URL(".", import.meta.url)),
-};
+const running = { started: new Date(performance.timeOrigin).toISOString(), code: codeIdentity() };
 const maxBytes = 1 << 20;
 const constraintFailed = 19;
 const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules|instructions|rename)$/;
@@ -157,6 +154,8 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
   if (route === "PUT rules") {
     const parsed = await body(request, response, "application/json");
     if (!parsed) return;
+    if (request.headers["if-none-match"] === "*" && store.rules(name) !== undefined)
+      return reply(response, 412, `subscription ${name} exists`);
     try {
       store.setRules(name, parsed.value);
     } catch (error) {

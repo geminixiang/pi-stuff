@@ -16,6 +16,7 @@ export type Transport = (
   path: string,
   signal: AbortSignal,
   body?: string,
+  extra?: Record<string, string>,
 ) => Promise<{ status: number; body: string }>;
 
 const ingress = "/events";
@@ -52,7 +53,7 @@ export async function publish(report: Report, transport: Transport = http) {
   throw new Error(`mgrd answered ${response.status}`);
 }
 
-export const http: Transport = (method, target, signal, body) =>
+export const http: Transport = (method, target, signal, body, extra = {}) =>
   new Promise((resolve, reject) => {
     const call = request(
       {
@@ -61,12 +62,13 @@ export const http: Transport = (method, target, signal, body) =>
         method,
         path: target,
         signal,
-        headers: body
-          ? {
-              "Content-Type":
-                target === ingress ? "application/cloudevents+json" : "application/json",
-            }
-          : {},
+        headers: {
+          ...extra,
+          ...(body && {
+            "Content-Type":
+              target === ingress ? "application/cloudevents+json" : "application/json",
+          }),
+        },
       },
       (response) => {
         const chunks: Buffer[] = [];
