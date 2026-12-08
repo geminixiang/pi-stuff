@@ -233,6 +233,22 @@ function signature(status: Status) {
   return JSON.stringify([status.state, status.kind, status.msg, status.updated_at]);
 }
 
+function terminalAt(sig: string): number | undefined {
+  try {
+    const parsed: unknown = JSON.parse(sig);
+    if (
+      Array.isArray(parsed) &&
+      (parsed[0] === "done" || parsed[0] === "error") &&
+      typeof parsed[3] === "string"
+    ) {
+      const at = Date.parse(parsed[3]);
+      return Number.isFinite(at) ? at : undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export class Watcher {
   private tabs = new Map<string, Tab>();
   private queue = Promise.resolve();
@@ -254,6 +270,11 @@ export class Watcher {
     for (const entry of checkpoints) {
       this.saved.set(entry.blockId, entry);
       if (entry.cursor) this.cursors.set(entry.blockId, entry.cursor);
+      const at = terminalAt(entry.signature);
+      if (at !== undefined) {
+        const prev = this.turnSince.get(entry.blockId);
+        if (prev === undefined || at + 1 > prev) this.turnSince.set(entry.blockId, at + 1);
+      }
     }
   }
 
@@ -372,8 +393,18 @@ export class Watcher {
     const old = this.statuses.get(block);
     if (old && Date.parse(status.updated_at) < Date.parse(old.updated_at)) return;
     this.statuses.set(block, status);
-    if (status.state === "idle" || (status.state === "working" && old?.state !== "working"))
+    if (status.state === "idle") {
       this.sawCompacting.delete(block);
+      if (old?.state === "working" || old?.state === "blocked") {
+        const at = Date.parse(status.updated_at);
+        if (Number.isFinite(at)) {
+          const prev = this.turnSince.get(block);
+          if (prev === undefined || at + 1 > prev) this.turnSince.set(block, at + 1);
+        }
+      }
+    } else if (status.state === "working" && old?.state !== "working") {
+      this.sawCompacting.delete(block);
+    }
     if (
       status.state === "working" &&
       old?.state === "working" &&
