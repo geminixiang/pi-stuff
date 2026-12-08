@@ -83,42 +83,6 @@ test("same project shares its agent-local database without touching the repo", (
   );
 });
 
-test("imports each project's task database once, including rows still in its WAL", (t) => {
-  const root = tmp();
-  const saved = process.env.PI_CODING_AGENT_DIR;
-  process.env.PI_CODING_AGENT_DIR = join(root, "agent");
-  t.after(() => {
-    if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = saved;
-    rmSync(root, { recursive: true, force: true });
-  });
-  for (const title of ["one", "two"]) {
-    const project = join(root, title);
-    const source = join(project, ".pi", "tasks.db");
-    const legacy = new TaskStore(source);
-    try {
-      legacy.add({ title });
-      assert.ok(existsSync(source + "-wal"));
-      const destination = taskDbPath(project);
-      legacy.add({ title: "not reimported" });
-      assert.equal(taskDbPath(project), destination);
-      assert.equal(
-        JSON.parse(readFileSync(destination + ".migration.json", "utf8")).source,
-        source,
-      );
-      const current = new TaskStore(destination);
-      try {
-        assert.equal(current.get(1).title, title);
-        assert.throws(() => current.get(2));
-      } finally {
-        current.close();
-      }
-    } finally {
-      legacy.close();
-    }
-  }
-});
-
 test("one running task per agent", () => {
   const store = new TaskStore(join(tmp(), "tasks.db"));
   const a = store.add({ title: "A", status: "running", agent_id: "3" });

@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { migrateState } from "../../pi-state/migrate.ts";
 
 export const STATUSES = ["todo", "running", "needs_input", "review", "done", "cancelled"] as const;
 export type Status = (typeof STATUSES)[number];
@@ -51,18 +50,7 @@ export function projectRoot(cwd: string): string {
 export function taskDbPath(cwd: string): string {
   const root = projectRoot(cwd);
   const key = createHash("sha256").update(root).digest("hex");
-  return migrateState(
-    join(root, ".pi", "tasks.db"),
-    join(getAgentDir(), "tasks", key + ".db"),
-    (source, destination) => {
-      const db = new DatabaseSync(source, { readOnly: true });
-      try {
-        db.prepare("VACUUM INTO ?").run(destination);
-      } finally {
-        db.close();
-      }
-    },
-  );
+  return join(getAgentDir(), "tasks", key + ".db");
 }
 
 export function dbPath(cwd: string): string {

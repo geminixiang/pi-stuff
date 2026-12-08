@@ -482,8 +482,16 @@ test("preflight failure prevents the start and reports its output", async () => 
 
 test("job list hides old finished jobs unless all: true; drops >24h", async () => {
   const dir = freshDir();
+  const x = harness({ stateDir: dir });
   const now = Date.now();
-  const base = { owner: process.pid, cwd: "/", notify: true, builtinFail: true, notified: true };
+  const base = {
+    owner: process.pid,
+    session: x.ctx.sessionManager.getSessionId(),
+    cwd: "/",
+    notify: true,
+    builtinFail: true,
+    notified: true,
+  };
   writeFileSync(
     join(dir, "jobs.json"),
     JSON.stringify({
@@ -522,7 +530,6 @@ test("job list hides old finished jobs unless all: true; drops >24h", async () =
       ],
     }),
   );
-  const x = harness({ stateDir: dir });
   await x.h.session_start({}, x.ctx);
   const list = (await run(x.tools.bash_bg_output, {}, x.ctx)).content[0].text;
   assert.match(list, /bg7 \[exit 1/);
@@ -647,35 +654,6 @@ test("jobs survive reload, re-attach, notify once, and ids keep counting", async
     /Started bg5/,
   );
   await c.h.session_shutdown({ reason: "quit" }, c.ctx);
-});
-
-test("imports scheduled jobs from legacy storage without changing their log references", async (t) => {
-  const home = freshDir();
-  const savedHome = process.env.HOME;
-  const savedAgent = process.env.PI_CODING_AGENT_DIR;
-  process.env.HOME = home;
-  process.env.PI_CODING_AGENT_DIR = join(home, ".pi", "agent");
-  t.after(() => {
-    if (savedHome === undefined) delete process.env.HOME;
-    else process.env.HOME = savedHome;
-    if (savedAgent === undefined) delete process.env.PI_CODING_AGENT_DIR;
-    else process.env.PI_CODING_AGENT_DIR = savedAgent;
-  });
-  const legacy = harness({ stateDir: join(home, ".pi", "bg-bash") });
-  await legacy.h.session_start({}, legacy.ctx);
-  await run(legacy.tools.bash_bg, { command: "true", at: "+1h" }, legacy.ctx);
-  await legacy.h.session_shutdown({ reason: "reload" }, legacy.ctx);
-  const current = harness({ defaultStorage: true });
-  await current.h.session_start({}, current.ctx);
-  try {
-    const list = await run(current.tools.bash_bg_output, {}, current.ctx);
-    assert.match(list.content[0].text, /bg1 \[scheduled/);
-    const migration = JSON.parse(readFileSync(join(current.stateDir, "jobs.json.migration.json"), "utf8"));
-    const readLog = (file: string) => JSON.parse(readFileSync(file, "utf8")).jobs[0].logPath;
-    assert.equal(readLog(join(current.stateDir, "jobs.json")), readLog(migration.source));
-  } finally {
-    await current.h.session_shutdown({ reason: "quit" }, current.ctx);
-  }
 });
 
 test("quit kills jobs and kill reaches the whole process group after reload", async () => {
