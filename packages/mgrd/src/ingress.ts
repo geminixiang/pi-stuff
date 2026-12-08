@@ -7,6 +7,7 @@ export { port };
 const maxBytes = 1 << 20;
 const constraintFailed = 19;
 const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules|instructions|rename)$/;
+const subscriptionResource = /^\/subscriptions\/([^/]+)$/;
 
 function sqliteError(error: unknown): error is Error & { code: "ERR_SQLITE_ERROR" } {
   return error instanceof Error && "code" in error && error.code === "ERR_SQLITE_ERROR";
@@ -125,6 +126,11 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
     return request.method === "GET" ? json(response, store.subscriptions()) : reply(response, 405);
   if (request.url === "/events")
     return request.method === "POST" ? ingest(store, request, response) : reply(response, 405);
+  const whole = subscriptionResource.exec(request.url ?? "");
+  if (whole)
+    return request.method === "DELETE"
+      ? reply(response, store.remove(whole[1]) ? 204 : 404)
+      : reply(response, 405);
   const match = subscriptionPath.exec(request.url ?? "");
   if (!match) return reply(response, 404);
   const [, name, resource] = match;

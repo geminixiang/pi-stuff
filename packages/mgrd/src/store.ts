@@ -91,6 +91,10 @@ function statements(db: DatabaseSync) {
     db.prepare("UPDATE turns SET subscription = ? WHERE subscription = ?"),
   ];
   const drop = db.prepare("DELETE FROM subscription WHERE name = ?");
+  const forget = [
+    db.prepare("DELETE FROM classified WHERE subscription = ?"),
+    db.prepare("DELETE FROM turns WHERE subscription = ?"),
+  ];
   const replaceRules = db.prepare("UPDATE subscription SET rules = ? WHERE name = ?");
   const waiting = new Set<() => void>();
   const rulesOf = (name: string) => {
@@ -186,6 +190,19 @@ function statements(db: DatabaseSync) {
         db.exec("COMMIT");
         if (result === "ok") for (const wake of waiting) wake();
         return result;
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+    remove(name: string) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        for (const statement of forget) statement.run(name);
+        const found = drop.run(name).changes > 0;
+        db.exec("COMMIT");
+        if (found) for (const wake of waiting) wake();
+        return found;
       } catch (error) {
         if (db.isTransaction) db.exec("ROLLBACK");
         throw error;
