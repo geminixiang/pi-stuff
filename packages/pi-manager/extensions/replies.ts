@@ -9,6 +9,12 @@ export interface Reply {
   text: string;
   source: ReplySource;
 }
+export interface PiError {
+  at?: string;
+  provider?: string;
+  model?: string;
+  message: string;
+}
 export type Journal =
   | { session: string; entry: string }
   | { text: string; source: "stop-hook" | "agy-stream" };
@@ -80,7 +86,8 @@ async function readPi(
     until?: number;
     since?: number;
     role?: string;
-    failure?: boolean;
+    currentTurn?: boolean;
+    allowCompaction?: boolean;
   },
 ) {
   if (!isAbsolute(path)) return;
@@ -113,15 +120,13 @@ async function readPi(
   }
   while (leaf) {
     if (
-      options.failure &&
-      object(leaf.message) &&
-      leaf.type === "message" &&
-      leaf.message.role === "assistant"
+      options.currentTurn &&
+      ((leaf.type === "compaction" && !options.allowCompaction) ||
+        leaf.type === "custom_message" ||
+        (leaf.type === "message" && object(leaf.message) && leaf.message.role === "user"))
     )
-      return leaf.message.stopReason === "error"
-        ? String(leaf.message.errorMessage ?? "provider error")
-        : undefined;
-    const text = options.failure ? undefined : textOf(leaf, role);
+      return undefined;
+    const text = textOf(leaf, role);
     if (text !== undefined) {
       return options.since === undefined ||
         (typeof leaf.timestamp === "string" && Date.parse(leaf.timestamp) >= options.since)
@@ -132,6 +137,70 @@ async function readPi(
     if (typeof leaf.id === "string") entries.delete(leaf.id);
     leaf = typeof parent === "string" ? entries.get(parent) : undefined;
   }
+}
+
+async function readPiErrors(
+  path: string,
+  options: { session?: string; until?: number; since?: number },
+): Promise<PiError[] | undefined> {
+  if (!isAbsolute(path)) return;
+  const lines = (await readFile(path, "utf8")).split("\n");
+  const header = parse(lines[0]);
+  if (
+    !object(header) ||
+    header.type !== "session" ||
+    (options.session && header.id !== options.session)
+  )
+    return;
+  const entries = new Map<string, Record<string, unknown>>();
+  let leaf: Record<string, unknown> | undefined;
+  for (const line of lines.slice(1)) {
+    const entry = parse(line);
+    if (!object(entry) || typeof entry.id !== "string") continue;
+    if (
+      options.until !== undefined &&
+      typeof entry.timestamp === "string" &&
+      Date.parse(entry.timestamp) > options.until
+    )
+      continue;
+    entries.set(entry.id, entry);
+    leaf = entry;
+  }
+  const found: PiError[] = [];
+  while (leaf) {
+    if (leaf.type !== "message" && leaf.type !== "compaction" && leaf.type !== "custom_message") {
+      const parent = leaf.parentId;
+      if (typeof leaf.id === "string") entries.delete(leaf.id);
+      leaf = typeof parent === "string" ? entries.get(parent) : undefined;
+      continue;
+    }
+    if (
+      leaf.type === "message" &&
+      object(leaf.message) &&
+      leaf.message.role === "assistant" &&
+      leaf.message.stopReason === "error"
+    ) {
+      if (
+        options.since !== undefined &&
+        typeof leaf.timestamp === "string" &&
+        Date.parse(leaf.timestamp) < options.since
+      )
+        break;
+      const item: PiError = {
+        message: String(leaf.message.errorMessage ?? "provider error"),
+      };
+      if (typeof leaf.timestamp === "string") item.at = leaf.timestamp;
+      if (typeof leaf.message.provider === "string") item.provider = leaf.message.provider;
+      if (typeof leaf.message.model === "string") item.model = leaf.message.model;
+      found.push(item);
+      const parent = leaf.parentId;
+      if (typeof leaf.id === "string") entries.delete(leaf.id);
+      leaf = typeof parent === "string" ? entries.get(parent) : undefined;
+      continue;
+    }
+    break;
+  }
+  return found.length ? found.reverse() : undefined;
 }
 
 async function optionalFile<T>(fn: () => Promise<T>) {
@@ -159,17 +228,17 @@ export async function fromJournal(dir: string, name: string): Promise<Reply | un
   if (text !== undefined) return { text, source: "pi-transcript" };
 }
 
-export async function piReply(
+async function piSessionFile(
   records: Resume[],
   owner?: Status["owner"],
-  options: Parameters<typeof readPi>[1] = {},
-) {
+  until?: number,
+): Promise<{ file: string; id: string } | undefined> {
   const candidates = records.filter(
     (entry) =>
       entry.command[0] &&
       basename(entry.command[0]) === "pi" &&
       (!owner || (entry.owner.pid === owner.pid && entry.owner.name === owner.name)) &&
-      (options.until === undefined || Date.parse(entry.reported_at) <= options.until),
+      (until === undefined || Date.parse(entry.reported_at) <= until),
   );
   if (candidates.length !== 1) return;
   const { command } = candidates[0];
@@ -198,5 +267,25 @@ export async function piReply(
     )
   ).flat();
   if (files.length !== 1) return;
-  return optionalFile(() => readPi(files[0], { ...options, session: id }));
+  return { file: files[0], id };
+}
+
+export async function piReply(
+  records: Resume[],
+  owner?: Status["owner"],
+  options: Parameters<typeof readPi>[1] = {},
+) {
+  const found = await piSessionFile(records, owner, options.until);
+  if (!found) return;
+  return optionalFile(() => readPi(found.file, { ...options, session: found.id }));
+}
+
+export async function piErrors(
+  records: Resume[],
+  owner?: Status["owner"],
+  options: { until?: number; since?: number } = {},
+) {
+  const found = await piSessionFile(records, owner, options.until);
+  if (!found) return;
+  return optionalFile(() => readPiErrors(found.file, { ...options, session: found.id }));
 }

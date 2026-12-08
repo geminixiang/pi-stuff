@@ -600,7 +600,15 @@ test("a first done report that mgrd missed is sent once by the rebuilt session",
   );
 });
 
-async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?: string) {
+async function finishPiSession(
+  t: { after: (fn: () => Promise<void>) => void },
+  entries: Record<string, unknown>[],
+  status: { state: string; msg?: string; updated_at: string } = {
+    state: "done",
+    updated_at: "2026-12-07T00:01:00Z",
+  },
+  expectedType = `worker.${status.state}`,
+) {
   process.env.REX_BLOCK = block(50);
   store.db.exec("DELETE FROM events");
   const id = "01a00000-0000-7000-8000-000000000001";
@@ -609,40 +617,20 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
   mkdirSync(sessions);
   writeFileSync(
     join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
-    [
-      { type: "session", id },
-      {
-        type: "message",
-        id: "u1",
-        parentId: null,
-        timestamp: "2026-12-07T00:00:10Z",
-        message: { role: "user", content: "brief" },
-      },
-      {
-        type: "message",
-        id: "a1",
-        parentId: "u1",
-        timestamp: "2026-12-07T00:00:50Z",
-        message: { role: "assistant", content: [{ type: "text", text: reply }] },
-      },
-    ]
-      .map((line) => JSON.stringify(line))
-      .join("\n"),
+    [{ type: "session", id }, ...entries].map((line) => JSON.stringify(line)).join("\n"),
   );
-  if (reply !== undefined)
-    writeFileSync(
-      files.resume,
-      JSON.stringify({
-        records: [
-          {
-            command: ["pi", "--session", id, "--session-dir", sessions],
-            owner: { pid: 1, name: "node" },
-            reported_at: "2026-12-07T00:00:00Z",
-          },
-        ],
-      }),
-    );
-  const done = { state: "done", updated_at: "2026-12-07T00:01:00Z" };
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
   writeFileSync(
     files.status,
     JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
@@ -657,7 +645,7 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
   await eventually(() =>
     readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
   );
-  writeFileSync(files.status, JSON.stringify(done));
+  writeFileSync(files.status, JSON.stringify(status));
   writeFileSync(
     files.event,
     JSON.stringify({
@@ -668,7 +656,7 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
           payload: {
             block_id: block(1),
             name: "program_status_changed",
-            payload: { id: "", record: done },
+            payload: { id: "", record: status },
           },
         },
       },
@@ -676,21 +664,87 @@ async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?:
   );
   await eventually(() => reported("worker").length === 1);
   const [event] = reported("worker");
-  assert.equal(event.get("type"), "worker.done");
+  assert.equal(event.get("type"), expectedType);
   const data = event.get("data");
   assert.ok(data && typeof data === "object");
   return new Map(Object.entries(data));
 }
 
-test("a done report carries the worker's whole verified reply, so the manager needs no second read", async (t) => {
+async function finishPi(t: { after: (fn: () => Promise<void>) => void }, reply?: string) {
+  if (reply === undefined) {
+    process.env.REX_BLOCK = block(50);
+    store.db.exec("DELETE FROM events");
+    writeFileSync(files.resume, JSON.stringify({ records: [] }));
+    const done = { state: "done", updated_at: "2026-12-07T00:01:00Z" };
+    writeFileSync(
+      files.status,
+      JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+    );
+    const app = harness();
+    t.after(async () => {
+      await app.run("off");
+      delete process.env.REX_BLOCK;
+    });
+    await app.start([]);
+    await app.run("on alpha");
+    await eventually(() =>
+      readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+    );
+    writeFileSync(files.status, JSON.stringify(done));
+    writeFileSync(
+      files.event,
+      JSON.stringify({
+        type: "session_event",
+        payload: {
+          event: {
+            type: "block_event",
+            payload: {
+              block_id: block(1),
+              name: "program_status_changed",
+              payload: { id: "", record: done },
+            },
+          },
+        },
+      }),
+    );
+    await eventually(() => reported("worker").length === 1);
+    const [event] = reported("worker");
+    assert.equal(event.get("type"), "worker.done");
+    const data = event.get("data");
+    assert.ok(data && typeof data === "object");
+    return new Map(Object.entries(data));
+  }
+  return finishPiSession(t, [
+    {
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-12-07T00:00:10Z",
+      message: { role: "user", content: "brief" },
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-12-07T00:00:50Z",
+      message: { role: "assistant", content: [{ type: "text", text: reply }] },
+    },
+  ]);
+}
+
+test("a done report carries the worker's turn reply with neutral wording", async (t) => {
   const reply = "## Result\n\nPR opened.\n\nDecision needed: merge now or wait for review?";
   const data = await finishPi(t, reply);
   assert.equal(data.get("reply"), reply);
   assert.equal(data.get("truncated"), undefined);
-  assert.match(String(data.get("content")), /Worker 1 .*done.*PR opened.*reply=pi-transcript/);
+  assert.match(
+    String(data.get("content")),
+    /Worker 1 .*turn ended \(outcome unverified\).*PR opened.*reply=pi-transcript/,
+  );
+  assert.doesNotMatch(String(data.get("content")), /: done\b/);
 });
 
-test("a long reply is cut at the cap and marked, pointing to worker_reply for the rest", async (t) => {
+test("a long reply is cut at the cap and notes that worker_reply reads the latest reply", async (t) => {
   const reply = `${"é".repeat(20_000)}TAIL`;
   const data = await finishPi(t, reply);
   const carried = String(data.get("reply"));
@@ -698,13 +752,1282 @@ test("a long reply is cut at the cap and marked, pointing to worker_reply for th
   assert.ok(Buffer.byteLength(carried) <= 16_384);
   assert.ok(reply.startsWith(carried));
   assert.doesNotMatch(carried, /TAIL/);
-  assert.match(String(data.get("content")), /worker_reply/);
+  assert.match(String(data.get("content")), /worker_reply reads the worker's latest reply/);
+  assert.doesNotMatch(String(data.get("content")), /for the rest/);
 });
 
-test("a done report does not copy terminal fallback into the final reply field", async (t) => {
+test("a done report does not copy terminal fallback into the reply field", async (t) => {
   const data = await finishPi(t);
   assert.equal(data.has("reply"), false);
   assert.match(String(data.get("content")), /reply=terminal/);
+});
+
+test("manual /compact finishing without a new assistant reply does not attach the prior turn reply", async (t) => {
+  const data = await finishPiSession(t, [
+    {
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-12-07T00:00:10Z",
+      message: { role: "user", content: "brief A" },
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-12-07T00:00:30Z",
+      message: { role: "assistant", content: [{ type: "text", text: "A-only reply" }] },
+    },
+    {
+      type: "compaction",
+      id: "c1",
+      parentId: "a1",
+      timestamp: "2026-12-07T00:00:55Z",
+      summary: "compacted",
+    },
+  ]);
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /A-only reply/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("a turn ending with no new assistant reply after a new user message does not attach the prior turn reply", async (t) => {
+  const data = await finishPiSession(t, [
+    {
+      type: "message",
+      id: "u1",
+      parentId: null,
+      timestamp: "2026-12-07T00:00:10Z",
+      message: { role: "user", content: "brief A" },
+    },
+    {
+      type: "message",
+      id: "a1",
+      parentId: "u1",
+      timestamp: "2026-12-07T00:00:30Z",
+      message: { role: "assistant", content: [{ type: "text", text: "old turn A reply" }] },
+    },
+    {
+      type: "message",
+      id: "u2",
+      parentId: "a1",
+      timestamp: "2026-12-07T00:00:50Z",
+      message: { role: "user", content: "brief B" },
+    },
+  ]);
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /old turn A reply/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("an OSC error turn reads consecutive Pi errors across context_edit and does not attach an older reply", async (t) => {
+  const data = await finishPiSession(
+    t,
+    [
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "older brief" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:20Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "older completed reply" }],
+        },
+      },
+      {
+        type: "message",
+        id: "u2",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:40Z",
+        message: { role: "user", content: "new brief" },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "u2",
+        timestamp: "2026-12-07T00:00:41Z",
+        message: {
+          role: "assistant",
+          provider: "provider-a",
+          model: "model-a",
+          stopReason: "error",
+          errorMessage: "All credentials for model-a are cooling down.",
+          content: [],
+        },
+      },
+      {
+        type: "context_edit",
+        id: "ce1",
+        parentId: "e1",
+        timestamp: "2026-12-07T00:00:42Z",
+        targetId: "e1",
+        replacement: null,
+      },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "ce1",
+        timestamp: "2026-12-07T00:00:45Z",
+        message: {
+          role: "assistant",
+          provider: "provider-a",
+          model: "model-a",
+          stopReason: "error",
+          errorMessage: "All credentials for model-a are cooling down (retry).",
+          content: [],
+        },
+      },
+      {
+        type: "context_edit",
+        id: "ce2",
+        parentId: "e2",
+        timestamp: "2026-12-07T00:00:46Z",
+        targetId: "e2",
+        replacement: null,
+      },
+      {
+        type: "message",
+        id: "e3",
+        parentId: "ce2",
+        timestamp: "2026-12-07T00:00:50Z",
+        message: {
+          role: "assistant",
+          provider: "provider-b",
+          model: "model-b",
+          stopReason: "error",
+          errorMessage: "Usage limit reached.",
+          content: [],
+        },
+      },
+    ],
+    { state: "error", msg: "Usage limit reached.", updated_at: "2026-12-07T00:01:00Z" },
+    "worker.error",
+  );
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /older completed reply/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+  assert.match(String(data.get("content")), /cooling down.*Usage limit reached/s);
+  const errors = data.get("errors");
+  assert.ok(Array.isArray(errors));
+  assert.deepEqual(
+    errors.map((e: Record<string, unknown>) => [e.provider, e.model, e.message]),
+    [
+      ["provider-a", "model-a", "All credentials for model-a are cooling down."],
+      ["provider-a", "model-a", "All credentials for model-a are cooling down (retry)."],
+      ["provider-b", "model-b", "Usage limit reached."],
+    ],
+  );
+});
+
+test("opening and closing a dialog after turn A (working->done->blocked->done with no new JSONL) does not re-attach A's reply", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000002";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:30Z",
+        message: { role: "assistant", content: [{ type: "text", text: "A-only: no new run" }] },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: {
+    state: string;
+    kind?: string;
+    msg?: string;
+    updated_at: string;
+  }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({ state: "done", updated_at: "2026-12-07T00:00:35Z" }),
+      statusEvent({
+        state: "blocked",
+        kind: "auth",
+        msg: "Login dialog",
+        updated_at: "2026-12-07T00:00:40Z",
+      }),
+      statusEvent({ state: "done", updated_at: "2026-12-07T00:00:45Z" }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 3);
+  const third = reported("worker")[2];
+  assert.equal(third.get("type"), "worker.done");
+  const data = new Map(Object.entries(third.get("data") as Record<string, unknown>));
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /A-only: no new run/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("manual /compact failing after an earlier error turn keeps the OSC error instead of prior errors", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000003";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:20Z",
+        message: {
+          role: "assistant",
+          provider: "provider-a",
+          model: "model-a",
+          stopReason: "error",
+          errorMessage: "prior credentials cooldown",
+          content: [],
+        },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "error",
+        msg: "prior credentials cooldown",
+        updated_at: "2026-12-07T00:00:25Z",
+      }),
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:30Z" }),
+      statusEvent({
+        state: "error",
+        msg: "Compaction failed: Nothing to compact (session too small)",
+        updated_at: "2026-12-07T00:00:35Z",
+      }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 2);
+  const second = reported("worker")[1];
+  assert.equal(second.get("type"), "worker.error");
+  const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
+  assert.equal(data.has("errors"), false);
+  assert.match(String(data.get("content")), /Compaction failed: Nothing to compact/);
+  assert.doesNotMatch(String(data.get("content")), /prior credentials cooldown/);
+});
+
+test("an active turn that unblocks and writes a new reply still attaches that reply", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000004";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:05Z",
+        message: { role: "user", content: "brief" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:25Z",
+        message: { role: "assistant", content: [{ type: "text", text: "Finished after unblock" }] },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: {
+    state: string;
+    kind?: string;
+    msg?: string;
+    updated_at: string;
+  }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "blocked",
+        kind: "permission",
+        msg: "Approve tool",
+        updated_at: "2026-12-07T00:00:15Z",
+      }),
+      statusEvent({ state: "done", updated_at: "2026-12-07T00:00:30Z" }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 2);
+  const second = reported("worker")[1];
+  assert.equal(second.get("type"), "worker.done");
+  const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
+  assert.equal(data.get("reply"), "Finished after unblock");
+  assert.match(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("auto-compaction at the end of a turn (working->working(Compacting context)->working->done) still attaches that turn's reply", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000005";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "brief B" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:30Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "Turn B reply before auto-compaction" }],
+        },
+      },
+      {
+        type: "compaction",
+        id: "c1",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:40Z",
+        summary: "auto-compacted",
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "working",
+        msg: "Compacting context",
+        updated_at: "2026-12-07T00:00:35Z",
+      }),
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:45Z" }),
+      statusEvent({ state: "done", updated_at: "2026-12-07T00:00:50Z" }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 1);
+  const [first] = reported("worker");
+  assert.equal(first.get("type"), "worker.done");
+  const data = new Map(Object.entries(first.get("data") as Record<string, unknown>));
+  assert.equal(data.get("reply"), "Turn B reply before auto-compaction");
+  assert.match(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("after restoring a confirmed checkpoint (/manager off then on), opening and closing a dialog does not re-attach A's reply", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000006";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:35Z",
+        message: { role: "assistant", content: [{ type: "text", text: "A-only: no new run" }] },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: {
+    state: string;
+    kind?: string;
+    msg?: string;
+    updated_at: string;
+  }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  const doneA = { state: "done", updated_at: "2026-12-07T00:00:35Z" };
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(doneA));
+  writeFileSync(files.event, statusEvent(doneA));
+  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await app.run("off");
+  rmSync(files.event, { force: true });
+  writeFileSync(files.log, "");
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "blocked",
+        kind: "auth",
+        msg: "Login dialog",
+        updated_at: "2026-12-07T00:00:40Z",
+      }),
+      statusEvent({ state: "done", updated_at: "2026-12-07T00:00:45Z" }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 3);
+  const third = reported("worker")[2];
+  assert.equal(third.get("type"), "worker.done");
+  const data = new Map(Object.entries(third.get("data") as Record<string, unknown>));
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /A-only: no new run/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("after restoring a confirmed checkpoint (/manager off then on), a failed manual /compact keeps its OSC error instead of A's errors", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000007";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:25Z",
+        message: {
+          role: "assistant",
+          provider: "provider-a",
+          model: "model-a",
+          stopReason: "error",
+          errorMessage: "prior credentials cooldown",
+          content: [],
+        },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  const errA = {
+    state: "error",
+    msg: "prior credentials cooldown",
+    updated_at: "2026-12-07T00:00:25Z",
+  };
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(errA));
+  writeFileSync(files.event, statusEvent(errA));
+  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await app.run("off");
+  rmSync(files.event, { force: true });
+  writeFileSync(files.log, "");
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:30Z" }),
+      statusEvent({
+        state: "error",
+        msg: "Compaction failed: Nothing to compact (session too small)",
+        updated_at: "2026-12-07T00:00:35Z",
+      }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 2);
+  const second = reported("worker")[1];
+  assert.equal(second.get("type"), "worker.error");
+  const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
+  assert.equal(data.has("errors"), false);
+  assert.match(String(data.get("content")), /Compaction failed: Nothing to compact/);
+  assert.doesNotMatch(String(data.get("content")), /prior credentials cooldown/);
+});
+
+test("after restoring while worker is blocked (auth), closing the dialog does not re-attach A's reply", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000008";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:10Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:30Z",
+        message: { role: "assistant", content: [{ type: "text", text: "R30 A" }] },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: {
+    state: string;
+    kind?: string;
+    msg?: string;
+    updated_at: string;
+  }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  const doneA = { state: "done", updated_at: "2026-12-07T00:00:35Z" };
+  const blockedAuth = {
+    state: "blocked",
+    kind: "auth",
+    msg: "Login dialog",
+    updated_at: "2026-12-07T00:00:40Z",
+  };
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(blockedAuth));
+  writeFileSync(files.event, [statusEvent(doneA), statusEvent(blockedAuth)].join("\n"));
+  await eventually(() => reported("worker").length === 2 && confirmed(app.entries()).length === 2);
+  await app.run("off");
+  rmSync(files.event, { force: true });
+  writeFileSync(files.log, "");
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.event, statusEvent({ state: "done", updated_at: "2026-12-07T00:00:45Z" }));
+  const forWorker1 = () =>
+    reported("worker").filter((event) => event.get("subject") === "worker/alpha/1");
+  await eventually(() => forWorker1().length === 3);
+  const third = forWorker1()[2];
+  assert.equal(third.get("type"), "worker.done");
+  const data = new Map(Object.entries(third.get("data") as Record<string, unknown>));
+  assert.equal(data.has("reply"), false);
+  assert.doesNotMatch(String(data.get("content")), /R30 A/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+});
+
+test("aborting a retrying turn to idle before a failed /compact keeps the compaction OSC error instead of B's 429", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000009";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:05Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:10Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "A ok" }],
+        },
+      },
+      {
+        type: "message",
+        id: "u2",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:20Z",
+        message: { role: "user", content: "brief B" },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "u2",
+        timestamp: "2026-12-07T00:00:22Z",
+        message: {
+          role: "assistant",
+          provider: "provider-b",
+          model: "model-b",
+          stopReason: "error",
+          errorMessage: "429 Too Many Requests (B fixture)",
+          content: [],
+        },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({ state: "done", updated_at: "2026-12-07T00:00:15Z" }),
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:20Z" }),
+      statusEvent({ state: "idle", updated_at: "2026-12-07T00:00:25Z" }),
+      statusEvent({
+        state: "working",
+        msg: "Compacting context",
+        updated_at: "2026-12-07T00:00:26Z",
+      }),
+      statusEvent({
+        state: "error",
+        msg: "Compaction failed: Nothing to compact (session too small)",
+        updated_at: "2026-12-07T00:00:30Z",
+      }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 2);
+  const second = reported("worker")[1];
+  assert.equal(second.get("type"), "worker.error");
+  const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
+  assert.equal(data.has("errors"), false);
+  assert.match(String(data.get("content")), /Compaction failed: Nothing to compact/);
+  assert.doesNotMatch(String(data.get("content")), /429 Too Many Requests/);
+});
+
+test("after restoring on an idle snapshot following an aborted 429 retry, a failed /compact keeps its OSC error instead of B's 429", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000010";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:05Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:10Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "A ok" }],
+        },
+      },
+      {
+        type: "message",
+        id: "u2",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:20Z",
+        message: { role: "user", content: "brief B" },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "u2",
+        timestamp: "2026-12-07T00:00:22Z",
+        message: {
+          role: "assistant",
+          provider: "provider-b",
+          model: "model-b",
+          stopReason: "error",
+          errorMessage: "429 Too Many Requests (R31 B)",
+          content: [],
+        },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  const doneA = { state: "done", updated_at: "2026-12-07T00:00:15Z" };
+  const idleB = { state: "idle", updated_at: "2026-12-07T00:00:25Z" };
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(idleB));
+  writeFileSync(
+    files.event,
+    [
+      statusEvent(doneA),
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:20Z" }),
+      statusEvent(idleB),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await app.run("off");
+  rmSync(files.event, { force: true });
+  writeFileSync(files.log, "");
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "working",
+        msg: "Compacting context",
+        updated_at: "2026-12-07T00:00:26Z",
+      }),
+      statusEvent({
+        state: "error",
+        msg: "Compaction failed: Nothing to compact (session too small)",
+        updated_at: "2026-12-07T00:00:30Z",
+      }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 2);
+  const second = reported("worker")[1];
+  assert.equal(second.get("type"), "worker.error");
+  const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
+  assert.equal(data.has("errors"), false);
+  assert.match(String(data.get("content")), /Compaction failed: Nothing to compact/);
+  assert.doesNotMatch(String(data.get("content")), /429 Too Many Requests/);
+});
+
+test("after restoring on an idle snapshot following an aborted stream, a failed /compact does not mark B's partial reply as reply=pi-transcript", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000011";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:05Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:10Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "A ok" }],
+        },
+      },
+      {
+        type: "message",
+        id: "u2",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:20Z",
+        message: { role: "user", content: "brief B" },
+      },
+      {
+        type: "message",
+        id: "a2",
+        parentId: "u2",
+        timestamp: "2026-12-07T00:00:22Z",
+        message: {
+          role: "assistant",
+          stopReason: "aborted",
+          content: [{ type: "text", text: "R31 B partial" }],
+        },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  const doneA = { state: "done", updated_at: "2026-12-07T00:00:15Z" };
+  const idleB = { state: "idle", updated_at: "2026-12-07T00:00:25Z" };
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(idleB));
+  writeFileSync(
+    files.event,
+    [
+      statusEvent(doneA),
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:20Z" }),
+      statusEvent(idleB),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await app.run("off");
+  rmSync(files.event, { force: true });
+  writeFileSync(files.log, "");
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "working",
+        msg: "Compacting context",
+        updated_at: "2026-12-07T00:00:26Z",
+      }),
+      statusEvent({
+        state: "error",
+        msg: "Compaction failed: Nothing to compact (session too small)",
+        updated_at: "2026-12-07T00:00:30Z",
+      }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 2);
+  const second = reported("worker")[1];
+  assert.equal(second.get("type"), "worker.error");
+  const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
+  assert.equal(data.has("reply"), false);
+  assert.match(String(data.get("content")), /Compaction failed: Nothing to compact/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
 });
 
 test("a worker report advances the checkpoint only after mgrd stores it, and is resent next round", async (t) => {

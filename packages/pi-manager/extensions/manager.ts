@@ -12,7 +12,14 @@ import {
   type Status,
   type Tab,
 } from "./rex.ts";
-import { fromJournal, journalNames, piReply, type Reply } from "./replies.ts";
+import {
+  fromJournal,
+  journalNames,
+  piErrors,
+  piReply,
+  type PiError,
+  type Reply,
+} from "./replies.ts";
 import { launchCommand, lineWorker, workerJournal } from "./worker.ts";
 
 export type Worker = Omit<Tab, "windowId"> & { state: string };
@@ -21,6 +28,7 @@ export interface Notice {
   state: string;
   kind?: string;
   reason?: string;
+  errors?: PiError[];
   reply: Reply;
   checkpoint: Checkpoint;
 }
@@ -184,7 +192,14 @@ export class Manager {
     throw new Error("Send not confirmed; inspect the worker before retrying");
   }
 
-  async resolveReply(tab: Tab, status?: Status, chosen?: string, latest = true): Promise<Reply> {
+  async resolveReply(
+    tab: Tab,
+    status?: Status,
+    chosen?: string,
+    latest = true,
+    since?: number,
+    allowCompaction = false,
+  ): Promise<Reply> {
     const journal = this.journal(tab);
     const name = chosen ?? (latest ? (await journalNames(journal)).at(-1) : undefined);
     const hook = name ? await fromJournal(journal, name) : undefined;
@@ -192,6 +207,9 @@ export class Manager {
     if (tab.kind === "pi") {
       const text = await piReply(await this.rex.resume(tab.blockId), status?.owner, {
         until: status ? Date.parse(status.updated_at) : undefined,
+        since,
+        currentTurn: status !== undefined,
+        allowCompaction,
       });
       if (text) return { text, source: "pi-transcript" };
     }
@@ -215,6 +233,22 @@ function signature(status: Status) {
   return JSON.stringify([status.state, status.kind, status.msg, status.updated_at]);
 }
 
+function terminalAt(sig: string): number | undefined {
+  try {
+    const parsed: unknown = JSON.parse(sig);
+    if (
+      Array.isArray(parsed) &&
+      (parsed[0] === "done" || parsed[0] === "error") &&
+      typeof parsed[3] === "string"
+    ) {
+      const at = Date.parse(parsed[3]);
+      return Number.isFinite(at) ? at : undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export class Watcher {
   private tabs = new Map<string, Tab>();
   private queue = Promise.resolve();
@@ -223,6 +257,8 @@ export class Watcher {
   private exited = new Set<string>();
   private saved = new Map<string, Checkpoint>();
   private cursors = new Map<string, string>();
+  private turnSince = new Map<string, number>();
+  private sawCompacting = new Set<string>();
   connectedAt?: string;
 
   constructor(
@@ -234,6 +270,11 @@ export class Watcher {
     for (const entry of checkpoints) {
       this.saved.set(entry.blockId, entry);
       if (entry.cursor) this.cursors.set(entry.blockId, entry.cursor);
+      const at = terminalAt(entry.signature);
+      if (at !== undefined) {
+        const prev = this.turnSince.get(entry.blockId);
+        if (prev === undefined || at + 1 > prev) this.turnSince.set(entry.blockId, at + 1);
+      }
     }
   }
 
@@ -255,6 +296,8 @@ export class Watcher {
       if (this.tabs.has(block)) continue;
       this.statuses.delete(block);
       this.exited.delete(block);
+      this.turnSince.delete(block);
+      this.sawCompacting.delete(block);
     }
     if (!reconcile) return;
     this.connectedAt = new Date().toISOString();
@@ -265,7 +308,13 @@ export class Watcher {
       const saved = this.saved.get(block);
       if (status && (previous || saved || status.state === "blocked"))
         await this.transition(block, status);
-      else if (status) this.statuses.set(block, status);
+      else if (status) {
+        this.statuses.set(block, status);
+        if (!this.turnSince.has(block) && (status.state === "done" || status.state === "error")) {
+          const at = Date.parse(status.updated_at);
+          if (Number.isFinite(at)) this.turnSince.set(block, at + 1);
+        }
+      }
       if (exit !== undefined) {
         if (previous && !this.exited.has(block)) await this.exit(block, exit);
         else this.exited.add(block);
@@ -291,7 +340,15 @@ export class Watcher {
       entry = (await journalNames(this.manager.journal(tab))).find((name) => name > old);
       if (entry) this.cursors.set(block, entry);
     }
-    const reply = await this.manager.resolveReply(tab, status, entry, !consume);
+    const since = this.turnSince.get(block);
+    const reply = await this.manager.resolveReply(
+      tab,
+      status,
+      entry,
+      !consume,
+      since,
+      this.sawCompacting.has(block),
+    );
     const checkpoint = {
       blockId: block,
       signature: signature(status),
@@ -301,25 +358,32 @@ export class Watcher {
     this.saved.set(block, checkpoint);
     let state = status.state;
     let reason = status.msg;
-    if (tab.kind === "pi" && state === "done") {
-      const failure = await piReply(await this.manager.rex.resume(block), status.owner, {
+    let errors: PiError[] | undefined;
+    if (tab.kind === "pi" && (state === "done" || state === "error")) {
+      errors = await piErrors(await this.manager.rex.resume(block), status.owner, {
         until: Date.parse(status.updated_at),
-        failure: true,
+        since,
       });
-      if (failure) {
+      if (errors?.length) {
         state = "error";
-        reason = failure;
+        reason = errors.map((item) => item.message).join(" → ");
       }
     }
-    if (tab.kind === "pi" && exited && reply.source !== "pi-transcript") {
+    if (tab.kind === "pi" && exited && reply.source !== "pi-transcript" && !errors?.length) {
       state = "error";
       reason = `${status.msg ?? "exited"} without a reply`;
+    }
+    if (state === "done" || state === "error") {
+      this.sawCompacting.delete(block);
+      const at = Date.parse(status.updated_at);
+      if (Number.isFinite(at)) this.turnSince.set(block, at + 1);
     }
     this.emit({
       worker: worker(tab, state),
       state,
       kind: status.kind,
       reason,
+      ...(errors?.length ? { errors } : {}),
       reply,
       checkpoint,
     });
@@ -329,6 +393,24 @@ export class Watcher {
     const old = this.statuses.get(block);
     if (old && Date.parse(status.updated_at) < Date.parse(old.updated_at)) return;
     this.statuses.set(block, status);
+    if (status.state === "idle") {
+      this.sawCompacting.delete(block);
+      if (old?.state === "working" || old?.state === "blocked" || this.turnSince.has(block)) {
+        const at = Date.parse(status.updated_at);
+        if (Number.isFinite(at)) {
+          const prev = this.turnSince.get(block);
+          if (prev === undefined || at + 1 > prev) this.turnSince.set(block, at + 1);
+        }
+      }
+    } else if (status.state === "working" && old?.state !== "working") {
+      this.sawCompacting.delete(block);
+    }
+    if (
+      status.state === "working" &&
+      old?.state === "working" &&
+      status.msg === "Compacting context"
+    )
+      this.sawCompacting.add(block);
     if (!reportable.has(status.state)) return;
     const saved = this.saved.get(block);
     if (
@@ -338,6 +420,10 @@ export class Watcher {
       return;
     if (saved?.signature !== signature(status))
       await this.report(block, status, status.state === "done");
+    else if (status.state === "done" || status.state === "error") {
+      const at = Date.parse(status.updated_at);
+      if (Number.isFinite(at)) this.turnSince.set(block, at + 1);
+    }
   }
 
   private async exit(block: string, code: number) {

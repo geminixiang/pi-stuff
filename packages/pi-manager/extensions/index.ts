@@ -550,12 +550,13 @@ function registerManager(pi: ExtensionAPI) {
   }
 
   function report(owner: string, notice: Notice): Report {
-    const { worker, reply, state, kind, reason, checkpoint } = notice;
+    const { worker, reply, state, kind, reason, errors, checkpoint } = notice;
     const blocked =
       state === "blocked" && (kind === "permission" || kind === "auth" || kind === "question")
         ? ` (${kind})`
         : "";
     const urgent = state === "blocked" || state === "error";
+    const summaryCap = errors && errors.length > 1 ? 600 : 160;
     const summary = (
       urgent && reason
         ? reason
@@ -563,9 +564,10 @@ function registerManager(pi: ExtensionAPI) {
     )
       ?.trim()
       .replace(/\s+/g, " ")
-      .slice(0, 160);
+      .slice(0, summaryCap);
     const completion = completionReply(notice);
-    const content = `Worker ${worker.n} ${worker.label}: ${state}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}${completion?.truncated ? " (truncated; use worker_reply for the rest)" : ""}`;
+    const statusLabel = state === "done" ? "turn ended (outcome unverified)" : state;
+    const content = `Worker ${worker.n} ${worker.label}: ${statusLabel}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}${completion?.truncated ? " (truncated; worker_reply reads the worker's latest reply)" : ""}`;
     return {
       id: `${checkpoint.blockId}:${digest(checkpoint.signature)}`,
       source: "worker",
@@ -573,7 +575,7 @@ function registerManager(pi: ExtensionAPI) {
       subject: `worker/${owner}/${worker.n}`,
       owner,
       time: new Date(checkpoint.at).toISOString(),
-      data: { content, ...completion },
+      data: { content, ...completion, ...(errors?.length ? { errors } : {}) },
     };
   }
 
