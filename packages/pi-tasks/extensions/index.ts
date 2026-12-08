@@ -56,7 +56,7 @@ export default function piTasks(pi: ExtensionAPI): void {
   pi.registerTool({
     name: "task_add",
     label: "task add",
-    description: "Record a work item in this project's task list (.pi/tasks.db).",
+    description: "Record a work item in this project's task list.",
     promptSnippet:
       "Track work items (GitHub issues/PRs, pasted Slack requests) in the project task list.",
     promptGuidelines: [

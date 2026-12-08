@@ -32,6 +32,7 @@ export default function fixture(pi: ExtensionAPI) {
         return { status: 204, body: "" };
       return { status: 400, body: "" };
     }
+    if (method === "GET" && target === `${path}/instructions`) return { status: 200, body: "{}" };
     return { status: 404, body: "" };
   });
   pi.on("session_start", () =>

@@ -455,17 +455,22 @@ test("each subscription has its own rules and cursor and receives every matching
   assert.ok(counted.some((row) => row.subscription === "pi-stuff" && row.turns === 1));
 });
 
-test("the store refuses a newer database without changing it", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "mgrd-future-"));
-  t.after(() => rmSync(dir, { recursive: true }));
-  const path = join(dir, "state.db");
-  const future = new DatabaseSync(path);
-  t.after(() => future.close());
-  future.exec("PRAGMA user_version = 4");
-  assert.throws(() => openStore(path), /unsupported mgrd schema version 4/i);
-  assert.equal(future.prepare("PRAGMA user_version").get()?.user_version, 4);
-  assert.deepEqual(future.prepare("SELECT name FROM sqlite_schema").all(), []);
-  assert.equal(future.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
+test("the store refuses non-current schema versions (v0 with tables, v1, v2, v4) without changing journal_mode", (t) => {
+  for (const version of [0, 1, 2, 4]) {
+    const dir = mkdtempSync(join(tmpdir(), `mgrd-v${version}-`));
+    t.after(() => rmSync(dir, { recursive: true }));
+    const path = join(dir, "state.db");
+    const db = new DatabaseSync(path);
+    t.after(() => db.close());
+    if (version === 0) db.exec("CREATE TABLE legacy (id INTEGER PRIMARY KEY) STRICT");
+    else db.exec(`PRAGMA user_version = ${version}`);
+    assert.throws(
+      () => openStore(path),
+      new RegExp(`unsupported mgrd schema version ${version}; expected 3`, "i"),
+    );
+    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, version);
+    assert.equal(db.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
+  }
 });
 
 async function serve(t: { after: (fn: () => void) => void }) {

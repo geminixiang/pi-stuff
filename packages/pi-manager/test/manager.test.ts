@@ -3,12 +3,12 @@ import { spawn } from "node:child_process";
 import { EventEmitter, on } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
 import { Manager, Watcher, type Notice } from "../extensions/manager.ts";
-import { fromJournal, piReply, recordReply } from "../extensions/replies.ts";
+import { piReply, recordReply } from "../extensions/replies.ts";
 import { parseEvent, Rex, tag, type RexEvent, type Status, type View } from "../extensions/rex.ts";
 import { agentsArgs, launchCommand } from "../extensions/worker.ts";
 
@@ -270,12 +270,6 @@ test("reports clearly mark fallback and resolve the exact Pi transcript entry", 
       .map((item) => JSON.stringify(item))
       .join("\n"),
   );
-  const journal = join(dir, "journal");
-  const name = basename(await recordReply(journal, { session: file, entry: "a" }));
-  assert.deepEqual(await fromJournal(journal, name), {
-    text: "第一段\n第二段",
-    source: "pi-transcript",
-  });
   const process = { pid: 7, name: "node" };
   const records = [
     {

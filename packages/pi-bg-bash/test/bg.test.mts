@@ -10,7 +10,7 @@ process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "bgstate-"));
 
 const freshDir = () => mkdtempSync(join(tmpdir(), "bgstate-"));
 
-function harness(opts: BgBashOptions & { sessionId?: string; defaultStorage?: boolean } = {}) {
+function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
   const h: Record<string, Function> = {};
   const tools: Record<string, any> = {};
   const cmds: Record<string, any> = {};
@@ -42,9 +42,9 @@ function harness(opts: BgBashOptions & { sessionId?: string; defaultStorage?: bo
       notify: (t: string) => notes.push(t),
     },
   };
-  const { sessionId: _s, defaultStorage, ...rest } = opts;
-  const stateDir = defaultStorage ? join(process.env.PI_CODING_AGENT_DIR!, "bg-bash") : opts.stateDir ?? freshDir();
-  createBgBash({ tickMs: 50, ...rest, stateDir: defaultStorage ? undefined : stateDir })(pi);
+  const { sessionId: _s, ...rest } = opts;
+  const stateDir = opts.stateDir ?? freshDir();
+  createBgBash({ tickMs: 50, ...rest, stateDir })(pi);
   return { h, pi, tools, cmds, renderers, sent, notes, status, st, ctx, stateDir };
 }
 

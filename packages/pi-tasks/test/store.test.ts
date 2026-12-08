@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { formatTask } from "../extensions/index.ts";
-import { dbPath, taskDbPath, TaskStore } from "../extensions/store.ts";
+import { dbPath, TaskStore } from "../extensions/store.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "pi-tasks-"));
 

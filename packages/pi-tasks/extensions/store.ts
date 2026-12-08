@@ -77,12 +77,10 @@ export class TaskStore {
         agent_id TEXT,
         result TEXT,
         note TEXT,
+        due TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );`);
-    const columns = this.db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[];
-    if (!columns.some((c) => c.name === "due"))
-      this.db.exec("ALTER TABLE tasks ADD COLUMN due TEXT");
   }
 
   add(fields: Fields & { title: string }): Task {

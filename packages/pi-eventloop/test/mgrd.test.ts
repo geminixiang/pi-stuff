@@ -15,11 +15,7 @@ function scripted(batches: Pulled[][], failAcks = 0, instructions?: Record<strin
   const acks: unknown[] = [];
   const transport: Transport = (method, path, signal, body) => {
     if (path.endsWith("/instructions"))
-      return Promise.resolve(
-        instructions
-          ? { status: 200, body: JSON.stringify(instructions) }
-          : { status: 404, body: "" },
-      );
+      return Promise.resolve({ status: 200, body: JSON.stringify(instructions ?? {}) });
     if (method === "POST") {
       if (failAcks-- > 0) return Promise.reject(new Error("ECONNRESET"));
       acks.push(JSON.parse(body!));
@@ -295,7 +291,7 @@ test("an ack rejected with 400 stops the loop, shows the error and resumes only 
   const calls: [string, string][] = [];
   let reject = true;
   const h = harness(t, (method, path, signal) => {
-    if (path.endsWith("/instructions")) return Promise.resolve({ status: 404, body: "" });
+    if (path.endsWith("/instructions")) return Promise.resolve({ status: 200, body: "{}" });
     calls.push([method, path]);
     if (method === "POST")
       return Promise.resolve(

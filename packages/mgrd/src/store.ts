@@ -298,22 +298,26 @@ const schema = `
 const currentVersion = 3;
 
 function schemaVersion(db: DatabaseSync) {
-  const version = db.prepare("PRAGMA user_version").get()?.user_version;
-  if (typeof version !== "number" || (version !== 0 && version !== currentVersion))
+  const state = db
+    .prepare(
+      `SELECT user_version, EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table') AS has_tables
+       FROM pragma_user_version`,
+    )
+    .get();
+  const version = state?.user_version;
+  if (version !== currentVersion && !(version === 0 && state?.has_tables === 0))
     throw new Error(`Unsupported mgrd schema version ${version}; expected ${currentVersion}`);
   return version;
 }
 
 function migrate(db: DatabaseSync) {
-  const version = schemaVersion(db);
-  if (version === currentVersion) return;
-  if (version !== 0)
-    throw new Error(`Unsupported mgrd schema version ${version}; expected ${currentVersion}`);
+  if (schemaVersion(db) === currentVersion) return;
   db.exec("BEGIN IMMEDIATE");
   try {
-    const existing = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' LIMIT 1").get();
-    if (existing)
-      throw new Error(`Unsupported mgrd schema version ${version}; expected ${currentVersion}`);
+    if (schemaVersion(db) === currentVersion) {
+      db.exec("COMMIT");
+      return;
+    }
     db.exec(eventsSchema);
     db.exec(schema);
     db.exec(`PRAGMA user_version = ${currentVersion}`);
