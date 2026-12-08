@@ -395,7 +395,7 @@ export class Watcher {
     this.statuses.set(block, status);
     if (status.state === "idle") {
       this.sawCompacting.delete(block);
-      if (old?.state === "working" || old?.state === "blocked") {
+      if (old?.state === "working" || old?.state === "blocked" || this.turnSince.has(block)) {
         const at = Date.parse(status.updated_at);
         if (Number.isFinite(at)) {
           const prev = this.turnSince.get(block);

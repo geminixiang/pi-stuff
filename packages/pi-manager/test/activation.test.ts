@@ -1759,6 +1759,277 @@ test("aborting a retrying turn to idle before a failed /compact keeps the compac
   assert.doesNotMatch(String(data.get("content")), /429 Too Many Requests/);
 });
 
+test("after restoring on an idle snapshot following an aborted 429 retry, a failed /compact keeps its OSC error instead of B's 429", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000010";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:05Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:10Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "A ok" }],
+        },
+      },
+      {
+        type: "message",
+        id: "u2",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:20Z",
+        message: { role: "user", content: "brief B" },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "u2",
+        timestamp: "2026-12-07T00:00:22Z",
+        message: {
+          role: "assistant",
+          provider: "provider-b",
+          model: "model-b",
+          stopReason: "error",
+          errorMessage: "429 Too Many Requests (R31 B)",
+          content: [],
+        },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  const doneA = { state: "done", updated_at: "2026-12-07T00:00:15Z" };
+  const idleB = { state: "idle", updated_at: "2026-12-07T00:00:25Z" };
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(idleB));
+  writeFileSync(
+    files.event,
+    [
+      statusEvent(doneA),
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:20Z" }),
+      statusEvent(idleB),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await app.run("off");
+  rmSync(files.event, { force: true });
+  writeFileSync(files.log, "");
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "working",
+        msg: "Compacting context",
+        updated_at: "2026-12-07T00:00:26Z",
+      }),
+      statusEvent({
+        state: "error",
+        msg: "Compaction failed: Nothing to compact (session too small)",
+        updated_at: "2026-12-07T00:00:30Z",
+      }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 2);
+  const second = reported("worker")[1];
+  assert.equal(second.get("type"), "worker.error");
+  const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
+  assert.equal(data.has("errors"), false);
+  assert.match(String(data.get("content")), /Compaction failed: Nothing to compact/);
+  assert.doesNotMatch(String(data.get("content")), /429 Too Many Requests/);
+});
+
+test("after restoring on an idle snapshot following an aborted stream, a failed /compact does not mark B's partial reply as reply=pi-transcript", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  store.db.exec("DELETE FROM events");
+  const id = "01a00000-0000-7000-8000-000000000011";
+  const sessions = join(dir, "pi-sessions");
+  rmSync(sessions, { recursive: true, force: true });
+  mkdirSync(sessions);
+  writeFileSync(
+    join(sessions, `2026-12-07T00-00-00-000Z_${id}.jsonl`),
+    [
+      { type: "session", id },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-12-07T00:00:05Z",
+        message: { role: "user", content: "brief A" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-12-07T00:00:10Z",
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "A ok" }],
+        },
+      },
+      {
+        type: "message",
+        id: "u2",
+        parentId: "a1",
+        timestamp: "2026-12-07T00:00:20Z",
+        message: { role: "user", content: "brief B" },
+      },
+      {
+        type: "message",
+        id: "a2",
+        parentId: "u2",
+        timestamp: "2026-12-07T00:00:22Z",
+        message: {
+          role: "assistant",
+          stopReason: "aborted",
+          content: [{ type: "text", text: "R31 B partial" }],
+        },
+      },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n"),
+  );
+  writeFileSync(
+    files.resume,
+    JSON.stringify({
+      records: [
+        {
+          command: ["pi", "--session", id, "--session-dir", sessions],
+          owner: { pid: 1, name: "node" },
+          reported_at: "2026-12-07T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  const statusEvent = (record: { state: string; msg?: string; updated_at: string }) =>
+    JSON.stringify({
+      type: "session_event",
+      payload: {
+        event: {
+          type: "block_event",
+          payload: {
+            block_id: block(1),
+            name: "program_status_changed",
+            payload: { id: "", record },
+          },
+        },
+      },
+    });
+  const doneA = { state: "done", updated_at: "2026-12-07T00:00:15Z" };
+  const idleB = { state: "idle", updated_at: "2026-12-07T00:00:25Z" };
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  await app.start([]);
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(files.status, JSON.stringify(idleB));
+  writeFileSync(
+    files.event,
+    [
+      statusEvent(doneA),
+      statusEvent({ state: "working", updated_at: "2026-12-07T00:00:20Z" }),
+      statusEvent(idleB),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await app.run("off");
+  rmSync(files.event, { force: true });
+  writeFileSync(files.log, "");
+  await app.run("on alpha");
+  await eventually(() =>
+    readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+  );
+  writeFileSync(
+    files.event,
+    [
+      statusEvent({
+        state: "working",
+        msg: "Compacting context",
+        updated_at: "2026-12-07T00:00:26Z",
+      }),
+      statusEvent({
+        state: "error",
+        msg: "Compaction failed: Nothing to compact (session too small)",
+        updated_at: "2026-12-07T00:00:30Z",
+      }),
+    ].join("\n"),
+  );
+  await eventually(() => reported("worker").length === 2);
+  const second = reported("worker")[1];
+  assert.equal(second.get("type"), "worker.error");
+  const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
+  assert.equal(data.has("reply"), false);
+  assert.match(String(data.get("content")), /Compaction failed: Nothing to compact/);
+  assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+});
+
 test("a worker report advances the checkpoint only after mgrd stores it, and is resent next round", async (t) => {
   process.env.REX_BLOCK = block(50);
   t.after(() => delete process.env.REX_BLOCK);
