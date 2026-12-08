@@ -41,6 +41,8 @@ How a subscriber handles each level is stored with its rules, as optional `urgen
 
 Renaming a subscription moves its rules, instructions, cursor, classifications and turns to the new name in one transaction. The CloudEvents Subscriptions API treats a subscription ID as immutable, so this is an action under the subscription, like `ack`, rather than an update of the resource. In the same transaction, every `exact` condition in the renamed subscription's own rules whose `owner` equals the old name is changed to the new name, because pi-manager and pi-bg-bash stamp the new name on the next report and an unmatched event moves the cursor past it. Nothing else in the rules is rewritten: mgrd does not guess what a prefix or another attribute that happens to contain the name means. `GET /subscriptions` lists every subscription with its cursor and the number of events after it.
 
+`DELETE /subscriptions/<name>` removes a subscription with its rules, instructions, cursor, classifications and turns in one transaction, as the CloudEvents Subscriptions API deletes a subscription by ID, so a name used for a test or retired does not stay in the list and in the metrics. Events stay, because they belong to the log, not to a subscriber. A long poll on the name ends with 404. A later PUT under the same name starts a new subscription with new events. A session still using the name receives nothing, so turn its manager mode off first.
+
 ## Known limits
 
 - Use one session per subscriber name. Two active sessions using the same name can both receive the same event and independently open a turn, even though only the first acknowledgement counts toward the metric.

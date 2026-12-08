@@ -731,6 +731,48 @@ test("a long poll on the old name ends as soon as the subscription is renamed", 
   assert.equal((await waiting).status, 404);
 });
 
+test("deleting a subscription removes its rules, cursor, classifications and turns, not events", async (t) => {
+  const { fresh, url, owners } = await serve(t);
+  fresh.setRules("area", [fallback]);
+  fresh.setRules("field", [fallback]);
+  fresh.setInstructions("area", { urgent: "Page me." });
+  fresh.add(JSON.stringify(message("a")));
+  for (const name of ["area", "field"]) {
+    fresh.pending(name);
+    assert.equal(fresh.ack(name, 1, { mode: "turn", events: 1 }), "ok");
+  }
+  const remove = (name: string) => fetch(`${url}/${name}`, { method: "DELETE" });
+
+  assert.equal((await remove("area")).status, 204);
+  assert.equal(fresh.rules("area"), undefined);
+  assert.equal(fresh.instructions("area"), undefined);
+  assert.deepEqual(owners("classified"), ["field"]);
+  assert.deepEqual(owners("turns"), ["field"]);
+  assert.equal(fresh.db.prepare("SELECT count(*) AS n FROM events").get()?.n, 1);
+  assert.deepEqual(
+    ((await (await fetch(url)).json()) as { name: string }[]).map(({ name }) => name),
+    ["field"],
+  );
+  assert.equal((await remove("area")).status, 404);
+  assert.equal((await fetch(`${url}/area`)).status, 405);
+
+  fresh.setRules("area", [fallback]);
+  fresh.add(JSON.stringify(message("b")));
+  assert.deepEqual(
+    fresh.pending("area")?.map(({ event }) => event.id),
+    ["b"],
+  );
+});
+
+test("a long poll ends as soon as its subscription is deleted", async (t) => {
+  const { fresh, url } = await serve(t);
+  fresh.setRules("area", [fallback]);
+  const waiting = fetch(`${url}/area/events`, { signal: AbortSignal.timeout(5000) });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal((await fetch(`${url}/area`, { method: "DELETE" })).status, 204);
+  assert.equal((await waiting).status, 404);
+});
+
 test("the subscription list shows each name, cursor and backlog without changing them", async (t) => {
   const { fresh, url, snapshot } = await serve(t);
   fresh.setRules("area", [fallback]);
