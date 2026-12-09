@@ -41,6 +41,7 @@ export type Status = Static<typeof status>;
 const exit = Type.Object({ exit_code: Type.Integer(), error: Type.Optional(Type.String()) });
 const resume = Type.Object({
   command: Type.Array(Type.String()),
+  cwd: Type.Optional(Type.String()),
   owner: recordOwner,
   reported_at: Type.String(),
 });
@@ -206,6 +207,18 @@ export class Rex {
     return result.last_exit?.exit_code;
   }
 
+  async workingDirectory(block: string, pid: number) {
+    const process = Type.Optional(
+      Type.Object({ pid: Type.Integer(), cwd: Type.Optional(Type.String()) }),
+    );
+    const value = await this.method(
+      Type.Object({ foreground: process, child: process }),
+      block,
+      "process",
+    );
+    return [value.foreground, value.child].find((entry) => entry?.pid === pid)?.cwd;
+  }
+
   async resume(block: string) {
     const result = await this.method(
       Type.Object({ records: Type.Array(resume) }),
@@ -215,16 +228,18 @@ export class Rex {
     return result.records;
   }
 
-  async create(label: string, tag: string, options: object) {
-    const result = await this.api(
-      Type.Object({ block_ids: Type.Array(blockId) }),
-      "session.new_window",
-      {
-        window_label: label,
-        focus: false,
-        layout: { block: { flavor: `${terminal}.shell`, label: tag, options } },
-      },
-    );
+  async create(label: string, tag: string, options: object, windowId?: string) {
+    const layout = { block: { flavor: `${terminal}.shell`, label: tag, options } };
+    const schema = Type.Object({ block_ids: Type.Array(blockId) });
+    const result = windowId
+      ? await this.api(schema, "session.new_split", {
+          window_id: windowId,
+          direction: "horizontal",
+          side: "after",
+          focus: false,
+          layout,
+        })
+      : await this.api(schema, "session.new_window", { window_label: label, focus: false, layout });
     if (result.block_ids.length !== 1) throw new Error("Rex did not return one worker block");
     return result.block_ids[0];
   }

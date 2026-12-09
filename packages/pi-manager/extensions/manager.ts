@@ -37,6 +37,7 @@ export interface Checkpoint {
   signature: string;
   at: number;
   cursor?: string;
+  previousBlockId?: string;
 }
 export type Confirmation = "working" | "queued" | "already_finished";
 const reportable = new Set(["done", "blocked", "error"]);
@@ -99,7 +100,14 @@ export class Manager {
     );
   }
 
-  async create(args: { n: number; label: string; kind: Kind; cwd: string; taskId?: number }) {
+  async create(args: {
+    n: number;
+    label: string;
+    kind: Kind;
+    cwd: string;
+    taskId?: number;
+    model?: string;
+  }) {
     const cwd = await realpath(args.cwd);
     if (!(await stat(cwd)).isDirectory()) throw new Error("Worker cwd must be a directory");
     const view = await this.view();
@@ -108,7 +116,7 @@ export class Manager {
       view.windows.some((window) => window.label.startsWith(`${args.n} `))
     )
       throw new Error(`Tab ${args.n} already exists`);
-    const command = launchCommand(args.kind, cwd, this.agentDir);
+    const command = launchCommand(args.kind, cwd, this.agentDir, args.model);
     const path = process.env.PATH?.split(delimiter).filter(Boolean) ?? [];
     const windowLabel = this.windowLabel(args.n, args.label);
     const blockId = await this.rex.create(
@@ -122,7 +130,10 @@ export class Manager {
       },
     );
     const { n, kind, taskId } = args;
-    return worker({ n, kind, taskId, label: args.label.trim(), blockId, windowId: "" }, "starting");
+    return {
+      ...worker({ n, kind, taskId, label: args.label.trim(), blockId, windowId: "" }, "starting"),
+      cwd,
+    };
   }
 
   private windowLabel(n: number, label: string) {
@@ -130,6 +141,55 @@ export class Manager {
     if (!label.trim() || name.length > 128 || /\p{Cc}/u.test(name))
       throw new Error("Invalid Rex window label");
     return name;
+  }
+
+  async switchModel(n: number, model: string, cwd?: string, expectedBlock?: string) {
+    const original = await this.tab(n);
+    if (expectedBlock !== undefined && original.blockId !== expectedBlock) return;
+    if (
+      original.kind !== "pi" ||
+      !bootable.has((await this.rex.status(original.blockId))?.state ?? "")
+    )
+      return;
+    const resume = (await this.rex.resume(original.blockId)).find(
+      (entry) => entry.command[0] === "pi" && entry.command[1] === "--session",
+    );
+    const session = resume?.command[2];
+    if (!session || session.startsWith("-"))
+      throw new Error(`Worker ${n} has no resumable Pi session`);
+    const workingDirectory =
+      cwd ?? resume.cwd ?? (await this.rex.workingDirectory(original.blockId, resume.owner.pid));
+    if (!workingDirectory) throw new Error(`Worker ${n} has no recorded working directory`);
+    const tab = await this.tab(n);
+    if (
+      tab.blockId !== original.blockId ||
+      tab.kind !== "pi" ||
+      !bootable.has((await this.rex.status(tab.blockId))?.state ?? "")
+    )
+      return;
+    const path = process.env.PATH?.split(delimiter).filter(Boolean) ?? [];
+    const windowLabel = this.windowLabel(n, tab.label);
+    await this.rex.close(tab.blockId);
+    const windowId = (await this.view()).windows.find(
+      (window) => window.window_id === tab.windowId,
+    )?.window_id;
+    const blockId = await this.rex.create(
+      windowLabel,
+      tag(this.owner, n, tab.kind, tab.taskId),
+      {
+        cwd: workingDirectory,
+        command: ["pi", "--session", session, "--model", model, "--approve"],
+        path_prepend: path,
+        exit: { on_completion: false },
+      },
+      windowId,
+    );
+    return {
+      ...worker({ ...tab, blockId }, "starting"),
+      model,
+      previousBlockId: tab.blockId,
+      cwd: workingDirectory,
+    };
   }
 
   async close(n: number) {
@@ -300,6 +360,33 @@ export class Watcher {
     return this.queue;
   }
 
+  replace<T extends { blockId: string; previousBlockId: string }>(
+    fn: () => Promise<T | undefined>,
+  ) {
+    const next = this.queue.then(async () => {
+      await this.refresh(true);
+      const replacement = await fn();
+      if (!replacement) return;
+      const { blockId, previousBlockId } = replacement;
+      const since = this.turnSince.get(previousBlockId) ?? Date.now();
+      const checkpoint = {
+        blockId,
+        previousBlockId,
+        at: Date.now(),
+        signature: signature({ state: "done", updated_at: new Date(since - 1).toISOString() }),
+      };
+      this.saveBaseline(checkpoint);
+      this.saved.set(blockId, checkpoint);
+      this.turnSince.set(blockId, since);
+      return replacement;
+    });
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   private async refresh(reconcile: boolean) {
     const view = await this.manager.view();
     if (!reconcile && view.revision <= this.revision) return;
@@ -436,8 +523,22 @@ export class Watcher {
       status.msg === "Compacting context"
     )
       this.sawCompacting.add(block);
-    if (!reportable.has(status.state)) return;
     const saved = this.saved.get(block);
+    if (
+      saved?.previousBlockId &&
+      (status.state === "working" || status.state === "done" || status.state === "error")
+    ) {
+      const checkpoint = { blockId: block, at: Date.now(), signature: signature(status) };
+      this.saveBaseline(checkpoint);
+      this.saved.set(block, checkpoint);
+      if (status.state !== "working") {
+        const at = terminalAt(checkpoint.signature);
+        if (at !== undefined)
+          this.turnSince.set(block, Math.max(at + 1, this.turnSince.get(block) ?? 0));
+      }
+      return;
+    }
+    if (!reportable.has(status.state)) return;
     if (
       old?.state === status.state &&
       (status.state !== "blocked" || (old.kind === status.kind && old.msg === status.msg))

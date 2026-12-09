@@ -8,7 +8,10 @@ export { port };
 const running = { started: new Date(performance.timeOrigin).toISOString(), code: codeIdentity() };
 const maxBytes = 1 << 20;
 const constraintFailed = 19;
-const subscriptionPath = /^\/subscriptions\/([^/]+)\/(events|ack|rules|instructions|rename)$/;
+const subscriptionPath =
+  /^\/subscriptions\/([^/]+)\/(events|ack|rules|instructions|rename|worker-model)$/;
+const workerPath = /^\/workers\/(block:[0-9a-f-]{36})$/;
+const piModel = /^[\w.-]+\/[\w./-]+(?::[\w-]+)?$/;
 const subscriptionResource = /^\/subscriptions\/([^/]+)$/;
 
 function sqliteError(error: unknown): error is Error & { code: "ERR_SQLITE_ERROR" } {
@@ -130,6 +133,50 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
     return request.method === "GET" ? json(response, store.subscriptions()) : reply(response, 405);
   if (request.url === "/events")
     return request.method === "POST" ? ingest(store, request, response) : reply(response, 405);
+  const worker = workerPath.exec(request.url ?? "");
+  if (worker) {
+    const [, blockId] = worker;
+    if (request.method === "GET") {
+      const facts = store.workerFacts(blockId);
+      return facts ? json(response, facts) : reply(response, 404);
+    }
+    if (request.method !== "PUT") return reply(response, 405);
+    const parsed = await body(request, response, "application/json");
+    if (!parsed) return;
+    const value = parsed.value;
+    if (!value || typeof value !== "object")
+      return reply(response, 400, "worker facts must be an object");
+    const { harness, model, cwd, taskId, createdAt, previousBlockId } = value as Record<
+      string,
+      unknown
+    >;
+    if (
+      typeof harness !== "string" ||
+      !["pi", "claude", "codex", "agy", "shell"].includes(harness) ||
+      (model !== undefined &&
+        (harness !== "pi" || typeof model !== "string" || !piModel.test(model))) ||
+      typeof cwd !== "string" ||
+      !cwd ||
+      typeof createdAt !== "number" ||
+      !Number.isSafeInteger(createdAt) ||
+      (taskId !== undefined &&
+        (typeof taskId !== "number" || !Number.isSafeInteger(taskId) || taskId < 1)) ||
+      (previousBlockId !== undefined &&
+        (typeof previousBlockId !== "string" || !workerPath.test(`/workers/${previousBlockId}`)))
+    )
+      return reply(response, 400, "invalid worker facts");
+    try {
+      return reply(
+        response,
+        store.putWorker({ blockId, harness, model, cwd, taskId, createdAt }, previousBlockId)
+          ? 204
+          : 404,
+      );
+    } catch (error) {
+      if (isConstraint(error)) return reply(response, 409);
+      throw error;
+    }
+  }
   const whole = subscriptionResource.exec(request.url ?? "");
   if (whole)
     return request.method === "DELETE"
@@ -139,6 +186,17 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
   if (!match) return reply(response, 404);
   const [, name, resource] = match;
   const route = `${request.method} ${resource}`;
+  if (route === "GET worker-model") {
+    const model = store.workerModel(name);
+    return model === undefined ? reply(response, 404) : json(response, model);
+  }
+  if (route === "PUT worker-model") {
+    const parsed = await body(request, response, "application/json");
+    if (!parsed) return;
+    if (typeof parsed.value !== "string" || !piModel.test(parsed.value))
+      return reply(response, 400, "expected a Pi provider/model[:thinking]");
+    return reply(response, store.setWorkerModel(name, parsed.value) ? 204 : 404);
+  }
   if (route === "GET events") return pull(store, name, response);
   if (route === "POST ack") return acknowledge(store, name, request, response);
   if (route === "POST rename") {

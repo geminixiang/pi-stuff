@@ -92,13 +92,16 @@ function checkpoints(path: string, owner: string) {
       typeof data.signature === "string" &&
       typeof data.at === "number" &&
       Number.isFinite(data.at) &&
-      (data.cursor === undefined || typeof data.cursor === "string")
+      (data.cursor === undefined || typeof data.cursor === "string") &&
+      (data.previousBlockId === undefined ||
+        (typeof data.previousBlockId === "string" && blockPattern.test(data.previousBlockId)))
     ) {
       const checkpoint = {
         blockId: data.blockId,
         signature: data.signature,
         at: data.at,
         cursor: data.cursor,
+        previousBlockId: data.previousBlockId,
       };
       const report = workerReport(data.report);
       const id = checkpointId(checkpoint);
@@ -114,7 +117,7 @@ function checkpoints(path: string, owner: string) {
 const managerKey = "pi-manager-enabled";
 const statusKey = "manager";
 const usage =
-  "Use /manager [on <name>|off|rename <name>]; names use lowercase letters, digits and hyphens";
+  "Use /manager [on <name>|off|rename <name>|model [provider/model[:thinking]]]; names use lowercase letters, digits and hyphens";
 
 function moves(rex: Rex, owned: Tab[], to: string) {
   return owned.map(
@@ -516,6 +519,11 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       "List managers and jump to one, switch this session with on <name> or off, or rename it",
     async handler(args, ctx) {
       const [action, requested, ...extra] = args.trim().split(/\s+/);
+      if (action === "model" && !extra.length && controls) {
+        const value = await controls.model(requested, ctx);
+        ctx.ui.notify(JSON.stringify(value, null, 2), "info");
+        return;
+      }
       if (
         extra.length ||
         (action && action !== "on" && action !== "off" && action !== "rename") ||
@@ -601,6 +609,106 @@ function registerManager(pi: ExtensionAPI) {
       () => undefined,
     );
     return next;
+  }
+
+  const modelPattern = /^[\w.-]+\/[\w./-]+(?::[\w-]+)?$/;
+  const modelPath = (manager: Manager) =>
+    `/subscriptions/${encodeURIComponent(manager.owner)}/worker-model`;
+  const factsPath = (blockId: string) => `/workers/${blockId}`;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let generation = 0;
+
+  async function get(path: string) {
+    const response = await http("GET", path, AbortSignal.timeout(5000));
+    if (response.status === 404) return null;
+    if (response.status !== 200)
+      throw new Error(`mgrd answered ${response.status} reading ${path}`);
+    return JSON.parse(response.body) as unknown;
+  }
+
+  async function put(path: string, value: unknown) {
+    const response = await http("PUT", path, AbortSignal.timeout(5000), JSON.stringify(value));
+    if (response.status !== 204)
+      throw new Error(`mgrd answered ${response.status} writing ${path}: ${response.body}`);
+  }
+
+  async function listWorkers(manager: Manager) {
+    return Promise.all(
+      (await manager.list()).map(async (worker) => {
+        const facts = await get(factsPath(worker.blockId));
+        return { ...(object(facts) ? facts : {}), ...worker, owner: manager.owner };
+      }),
+    );
+  }
+
+  const waiting = new Map<string, number>();
+  async function switches(manager: Manager, model: string, ctx: ExtensionContext, request: number) {
+    const current = active;
+    if (!current || current.manager !== manager || request !== generation) return;
+    const workers = await listWorkers(manager);
+    for (const [block, n] of waiting) {
+      if (active !== current) return;
+      const worker = workers.find(
+        (entry) => entry.blockId === block && entry.n === n && entry.kind === "pi",
+      );
+      if (!worker || ("model" in worker && worker.model === model)) {
+        waiting.delete(block);
+        continue;
+      }
+      if (!["idle", "done", "error"].includes(worker.state)) continue;
+      try {
+        const facts = await get(factsPath(block));
+        const replacement = await current.watcher.replace(() =>
+          manager.switchModel(
+            n,
+            model,
+            object(facts) && typeof facts.cwd === "string" ? facts.cwd : undefined,
+            block,
+          ),
+        );
+        if (!replacement) continue;
+        waiting.delete(block);
+        await put(factsPath(replacement.blockId), {
+          harness: "pi",
+          model,
+          cwd: replacement.cwd,
+          taskId: replacement.taskId,
+          createdAt:
+            object(facts) && typeof facts.createdAt === "number" ? facts.createdAt : Date.now(),
+          previousBlockId: object(facts) ? block : undefined,
+        });
+      } catch (error) {
+        waiting.delete(block);
+        ctx.ui.notify(`Worker ${n}: ${String(error)}`, "warning");
+      }
+    }
+    if (active !== current || !waiting.size) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void mutate((manager) => switches(manager, model, ctx, request)).catch((error: unknown) => {
+        if (active === current) ctx.ui.notify(String(error), "warning");
+      });
+    }, retryMs);
+    timer.unref();
+  }
+
+  function model(requested: string | undefined, ctx: ExtensionContext) {
+    return mutate(async (manager) => {
+      if (requested !== undefined) {
+        if (!modelPattern.test(requested)) throw new Error("Expected provider/model[:thinking]");
+        await put(modelPath(manager), requested);
+        clearTimeout(timer);
+        waiting.clear();
+        for (const worker of await manager.list())
+          if (worker.kind === "pi") waiting.set(worker.blockId, worker.n);
+        await switches(manager, requested, ctx, ++generation);
+      }
+      return {
+        model: await get(modelPath(manager)),
+        workers: await listWorkers(manager),
+        waiting: [...waiting.values()],
+      };
+    });
   }
 
   function report(owner: string, notice: Notice): Report {
@@ -740,6 +848,10 @@ function registerManager(pi: ExtensionAPI) {
   async function stop() {
     const previous = active;
     active = undefined;
+    generation++;
+    clearTimeout(timer);
+    timer = undefined;
+    waiting.clear();
     if (!previous) return;
     previous.controller.abort();
     pi.setActiveTools(pi.getActiveTools().filter((name) => !names.includes(name)));
@@ -757,12 +869,26 @@ function registerManager(pi: ExtensionAPI) {
       kind,
       cwd: Type.String(),
       taskId: Type.Optional(tabNumber),
+      model: Type.Optional(Type.String()),
     }),
     async execute(_id, args, signal, _update, ctx) {
       const cwd = isAbsolute(args.cwd) ? args.cwd : resolve(ctx.cwd, args.cwd);
       return mutate(async (manager) => {
         signal?.throwIfAborted();
-        return result(await manager.create({ ...args, cwd }));
+        if (args.model !== undefined && (args.kind !== "pi" || !modelPattern.test(args.model)))
+          throw new Error("model requires a Pi provider/model[:thinking]");
+        const configured =
+          args.kind === "pi" && args.model === undefined ? await get(modelPath(manager)) : null;
+        const model = args.model ?? (typeof configured === "string" ? configured : undefined);
+        const worker = await manager.create({ ...args, cwd, model });
+        await put(factsPath(worker.blockId), {
+          harness: worker.kind,
+          cwd: worker.cwd,
+          model,
+          taskId: worker.taskId,
+          createdAt: Date.now(),
+        });
+        return result({ ...worker, model, owner: manager.owner });
       });
     },
   });
@@ -772,7 +898,7 @@ function registerManager(pi: ExtensionAPI) {
     description: "List workers owned by this manager.",
     parameters: Type.Object({}),
     async execute() {
-      return result(await requireActive().list());
+      return result(await listWorkers(requireActive()));
     },
   });
   pi.registerTool({
@@ -809,5 +935,5 @@ function registerManager(pi: ExtensionAPI) {
       return { content: text(reply.text), details: { source: reply.source } };
     },
   });
-  return { start, stop };
+  return { start, stop, model };
 }
