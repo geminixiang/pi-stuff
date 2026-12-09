@@ -21,7 +21,7 @@ import { DatabaseSync } from "node:sqlite";
 import { startStore } from "./foreground.ts";
 import { endpoint } from "../../pi-eventloop/extensions/ipc.ts";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { ModelRequests } from "../extensions/model.ts";
 import { Rex, tag, type View } from "../extensions/rex.ts";
@@ -251,6 +251,8 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
   const names: unknown[] = [];
   const messages: string[] = [];
   const statuses: (string | undefined)[] = [];
+  const terminalTitles: string[] = [];
+  let sessionName: string | undefined;
   let entries: Entry[] = [];
   const ctx = {
     hasUI: false,
@@ -265,10 +267,16 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
       getApiKeyAndHeaders: async () => ({ ok: true }),
       hasConfiguredAuth: ({ provider }: { provider: string }) => provider === "lab",
     },
-    sessionManager: { getEntries: () => entries, getSessionFile: () => sessionFile },
+    sessionManager: {
+      getEntries: () => entries,
+      getSessionFile: () => sessionFile,
+      getCwd: () => dir,
+      getSessionName: () => sessionName,
+    },
     ui: {
       select: async (_title: string, _options: string[]): Promise<string | undefined> => undefined,
       notify: (message: string) => messages.push(message),
+      setTitle: (title: string) => terminalTitles.push(title),
       setStatus: (key: string, text: string | undefined) => {
         assert.equal(key, "manager");
         statuses.push(text);
@@ -312,6 +320,17 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
     tools,
     messages,
     statuses,
+    terminalTitles,
+    discover: () =>
+      hooks.emit(
+        "resources_discover",
+        { type: "resources_discover", reason: "reload", cwd: dir },
+        ctx,
+      ),
+    renameSession(value: string) {
+      sessionName = value;
+      hooks.emit("session_info_changed", { type: "session_info_changed", name: value }, ctx);
+    },
     entries: () => entries,
     choose(pick: (options: string[]) => string | undefined) {
       const titles: string[] = [];
@@ -2557,7 +2576,7 @@ function managerPanes(entries: [number, string][]) {
             {
               blocks: entries.map(([n, name]) => ({
                 block_id: block(n),
-                label: `pi-manager:pane:${name}`,
+                label: `manager: ${name}`,
                 creator_name: "com.superlogical.terminal",
               })),
             },
@@ -2577,7 +2596,7 @@ test("this pane's label names the manager while it is on and is restored afterwa
   );
   writeFileSync(
     files.inspect,
-    JSON.stringify({ session_id: "manager", block: { label: "planning" } }),
+    JSON.stringify({ session_id: "manager", block: { label: "manager: planning notes" } }),
   );
   const app = harness();
   await app.start([]);
@@ -2585,20 +2604,43 @@ test("this pane's label names the manager while it is on and is restored afterwa
   await app.run("rename beta");
   await app.run("off");
   await app.run("on gamma");
+  app.renameSession("Design review");
   await app.stop();
+  const folder = basename(dir);
+  assert.deepEqual(app.terminalTitles, [
+    `π manager: alpha - ${folder}`,
+    `π manager: beta - ${folder}`,
+    `π - ${folder}`,
+    `π manager: gamma - ${folder}`,
+    `π manager: gamma - ${folder}`,
+    `π - Design review - ${folder}`,
+  ]);
   const labels = calls()
     .filter((args) => args.includes("rename") && args.includes(block(50)))
     .map((args) => args.at(-1));
   assert.deepEqual(labels, [
-    "pi-manager:pane:alpha",
-    "pi-manager:pane:beta",
-    "planning",
-    "pi-manager:pane:gamma",
-    "planning",
+    "manager: alpha",
+    "manager: beta",
+    "manager: planning notes",
+    "manager: gamma",
+    "manager: planning notes",
   ]);
   assert.ok(
-    calls().some((args) => args.join(" ") === `block rename -s manager ${block(50)} planning`),
+    calls().some(
+      (args) => args.join(" ") === `block rename -s manager ${block(50)} manager: planning notes`,
+    ),
   );
+});
+
+test("a restored manager reasserts its title after Pi binds the session", async () => {
+  const app = harness();
+  await app.start([enabled("alpha")], { reason: "reload" });
+  app.discover();
+  app.terminalTitles.push(`π - ${basename(dir)}`);
+  await new Promise<void>((done) => setImmediate(done));
+  assert.equal(app.terminalTitles.at(-1), `π manager: alpha - ${basename(dir)}`);
+  await app.stop();
+  assert.equal(app.terminalTitles.at(-1), `π - ${basename(dir)}`);
 });
 
 test("/manager lists every subscription and pane and jumps to the chosen pane", async () => {
@@ -2619,6 +2661,7 @@ test("/manager lists every subscription and pane and jumps to the chosen pane", 
     [51, "beta"],
     [52, "beta"],
     [53, "solo"],
+    [54, "planning notes"],
   ]);
   const app = harness();
   await app.start([]);
@@ -2834,11 +2877,11 @@ test("turning the same name on again restores a label Rex refused or lost", asyn
   rmSync(files.refuse);
   const roles = app.roles.length;
   await app.run("on alpha");
-  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", "pi-manager:pane:alpha"]);
+  assert.deepEqual(paneLabels(50), ["manager: alpha", "manager: alpha"]);
   assert.equal(app.roles.length, roles + 1);
   assert.equal(app.entries().length, 1);
   await app.run("off");
-  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", "pi-manager:pane:alpha", "planning"]);
+  assert.deepEqual(paneLabels(50), ["manager: alpha", "manager: alpha", "planning"]);
 });
 
 test("a failed restore keeps the original label for the next off or shutdown", async (t) => {
@@ -2857,23 +2900,23 @@ test("a failed restore keeps the original label for the next off or shutdown", a
   rmSync(files.refuse);
   await app.stop();
   assert.deepEqual(paneLabels(50), [
-    "pi-manager:pane:alpha",
+    "manager: alpha",
     "planning",
     "planning",
-    "pi-manager:pane:beta",
+    "manager: beta",
     "planning",
     "planning",
   ]);
 });
 
 test("a label already carrying the pane prefix is not kept as the original", async (t) => {
-  asPane(t, 50, "pi-manager:pane:stale");
+  asPane(t, 50, "manager: stale");
   const app = harness();
   started.push(app);
   await app.start([]);
   await app.run("on alpha");
   await app.run("off");
-  assert.deepEqual(paneLabels(50), ["pi-manager:pane:alpha", ""]);
+  assert.deepEqual(paneLabels(50), ["manager: alpha", ""]);
 });
 
 test("this pane's own label does not count as another pane with the name", async (t) => {
