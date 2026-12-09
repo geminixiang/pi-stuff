@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { isEventTime } from "../../mgrd/src/validation.ts";
+
 export type CloudEvent = {
   specversion: "1.0";
   id: string;
@@ -140,7 +142,8 @@ export function notificationEvent(value: unknown, facts: Facts): CloudEvent | un
   const updated = text(item.updated_at);
   const reason = text(item.reason);
   const repo = text(record(item.repository).full_name);
-  if (!id || !updated || !Number.isFinite(Date.parse(updated)) || !reason || !repo) return;
+  if (!id || !isEventTime(updated) || !Number.isFinite(Date.parse(updated)) || !reason || !repo)
+    return;
   const subject = record(item.subject);
   const target = apiPath(subject.url)?.match(/^\/repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)$/);
   return {

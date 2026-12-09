@@ -12,6 +12,8 @@ export default function fixture(pi: ExtensionAPI) {
   store.setRules(replayName, [{ level: "urgent", filter: { prefix: { source: "" } } }]);
   eventloop(pi, async (method, target, signal, body) => {
     signal.throwIfAborted();
+    if (method === "GET" && target === "/subscriptions")
+      return { status: 200, body: JSON.stringify(store.subscriptions()) };
     if (method === "GET" && target === `${path}/events`) {
       while (!signal.aborted) {
         const events = store.pending(replayName);

@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { isEventTime } from "../../mgrd/src/validation.ts";
 
 export type Message = {
   id: string;
@@ -73,7 +74,8 @@ export function messageEvent(
   message: Message,
   chat: Chat | undefined,
   self: Set<string> = new Set(),
-): CloudEvent {
+): CloudEvent | undefined {
+  if (message.timestamp !== undefined && !isEventTime(message.timestamp)) return;
   const text = plainText(message.text ?? "")
     .replace(/\s+/g, " ")
     .trim();

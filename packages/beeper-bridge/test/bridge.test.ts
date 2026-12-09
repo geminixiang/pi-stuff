@@ -30,6 +30,7 @@ test("excerpts are plain text", () => {
     },
     undefined,
   );
+  assert.ok(event);
   assert.equal(event.data.excerpt, "QC: Alice <1> & 'ok'");
 });
 
@@ -52,23 +53,31 @@ test("message events are CloudEvents with the facts a subscriber classifies on",
     mentionsme: true,
     data: { account: "a1", chat: "c1", message: "m1", excerpt: "hi there" },
   });
-  assert.equal(messageEvent({ ...message, mentions: ["u-other"] }, undefined).mentionsme, false);
+  assert.equal(
+    messageEvent({ ...message, timestamp: "2023-02-29T01:02:03Z" }, undefined),
+    undefined,
+  );
+  assert.equal(messageEvent({ ...message, mentions: ["u-other"] }, undefined)?.mentionsme, false);
   assert.equal(
     messageEvent(
       { ...message, mentions: ["@slackgo_t1-u1:beeper.local"] },
       undefined,
       new Set(["t1-u1"]),
-    ).mentionsme,
+    )?.mentionsme,
     true,
   );
   const long = messageEvent({ ...message, text: "x".repeat(500), isSender: true }, undefined);
+  assert.ok(long);
   assert.equal(long.sender, "me");
   assert.equal(long.data.excerpt, `${"x".repeat(excerptLimit)}…`);
 });
 
 test("the ingress accepts every event and collapses edits and resends", () => {
   const store = openStore(":memory:");
-  const add = (event: object) => store.add(JSON.stringify(event));
+  const add = (event: object | undefined) => {
+    assert.ok(event);
+    return store.add(JSON.stringify(event));
+  };
   assert.ok(add(messageEvent(message, undefined)));
   assert.equal(add(messageEvent({ ...message, text: "edited" }, undefined)), undefined);
   const connected = connectedEvent(new Date("2026-01-01T00:00:00Z"));

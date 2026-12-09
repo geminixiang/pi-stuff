@@ -1,3 +1,5 @@
+import { checkDepth, ValidationError } from "./validation.ts";
+
 export const levels = ["urgent", "general", "low"] as const;
 export type Level = (typeof levels)[number];
 export type Filter =
@@ -9,8 +11,6 @@ export type Filter =
 export type Rule = { level: Level; filter: Filter };
 
 const attribute = /^[a-z0-9]+$/;
-
-export class ValidationError extends Error {}
 
 export function isLevel(value: unknown): value is Level {
   return levels.some((level) => level === value);
@@ -38,7 +38,18 @@ function parseFilter(value: unknown): Filter {
     if (!attribute.test(name))
       throw new ValidationError(`attribute ${name} must use lowercase letters and digits`);
   }
-  if (dialect === "exact") return { exact: Object.fromEntries(attributes) };
+  if (dialect === "exact") {
+    for (const [, expected] of attributes) {
+      if (
+        expected !== null &&
+        typeof expected !== "string" &&
+        typeof expected !== "boolean" &&
+        !Number.isFinite(expected)
+      )
+        throw new ValidationError("exact requires scalar values");
+    }
+    return { exact: Object.fromEntries(attributes) };
+  }
   return {
     prefix: Object.fromEntries(
       attributes.map(([name, expected]) => {
@@ -52,16 +63,12 @@ function parseFilter(value: unknown): Filter {
 
 export function parseRules(value: unknown): Rule[] {
   if (!Array.isArray(value)) throw new ValidationError("rules must be a list");
-  try {
-    return value.map((rule: unknown) => {
-      if (!rule || typeof rule !== "object" || !("level" in rule) || !isLevel(rule.level))
-        throw new ValidationError(`level must be one of ${levels.join(", ")}`);
-      return { level: rule.level, filter: parseFilter("filter" in rule ? rule.filter : undefined) };
-    });
-  } catch (error) {
-    if (error instanceof RangeError) throw new ValidationError("filters are nested too deeply");
-    throw error;
-  }
+  checkDepth(value);
+  return value.map((rule: unknown) => {
+    if (!rule || typeof rule !== "object" || !("level" in rule) || !isLevel(rule.level))
+      throw new ValidationError(`level must be one of ${levels.join(", ")}`);
+    return { level: rule.level, filter: parseFilter("filter" in rule ? rule.filter : undefined) };
+  });
 }
 
 export function matches(filter: Filter, event: Record<string, unknown>): boolean {

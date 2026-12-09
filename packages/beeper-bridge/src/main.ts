@@ -116,7 +116,14 @@ ws.addEventListener("message", (frame) => {
   else if (event.type === "message.upserted")
     for (const message of event.entries ?? [])
       if (!(Date.parse(message.timestamp ?? "") < startedAt))
-        send(async () => messageEvent(message, await chat(message.chatID), self));
+        send(async () => {
+          const event = messageEvent(message, await chat(message.chatID), self);
+          if (!event)
+            console.error(
+              `${new Date().toISOString()} skipping message ${message.id}: invalid timestamp`,
+            );
+          return event;
+        });
 });
 ws.addEventListener("close", (event) => void fail(`WebSocket closed (${event.code})`));
 setInterval(accounts, 60_000);

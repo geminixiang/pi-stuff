@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { codeIdentity } from "./code.ts";
 import { port } from "./port.ts";
 import type { Store } from "./store.ts";
-import { ValidationError } from "./subscription.ts";
+import { ValidationError } from "./validation.ts";
 
 export { port };
 const running = { started: new Date(performance.timeOrigin).toISOString(), code: codeIdentity() };
@@ -47,14 +47,20 @@ function json(response: ServerResponse, value: unknown) {
   response.end(JSON.stringify(value));
 }
 
-async function body(request: IncomingMessage, response: ServerResponse, media: string) {
+async function rawBody(request: IncomingMessage, response: ServerResponse, media: string) {
   const type = request.headers["content-type"]?.split(";")[0].trim().toLowerCase();
   if (type !== media) return reply(response, 415, `expected ${media}`);
   const text = await read(request);
   if (text === undefined) return reply(response, 413);
+  return text;
+}
+
+async function body(request: IncomingMessage, response: ServerResponse, media: string) {
+  const text = await rawBody(request, response, media);
+  if (text === undefined) return;
   try {
     const value: unknown = JSON.parse(text);
-    return { text, value };
+    return { value };
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
     return reply(response, 400, "body is not valid JSON");
@@ -62,15 +68,13 @@ async function body(request: IncomingMessage, response: ServerResponse, media: s
 }
 
 async function ingest(store: Store, request: IncomingMessage, response: ServerResponse) {
-  const parsed = await body(request, response, "application/cloudevents+json");
-  if (!parsed) return;
-  const { text, value } = parsed;
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    return reply(response, 400, "body must be a JSON object");
+  const text = await rawBody(request, response, "application/cloudevents+json");
+  if (text === undefined) return;
   try {
     reply(response, store.add(text) === undefined ? 200 : 201);
   } catch (error) {
-    if (isConstraint(error)) return reply(response, 400, "not a valid CloudEvent");
+    if (error instanceof SyntaxError || error instanceof ValidationError || isConstraint(error))
+      return reply(response, 400, "not a valid CloudEvent");
     throw error;
   }
 }
@@ -120,7 +124,8 @@ async function acknowledge(
     opened = { mode: turn.mode, events: turn.events };
   }
   const result = store.ack(name, value.seq, opened);
-  if (result === "ahead") return reply(response, 400, "seq is ahead of the event log");
+  if (result === "outside")
+    return reply(response, 400, "seq is outside the unacknowledged delivery range");
   reply(response, result === "ok" ? 204 : 404);
 }
 
@@ -150,7 +155,7 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
     if (
       typeof parsed.value !== "string" ||
       !parsed.value.trim() ||
-      parsed.value.length > 512 ||
+      Buffer.byteLength(parsed.value) > 512 ||
       /\p{Cc}/u.test(parsed.value)
     )
       return reply(
