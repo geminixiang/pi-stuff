@@ -21,7 +21,7 @@ export interface Meta {
   model?: string;
   contextWindow?: number;
   reserveTokens?: number;
-  actualTokens?: number | null;
+  piEstimateTokens?: number | null;
 }
 
 export interface ViewState {
@@ -93,24 +93,21 @@ function compositionBar(
 function header(theme: Theme, timeline: Timeline, meta: Meta, width: number): string[] {
   const live = timeline.live;
   const window = meta.contextWindow;
-  const actual = meta.actualTokens ?? undefined;
+  const estimate =
+    meta.piEstimateTokens && meta.piEstimateTokens > 0 ? meta.piEstimateTokens : undefined;
+  const used = estimate ?? live.total;
   const parts = [theme.bold("Context")];
   if (meta.model) parts.push(meta.model);
-  parts.push(`≈${formatTokens(live.total)} estimated`);
-  if (actual) {
-    const ratio = actual / Math.max(1, live.total);
-    const calibration =
-      Math.abs(ratio - 1) >= 0.15 ? theme.fg("warning", ` (×${ratio.toFixed(2)} vs estimate)`) : "";
-    parts.push(`${formatTokens(actual)} reported${calibration}`);
-  }
-  if (window) parts.push(`${percent(actual ?? live.total, window)} of ${formatTokens(window)}`);
+  parts.push(`≈${formatTokens(live.total)} session estimate`);
+  if (estimate !== undefined) parts.push(`≈${formatTokens(estimate)} Pi estimate`);
+  if (window) parts.push(`${percent(used, window)} of ${formatTokens(window)}`);
   const second: string[] = [`${timeline.steps.length} requests`, `${timeline.turns} turns`];
   const compactions = timeline.events.filter((event) => event.kind === "compaction").length;
   second.push(`${compactions} compactions`);
-  if (window && meta.reserveTokens) {
+  if (window && meta.reserveTokens !== undefined) {
     const trigger = window - meta.reserveTokens;
     second.push(
-      `compacts at ${formatTokens(trigger)} (${formatTokens(Math.max(0, trigger - (actual ?? live.total)))} left)`,
+      `compacts at ${formatTokens(trigger)} (${formatTokens(Math.max(0, trigger - used))} left)`,
     );
   }
   const cost = timeline.steps.reduce((sum, step) => sum + (step.usage?.cost ?? 0), 0);
@@ -118,10 +115,11 @@ function header(theme: Theme, timeline: Timeline, meta: Meta, width: number): st
   const lines = [parts.join(theme.fg("dim", " · ")), theme.fg("dim", second.join(" · "))];
   if (window) {
     const barWidth = Math.max(10, width - 2);
-    const scaled = Math.round(((actual ?? live.total) / window) * barWidth);
-    const trigger = meta.reserveTokens
-      ? Math.round(((window - meta.reserveTokens) / window) * barWidth)
-      : -1;
+    const scaled = Math.round((used / window) * barWidth);
+    const trigger =
+      meta.reserveTokens !== undefined
+        ? Math.round(((window - meta.reserveTokens) / window) * barWidth)
+        : -1;
     let bar = "";
     for (let i = 0; i < barWidth; i++)
       bar +=
@@ -156,6 +154,7 @@ function chart(
   columns: Step[],
   width: number,
   selected: number,
+  rows: number,
 ): string[] {
   const { start, count } = visibleColumns(columns, width);
   const shown = columns.slice(start, start + count);
@@ -165,16 +164,16 @@ function chart(
   const lines: string[] = [];
   if (state.mode === "total") {
     const max = Math.max(1, ...shown.map((step) => step.total));
-    for (let row = CHART_ROWS - 1; row >= 0; row--) {
+    for (let row = rows - 1; row >= 0; row--) {
       let line = "";
       for (let i = 0; i < shown.length; i++) {
         const step = shown[i];
-        const cellTop = ((row + 1) / CHART_ROWS) * max;
-        const cellMid = ((row + 0.5) / CHART_ROWS) * max;
+        const cellTop = ((row + 1) / rows) * max;
+        const cellMid = ((row + 0.5) / rows) * max;
         let cell = " ";
         if (step.total >= cellMid) {
           let acc = 0;
-          let cat: Category = "system";
+          let cat: Category | undefined;
           for (const c of CATEGORIES) {
             acc += step.composition[c];
             if (acc >= cellMid) {
@@ -182,16 +181,16 @@ function chart(
               break;
             }
           }
-          cell = theme.fg(COLORS[cat], step.total >= cellTop ? "█" : "▄");
+          cell = theme.fg(cat ? COLORS[cat] : "dim", step.total >= cellTop ? "█" : "▄");
         }
         line += i + start === selected ? theme.bg("selectedBg", cell) : cell;
       }
-      const label = row === CHART_ROWS - 1 ? formatTokens(max) : row === 0 ? "0" : "";
+      const label = row === rows - 1 ? formatTokens(max) : row === 0 ? "0" : "";
       lines.push(`${label.padStart(6)} ${line}`);
     }
   } else {
     const max = Math.max(1, ...nets.map(Math.abs));
-    const half = CHART_ROWS / 2;
+    const half = rows / 2;
     for (let row = half - 1; row >= -half; row--) {
       let line = "";
       for (let i = 0; i < shown.length; i++) {
@@ -230,12 +229,27 @@ function chart(
         : " ";
     marks += i + start === selected ? theme.bg("selectedBg", mark) : mark;
   }
-  lines.push(`${"".padStart(6)} ${marks}`);
+  const estimates = shown
+    .map((step, i) => {
+      const mark = step.usage ? " " : theme.fg("dim", "≈");
+      return i + start === selected ? theme.bg("selectedBg", mark) : mark;
+    })
+    .join("");
+  lines.push(`       ${marks}`, `       ${estimates}`);
+  return lines;
+}
+
+function chartLegend(theme: Theme, state: ViewState, width: number) {
+  const lines = ["Categories estimated from session records"];
   const legend =
     state.mode === "total"
       ? CATEGORIES.map((cat) => `${theme.fg(COLORS[cat], "■")} ${CATEGORY_LABELS[cat]}`)
       : [`${theme.fg("success", "■")} Added`, `${theme.fg("error", "■")} Removed`];
-  legend.push(`${theme.fg("error", "✂")} Compaction`, `${theme.fg("accent", "▲")} Live`);
+  legend.push(
+    `${theme.fg("error", "✂")} Compaction`,
+    `${theme.fg("accent", "▲")} Live`,
+    "≈ Estimated total",
+  );
   let row = "";
   for (const item of legend) {
     if (row && visibleWidth(row) + 2 + visibleWidth(item) > width) {
@@ -263,7 +277,12 @@ function stepDetail(
     step.entryId === "live"
       ? "Next request (live)"
       : `${unit} ${selected + 1}/${columns.length - 1} · turn ${step.turn}${step.time ? ` · ${stamp(step.time)}` : ""}`;
-  const lines = [theme.bold(title)];
+  const totalChange = previous ? ` · ${signed(step.total - previous.total)} vs previous` : "";
+  const source = step.usage ? "provider reported" : "session estimate";
+  const lines = [
+    theme.bold(title),
+    `Total ${formatTokens(step.total)} tokens · ${source}${totalChange}`,
+  ];
   lines.push(
     compositionBar(theme, step.composition, step.total, Math.max(10, Math.min(60, width - 2))),
   );
@@ -281,16 +300,12 @@ function stepDetail(
       `${theme.fg(COLORS[cat], "■")} ${CATEGORY_LABELS[cat].padEnd(labelWidth)} ${formatTokens(tokens).padStart(7)} ${percent(tokens, step.total).padStart(6)}  ${changeText}`,
     );
   }
-  const totalChange = previous ? signed(step.total - previous.total) : "";
-  lines.push(
-    `  ${"Total (≈)".padEnd(labelWidth)} ${formatTokens(step.total).padStart(7)}         ${totalChange}`,
-  );
   if (step.usage) {
     const usage = step.usage;
     lines.push(
       theme.fg(
         "dim",
-        `  reported prompt ${formatTokens(usage.prompt)} · cache hit ${percent(usage.cacheRead, usage.prompt)} · output ${formatTokens(usage.output)}${usage.cost ? ` · $${usage.cost.toFixed(4)}` : ""} · estimate ${usage.prompt ? `${((step.total / usage.prompt) * 100).toFixed(0)}% of reported` : "n/a"}`,
+        `  Cache hit ${percent(usage.cacheRead, usage.prompt)} · output ${formatTokens(usage.output)}${usage.cost ? ` · ${usage.cost.toFixed(4)}` : ""}`,
       ),
     );
   }
@@ -425,22 +440,29 @@ export function render(
   meta: Meta,
   state: ViewState,
   width: number,
+  height = Infinity,
 ): string[] {
   const columns = columnsOf(timeline, state);
   const selected = Math.min(state.selected ?? columns.length - 1, columns.length - 1);
   const lines = [...header(theme, timeline, meta, width), "", tabBar(theme, state), ""];
   if (state.tab === "trend") {
-    lines.push(...chart(theme, timeline, state, columns, width, selected), "");
-    lines.push(...stepDetail(theme, columns, selected, state, width));
+    const legend = chartLegend(theme, state, width);
+    const [title, total, ...detail] = stepDetail(theme, columns, selected, state, width);
+    const hints = `←/→ request · ↑/↓ details · m ${state.mode === "total" ? "delta" : "total"} · g ${state.granularity === "step" ? "turns" : "requests"} · 1–4/Tab · q close`;
+    const room = height - lines.length - legend.length - 6;
+    const rows = Math.min(CHART_ROWS, Math.max(0, Math.floor(room / 4) * 2));
+    if (rows > 0)
+      lines.push(...chart(theme, timeline, state, columns, width, selected, rows), ...legend);
+    lines.push(title, total);
+    const available = Math.max(0, height - lines.length - 1);
+    const offset = Math.min(state.scroll, Math.max(0, detail.length - available));
+    state.scroll = offset;
+    lines.push(...detail.slice(offset, offset + available), theme.fg("dim", hints));
+    return lines.map((line) => truncateToWidth(line, width));
   } else if (state.tab === "items") lines.push(...itemsView(theme, timeline, state));
   else if (state.tab === "events") lines.push(...eventsView(theme, timeline, state));
   else lines.push(...toolsView(theme, timeline, state, width));
-  const hints =
-    state.tab === "trend"
-      ? `←/→ request · m ${state.mode === "total" ? "delta" : "total"} · g ${state.granularity === "step" ? "turns" : "requests"}`
-      : state.tab === "items"
-        ? "↑/↓ scroll · c category"
-        : "↑/↓ scroll";
+  const hints = state.tab === "items" ? "↑/↓ scroll · c category" : "↑/↓ scroll";
   lines.push("", theme.fg("dim", `${hints} · 1-4/tab switch · q close`));
   return lines.map((line) => truncateToWidth(line, width));
 }
@@ -467,6 +489,14 @@ export function handleKey(
     const columns = columnsOf(timeline, state);
     const { start } = visibleColumns(columns, width);
     const current = Math.min(state.selected ?? columns.length - 1, columns.length - 1);
+    if (matchesKey(data, "down") || matchesKey(data, "pageDown")) {
+      state.scroll += matchesKey(data, "down") ? 1 : LIST_ROWS;
+      return "redraw";
+    }
+    if (matchesKey(data, "up") || matchesKey(data, "pageUp")) {
+      state.scroll = Math.max(0, state.scroll - (matchesKey(data, "up") ? 1 : LIST_ROWS));
+      return "redraw";
+    }
     if (matchesKey(data, "left")) state.selected = Math.max(start, current - 1);
     else if (matchesKey(data, "right")) state.selected = Math.min(columns.length - 1, current + 1);
     else if (matchesKey(data, "home")) state.selected = start;
@@ -476,6 +506,7 @@ export function handleKey(
       state.granularity = state.granularity === "step" ? "turn" : "step";
       state.selected = undefined;
     } else return undefined;
+    state.scroll = 0;
     return "redraw";
   }
   if (matchesKey(data, "down")) state.scroll += 1;

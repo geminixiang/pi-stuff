@@ -243,6 +243,7 @@ export function buildTimeline(entries: RawEntry[], header: Header): Timeline {
   const calls = new Map<string, { name: string; args: unknown }>();
   let pendingAdded: Item[] = [];
   let pendingRemoved = 0;
+  let lastCompaction: string | undefined;
   let turn = 0;
   let model: string | undefined;
 
@@ -252,7 +253,18 @@ export function buildTimeline(entries: RawEntry[], header: Header): Timeline {
     composition.tools = toolsTokens;
     composition.skill = skillCatalog;
     for (const item of live) composition[item.cat] += item.tokens;
-    const total = CATEGORIES.reduce((sum, cat) => sum + composition[cat], 0);
+    const estimate = CATEGORIES.reduce((sum, cat) => sum + composition[cat], 0);
+    const total = usage?.prompt ?? estimate;
+    if (usage && estimate) {
+      let unscaled = 0;
+      let scaled = 0;
+      for (const cat of CATEGORIES) {
+        unscaled += composition[cat];
+        const end = Math.round((unscaled / estimate) * total);
+        composition[cat] = end - scaled;
+        scaled = end;
+      }
+    }
     return {
       index: steps.length,
       turn,
@@ -406,9 +418,12 @@ export function buildTimeline(entries: RawEntry[], header: Header): Timeline {
       const cut = entry.firstKeptEntryId
         ? (order.get(entry.firstKeptEntryId) ?? 0)
         : (order.get(entry.id) ?? 0);
-      const removed = live.filter((item) => (order.get(item.id) ?? 0) < cut);
+      const kept = (item: Item) => item.id !== lastCompaction && (order.get(item.id) ?? 0) >= cut;
+      const removed = live.filter((item) => !kept(item));
       const removedTokens = removed.reduce((sum, item) => sum + item.tokens, 0);
-      live = live.filter((item) => (order.get(item.id) ?? 0) >= cut);
+      live = live.filter(kept);
+      pendingAdded = pendingAdded.filter(kept);
+      lastCompaction = entry.id;
       const summary = estimate(entry.summary ?? "");
       live.unshift({
         id: entry.id,
@@ -462,7 +477,6 @@ export function byTurn(steps: Step[]): Step[] {
         ...step,
         added: [...last.added, ...step.added],
         removed: last.removed + step.removed,
-        usage: step.usage ?? last.usage,
       };
     } else out.push(step);
   }

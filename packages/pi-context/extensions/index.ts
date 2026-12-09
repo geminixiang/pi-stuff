@@ -9,6 +9,23 @@ const PLAIN = {
   bold: (text: string) => text,
 } as unknown as Theme;
 
+type CompactionSettings = {
+  enabled?: boolean;
+  reserveTokens?: number;
+  modelOverrides?: Record<string, { reserveTokens?: number }>;
+};
+
+export function compactionReserve(
+  settings: CompactionSettings | undefined,
+  model?: { provider: string; id: string },
+) {
+  if (settings?.enabled === false) return undefined;
+  const override = model
+    ? settings?.modelOverrides?.[`${model.provider}/${model.id}`]?.reserveTokens
+    : undefined;
+  return override ?? settings?.reserveTokens ?? 16384;
+}
+
 export default function contextExtension(pi: ExtensionAPI) {
   function load(ctx: ExtensionContext): { timeline: Timeline; meta: Meta } {
     const active = new Set(pi.getActiveTools());
@@ -16,17 +33,14 @@ export default function contextExtension(pi: ExtensionAPI) {
     const entries = ctx.sessionManager.getBranch() as unknown as RawEntry[];
     const timeline = buildTimeline(entries, { systemPrompt: ctx.getSystemPrompt(), tools });
     const usage = ctx.getContextUsage();
-    const compaction = (
-      pi.getSettings() as { compaction?: { enabled?: boolean; reserveTokens?: number } }
-    ).compaction;
+    const compaction = (pi.getSettings() as { compaction?: CompactionSettings }).compaction;
     return {
       timeline,
       meta: {
         model: ctx.model?.id,
         contextWindow: usage?.contextWindow ?? ctx.model?.contextWindow,
-        reserveTokens:
-          compaction?.enabled === false ? undefined : (compaction?.reserveTokens ?? 16384),
-        actualTokens: usage?.tokens,
+        reserveTokens: compactionReserve(compaction, ctx.model),
+        piEstimateTokens: usage?.tokens,
       },
     };
   }
@@ -47,11 +61,12 @@ export default function contextExtension(pi: ExtensionAPI) {
         return;
       }
       await ctx.ui.custom<void>((tui, theme, _keybindings, done) => {
-        let cache: { width: number; lines: string[] } | undefined;
+        let cache: { width: number; height: number; lines: string[] } | undefined;
         return {
           render: (width: number) => {
-            if (!cache || cache.width !== width)
-              cache = { width, lines: render(theme, timeline, meta, state, width) };
+            const height = Math.max(1, tui.terminal.rows - 4);
+            if (!cache || cache.width !== width || cache.height !== height)
+              cache = { width, height, lines: render(theme, timeline, meta, state, width, height) };
             return cache.lines;
           },
           handleInput: (data: string) => {

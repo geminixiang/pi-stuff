@@ -13,7 +13,7 @@ pi install ./packages/pi-context
 `/context` opens a view with four tabs. `/context items`, `/context events` and `/context tools` open a specific tab.
 
 - **Header**: estimated and provider-reported tokens, window share, where auto-compaction triggers and how much room is left, request/turn/compaction counts, and session cost.
-- **Trend**: one stacked column per request, or per turn with `g`. `m` switches between the running total and the signed change per request; `✂` marks compactions. `←`/`→` pick a request to see its composition, the change from the previous request, the provider-reported prompt, cache hit rate, output and cost, and the items it added.
+- **Trend**: provider prompt usage is the source for completed requests, so changes in the actual prompt remain visible even if a send-time hook alters what the session recorded. Category breakdowns are estimates from the session, not provider measurements. Use Delta to compare changes between requests and scroll the selected request’s details in a short terminal.
 - **Items**: every message still in context, newest first, with its position, category, the request that introduced it, and its size. `c` filters by category.
 - **Events**: compactions with the tokens they freed, branch summaries, model switches, skill loads, and context edits.
 - **Tools**: tool definitions grouped by the package that registered them, tool results still in context by tool, and skills in context.
