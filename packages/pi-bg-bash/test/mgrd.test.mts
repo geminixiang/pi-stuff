@@ -2,50 +2,40 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
-import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { createIngress } from "../../mgrd/src/ingress.ts";
-import { openStore } from "../../mgrd/src/store.ts";
+import { endpoint } from "../../pi-eventloop/extensions/ipc.ts";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "bgstate-"));
-const store = openStore(":memory:");
-const ingress = createIngress(store);
+const received = new Map();
+const socket = endpoint().socketPath;
+mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
 let mode: "normal" | "drop" | "hang" = "normal";
 const hung: ServerResponse[] = [];
 const server = createServer(async (request, response) => {
-  if (mode === "normal") return void ingress.emit("request", request, response);
   if (mode === "hang") return void hung.push(response);
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(Buffer.from(chunk));
-  store.add(Buffer.concat(chunks).toString("utf8"));
-  request.socket.destroy();
+  const event = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  const key = JSON.stringify([event.source, event.id]);
+  const duplicate = received.has(key);
+  if (!duplicate) received.set(key, event);
+  if (mode === "drop") request.socket.destroy();
+  else response.writeHead(duplicate ? 200 : 201).end();
 });
-await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-const address = server.address();
-assert.ok(address && typeof address === "object");
-const port = address.port;
-let redirected = 0;
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const result = nextResolve(specifier, context);
-    if (!result.url.endsWith("/mgrd/src/port.ts")) return result;
-    redirected++;
-    return { url: `data:text/javascript,export const port = ${port};`, shortCircuit: true };
-  },
-});
+await new Promise<void>((resolve) => server.listen(socket, resolve));
 const { createBgBash } = await import("../extensions/index.ts");
-assert.ok(redirected > 0, "the test mgrd port hook did not apply");
 after(() => {
   server.closeAllConnections();
   server.close();
-  store.close();
 });
 
 async function listening(on: boolean) {
   if (on === server.listening) return;
-  if (on) return new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  if (on) return new Promise<void>((resolve) => server.listen(socket, resolve));
   const closed = new Promise((resolve) => server.close(resolve));
   server.closeAllConnections();
   await closed;
@@ -53,15 +43,11 @@ async function listening(on: boolean) {
 
 beforeEach(async () => {
   mode = "normal";
-  store.db.exec("DELETE FROM events");
+  received.clear();
   await listening(true);
 });
 
-const stored = () =>
-  store.db
-    .prepare("SELECT event FROM events ORDER BY seq")
-    .all()
-    .map(({ event }) => JSON.parse(String(event)));
+const stored = () => [...received.values()];
 
 type Sent = { msg: { content: string }; opts: { triggerTurn?: boolean } };
 

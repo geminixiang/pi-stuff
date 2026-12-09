@@ -6,8 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { ipc } from "../../pi-eventloop/extensions/ipc.ts";
-import { refused } from "../../pi-eventloop/extensions/mgrd.ts";
+import { http as ipc, refused } from "../../pi-eventloop/extensions/mgrd.ts";
 
 const root = await mkdtemp(join(tmpdir(), "mgrd-client-"));
 const profile = join(root, "Test Profile");

@@ -28,7 +28,8 @@ import {
   retryMs,
   type Report,
 } from "../../pi-eventloop/extensions/mgrd.ts";
-import { install, lockFile, restart, service, systemHost, type Host } from "./service.ts";
+import { profileDir } from "../../pi-eventloop/extensions/ipc.ts";
+import { install, prepareService, systemHost, type Host } from "./service.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import { listing, panePrefix, panes, type Listed, type Pane, type Subscribed } from "./pane.ts";
 
@@ -207,7 +208,7 @@ async function probe(): Promise<Running | "refused"> {
 
 export const settle = { polls: 20, ms: 500 };
 
-async function settled(previous?: string) {
+async function settled() {
   for (let attempt = 0; attempt < settle.polls; attempt++) {
     let state: Awaited<ReturnType<typeof probe>> | undefined;
     try {
@@ -215,7 +216,7 @@ async function settled(previous?: string) {
     } catch (error) {
       if (!(error instanceof Error)) throw error;
     }
-    if (typeof state === "object" && state.started !== previous) return state;
+    if (typeof state === "object") return state;
     await wait(settle.ms);
   }
 }
@@ -359,52 +360,14 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   let ready: string | undefined;
 
   async function running(ctx: ExtensionContext) {
-    const definition = service(host);
-    const first = await probe();
-    let current: Running;
-    let installed = false;
-    if (first === "refused") {
-      if (!definition)
-        throw new Error(
-          `mgrd is not running and cannot be installed automatically on ${host.platform}; start it as described in the mgrd README`,
-        );
-      ctx.ui.notify(
-        `mgrd is not running, so worker reports cannot reach this manager. Installing it as a ${definition.kind} at ${definition.file} (kept if it already exists) and starting it.`,
-        "info",
-      );
-      await install(host, definition);
-      const started = await settled();
-      if (!started) throw new Error(`mgrd did not start; see ${definition.log}`);
-      current = started;
-      installed = true;
-    } else current = first;
-    if (!installed && current.code !== host.installed) {
-      if (!definition)
-        throw new Error("mgrd runs different code than installed; restart it to load the update");
-      const previous = current.started;
-      const lock = lockFile(host, previous);
-      let after: Running | undefined;
-      if (await host.create(lock, "")) {
-        ctx.ui.notify(
-          `mgrd runs older code than installed; restarting its ${definition.kind}.`,
-          "info",
-        );
-        try {
-          await restart(host, definition);
-          after = await settled(previous);
-        } finally {
-          await host.remove(lock);
-        }
-      } else after = await settled(previous);
-      if (!after)
-        throw new Error(`mgrd did not come back after the restart; see ${definition.log}`);
-      current = after;
-    }
-    if (current.code !== host.installed)
-      ctx.ui.notify(
-        `pi-manager: mgrd runs different code from this pi-stuff copy even after starting it, so its service probably points at another copy${definition ? ` (${definition.file})` : ""}; update that copy or point the service here.`,
-        "warning",
-      );
+    if ((await probe()) !== "refused") return;
+    const definition = await prepareService(host, profileDir());
+    ctx.ui.notify(
+      `mgrd is not running. Installing it as a ${definition.kind} at ${definition.file} and starting it.`,
+      "info",
+    );
+    await install(host, definition);
+    if (!(await settled())) throw new Error(`mgrd did not start; see ${definition.log}`);
   }
 
   async function prepare(owner: string, ctx: ExtensionContext) {

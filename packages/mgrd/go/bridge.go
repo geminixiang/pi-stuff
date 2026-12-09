@@ -112,8 +112,8 @@ func (b bridge) failed(reason error) error {
 	return b.post(context.Background(), object{"id": "state:failed:" + id, "type": "com." + b.source + ".bridge.failed", "time": iso(time.Now()), "data": object{"reason": reason.Error(), "note": "The bridge restarts automatically; " + what + " are not collected until a connected event follows."}})
 }
 func runBridge(name string) error {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		return errors.New("mgrd bridges require macOS or Linux")
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && !(runtime.GOOS == "windows" && name == "github-bridge") {
+		return errors.New("bridge not supported on this platform")
 	}
 	profile, err := instanceDir()
 	if err != nil {

@@ -1,5 +1,5 @@
-import { transport } from "./ipc.ts";
-import { port } from "../../mgrd/src/port.ts";
+import { ipc as http } from "./ipc.ts";
+export { http };
 
 export const retryMs = 10_000;
 export type Availability = boolean | "missing" | { rejected: string };
@@ -56,8 +56,6 @@ export async function publish(report: Report, transport: Transport = http) {
   if (response.status === 400) return "rejected";
   throw new Error(`mgrd answered ${response.status}`);
 }
-
-export const http = transport(() => ({ host: "127.0.0.1", port }));
 
 function instructionsFrom(body: string): Instructions {
   const value: unknown = JSON.parse(body);
