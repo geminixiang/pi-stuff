@@ -9,7 +9,7 @@ import {
   restore,
   shortId,
   writeSnapshot,
-} from "../src/rex-snap.mjs";
+} from "../src/rex-snap.js";
 
 /** Contents of `~/.local/state/rex-pi/<block>.json`. */
 export interface PiRecord {

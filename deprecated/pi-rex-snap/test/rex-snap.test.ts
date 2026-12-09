@@ -12,7 +12,7 @@ import {
   restore,
   startupInput,
   writeSnapshot,
-} from "../src/rex-snap.mjs";
+} from "../src/rex-snap.js";
 
 const SID = "session:01a1-s";
 

@@ -19,7 +19,7 @@ Then ask Pi to research a current topic. The `native-web-search` skill runs auto
 ## Direct usage
 
 ```sh
-node skills/native-web-search/search.mjs "latest Python release" \
+node skills/native-web-search/search.js "latest Python release" \
   --purpose "update dependency notes"
 ```
 

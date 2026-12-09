@@ -44,7 +44,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: >-
-          node evals/extensions/run.mjs --mode live
+          node evals/extensions/run.ts --mode live
           --repetitions "${{ inputs.repetitions }}"
           --task "${{ inputs.tasks }}"
           --model "${{ inputs.model }}"

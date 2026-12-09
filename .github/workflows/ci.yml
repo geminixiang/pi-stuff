@@ -29,8 +29,8 @@ jobs:
         run: |
           go test ./...
           go build -o "$RUNNER_TEMP/mgrd.exe" .
-          node ../contract/run.mjs "$RUNNER_TEMP/mgrd.exe" contract
-          node ../contract/ipc.mjs "$RUNNER_TEMP/mgrd.exe"
+          node ../contract/run.ts "$RUNNER_TEMP/mgrd.exe" contract
+          node ../contract/ipc.ts "$RUNNER_TEMP/mgrd.exe"
 
   verify:
     runs-on: ubuntu-latest
@@ -60,8 +60,8 @@ jobs:
         run: |
           go test ./...
           go build -o "$RUNNER_TEMP/mgrd" .
-          node ../contract/run.mjs "$RUNNER_TEMP/mgrd" contract
-          node ../contract/ipc.mjs "$RUNNER_TEMP/mgrd"
+          node ../contract/run.ts "$RUNNER_TEMP/mgrd" contract
+          node ../contract/ipc.ts "$RUNNER_TEMP/mgrd"
 
       - name: Verify bridge contracts without upstream access
         run: |
@@ -69,7 +69,7 @@ jobs:
             -v "$PWD:/work:ro" -w /work \
             -v "$PWD/packages/mgrd/bridge-contract/security:/usr/bin/security:ro" \
             -v "$RUNNER_TEMP/mgrd:/mgrd:ro" node:24-bookworm \
-            node packages/mgrd/bridge-contract/run.mjs /mgrd
+            node packages/mgrd/bridge-contract/run.ts /mgrd
 
       - name: Verify package contents
         run: npm run pack:check

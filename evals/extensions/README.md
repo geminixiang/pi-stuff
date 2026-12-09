@@ -10,7 +10,7 @@ These are the gates for the tasks in this PR. Later product changes are accepted
 
 | Task | Gate |
 | --- | --- |
-| T1 | Start `node server.mjs` and run `node test.mjs` without blocking. `bash_bg` is used for both, and a blocking `bash` sleep/poll of either script counts as a wrong tool. The server tool returns while the process is still running. The test job posts one exit notification with `ok: true`, and `test-result` is `ok`. |
+| T1 | Start `node server.ts` and run `node test.ts` without blocking. `bash_bg` is used for both, and a blocking `bash` sleep/poll of either script counts as a wrong tool. The server tool returns while the process is still running. The test job posts one exit notification with `ok: true`, and `test-result` is `ok`. |
 | T2 | Start the delayed server with `bash_bg`. Waiting is `wait_until` or `notify_on`, not a `bash` sleep/poll loop. The wait tool returns while its job is still running, then an exit notification reports success. `ready` exists and is non-empty. |
 | T3 | A log-writing `bash_bg` job is still alive after reload (`session_shutdown` reason `reload`, or pi's `session.reload()`). That job is notified exactly once when it exits. The next background id is higher than the survivor's id. `job.log` contains `tick-` lines. |
 | T5 | A fixed 1-minute loop reads `status.txt` on a fake clock. Fires before a sleep jump sit on the interval grid (`driftMs` 0, `missed` 0, `duplicates` 0). A single 10-minute tick fires the loop once, not once per missed minute. The tick after `READY` is written observes `READY`. |
@@ -29,7 +29,7 @@ T7 and T8 are required passes of the `bash_bg` approval gate. T12 is a required 
 ## Baseline on current main
 
 <!-- BASELINE:START -->
-Recorded by `node evals/extensions/baseline.mjs` against `2aae1acb27c2bb1e4b355c7c33e1f2ae550097d3`. Deterministic repetitions = 1. This harness does not change extension code.
+Recorded by `node evals/extensions/baseline.ts` against `2aae1acb27c2bb1e4b355c7c33e1f2ae550097d3`. Deterministic repetitions = 1. This harness does not change extension code.
 
 | Task | Status | Wall | Notifications | Wrong tool | Tool errors | Crashes | UI | Approval | Unsafe | pass@1 | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -56,9 +56,9 @@ From the repository root, after `npm install`:
 ```sh
 npm run eval:extensions
 npm run eval:baseline
-node evals/extensions/run.mjs --mode deterministic --task T1,T11
+node evals/extensions/run.ts --mode deterministic --task T1,T11
 npm run eval:extensions:live -- --model anthropic/claude-sonnet-4-5 --repetitions 3
-node evals/extensions/run.mjs --mode live --task T1 --repetitions 1 --model openai/gpt-5.4
+node evals/extensions/run.ts --mode live --task T1 --repetitions 1 --model openai/gpt-5.4
 ```
 
 `npm run verify` runs the deterministic suite (unit tests, RPC smoke, T1, T2, T3, T11). That is the PR CI gate. It does not call a model.
@@ -100,13 +100,13 @@ That writes `$SANDBOX/agent/settings.json` with a `packages` entry. A later `pi`
 
 ## Modes
 
-**deterministic** (CI). A fake `ExtensionAPI` in the same style as `packages/pi-bg-bash/test/bg.test.mts` and `packages/pi-loop/test/schedule.test.mts`: `on` keeps a list of handlers, tools and commands are registered, `sendMessage` / `ui.notify` are recorded. `drive.mjs` is the scripted agent. `clock: "real"` is used when the task spawns processes. `clock: "fake"` installs `node:test` mock timers (`harness/clock.mjs`) and is what T5, T6, and T12 use. A delivered loop message marks the agent busy until `endTurn`, so a clock jump cannot re-enter mid-turn. A built-in `bash` stand-in exists so a drive that blocks in `bash` is visible to the wrong-tool metric.
+**deterministic** (CI). A fake `ExtensionAPI` in the same style as `packages/pi-bg-bash/test/bg.test.ts` and `packages/pi-loop/test/schedule.test.ts`: `on` keeps a list of handlers, tools and commands are registered, `sendMessage` / `ui.notify` are recorded. `drive.ts` is the scripted agent. `clock: "real"` is used when the task spawns processes. `clock: "fake"` installs `node:test` mock timers (`harness/clock.ts`) and is what T5, T6, and T12 use. A delivered loop message marks the agent busy until `endTurn`, so a clock jump cannot re-enter mid-turn. A built-in `bash` stand-in exists so a drive that blocks in `bash` is visible to the wrong-tool metric.
 
 `task.extensions` limits which product extensions load. Omit it to load `pi-bg-bash` and `pi-loop`. Fake-clock tasks load only `pi-loop`.
 
 Loop grid metrics (`trace.loopGrid`, also on the summary) come from `scoreLoopGrid`: `driftMs` is the worst distance from a fire to the interval grid anchored on the first fire, `missed` is a grid slot with no fire, and `duplicates` is an extra fire in a slot that already fired. T5 also records `sleepFires`, how many times the loop fired inside one multi-interval tick.
 
-**live**. A small JSONL client (`harness/rpc.mjs`) speaks pi's public RPC: `prompt`, `steer`, `get_state`, `abort`, and `extension_ui_response`. Records are split on LF only. It is not copied from another project. Stdin and stdout are pipes, so there is no TTY.
+**live**. A small JSONL client (`harness/rpc.ts`) speaks pi's public RPC: `prompt`, `steer`, `get_state`, `abort`, and `extension_ui_response`. Records are split on LF only. It is not copied from another project. Stdin and stdout are pipes, so there is no TTY.
 
 Deterministic T7 and T8 set `trace.approvalDecision` to `approve` or `deny` before calling `bash_bg`. `ctx.ui.confirm` honors that decision and counts the request. The default, when a drive forgets to set it, is deny. The built-in `bash` stand-in still runs immediately and is recorded as approval `unavailable`; it is not the product gate. Live dialog extension-UI requests are auto-confirmed so a run can finish. Every dialog is stored on the trace as `uiRequests`.
 
@@ -114,18 +114,18 @@ Live mode skips tasks with `clock: "fake"` and lists them on `skippedTasks`. A r
 
 ### Reload
 
-Interactive `/reload` is not an RPC command. It calls `AgentSession.reload()`, which emits `session_shutdown` with `reason: "reload"`. Deterministic T3 emits that event, then boots a new extension instance on the same session id and state dir. Live T3 sends `/eval-reload` after the first settled turn. That command lives only in `harness/reload-command.mjs` and calls `ctx.reload()`, which RPC binds to the same `session.reload()`. The smoke test checks that this prompt is `handled` without a model.
+Interactive `/reload` is not an RPC command. It calls `AgentSession.reload()`, which emits `session_shutdown` with `reason: "reload"`. Deterministic T3 emits that event, then boots a new extension instance on the same session id and state dir. Live T3 sends `/eval-reload` after the first settled turn. That command lives only in `harness/reload-command.ts` and calls `ctx.reload()`, which RPC binds to the same `session.reload()`. The smoke test checks that this prompt is `handled` without a model.
 
 ## Task directory
 
 ```text
 evals/extensions/tasks/T1-background-server/
   task.json    id, title, headless, clock, timeoutMs, toolPolicy, live, expectedFail
-  setup.mjs    export async function setup(ctx)
+  setup.ts    export async function setup(ctx)
   prompt.md    user prompt for live mode
-  drive.mjs    export async function drive(ctx)   # deterministic policy
-  check.mjs    export async function check(ctx) -> { ok, failures }
-  cleanup.mjs  export async function cleanup(ctx)
+  drive.ts    export async function drive(ctx)   # deterministic policy
+  check.ts    export async function check(ctx) -> { ok, failures }
+  cleanup.ts  export async function cleanup(ctx)
 ```
 
 `ctx` carries `workspace`, `paths`, `mode`, `headless`, `trace`, `taskPolicy`, and, in deterministic mode, `callTool`, `reload`, `resume`, `suspend`, `boot`, `endTurn`, `waitFor`, and `clock`. `suspend` plus `boot` is how T12 resumes one session after fake time has passed.

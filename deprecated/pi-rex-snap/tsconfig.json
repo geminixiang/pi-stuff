@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["extensions/**/*.ts", "src/**/*.mjs", "bin/**/*.mjs", "test/**/*.ts"]
+  "include": ["extensions/**/*.ts", "src/**/*.js", "bin/**/*.js", "test/**/*.ts"]
 }

@@ -4,9 +4,9 @@ mgrd is a local, single-writer event log. Bridges report facts as [structured JS
 
 ## Executable HTTP contract
 
-Run `node contract/run.mjs /path/to/mgrd contract` from this directory. Substitute any implementation’s foreground test command to run the same cases.
+Run `node contract/run.ts /path/to/mgrd contract` from this directory. Substitute any implementation’s foreground test command to run the same cases.
 
-[The cases](contract/run.mjs) are the wire examples. The runner starts the supplied foreground command directly, appending a private state directory as its last argument. Bind to an OS-assigned IPv4 loopback port, then print the base URL on its own first stdout line; use stderr for logs. Restart cases reuse only that directory. The command must not discover, install or control services. Storage faults, rollback, schema refusal and metric accounting remain implementation tests, not privileges granted to the HTTP client.
+[The cases](contract/run.ts) are the wire examples. The runner starts the supplied foreground command directly, appending a private state directory as its last argument. Bind to an OS-assigned IPv4 loopback port, then print the base URL on its own first stdout line; use stderr for logs. Restart cases reuse only that directory. The command must not discover, install or control services. Storage faults, rollback, schema refusal and metric accounting remain implementation tests, not privileges granted to the HTTP client.
 
 **Ingress.** Reject missing or mistyped required CloudEvents 1.0 attributes. If supplied, time must be an actual [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-5.7) instant within the store's 35-byte limit, not a date normalized by a permissive parser. Leap seconds use UTC insertion dates, including when expressed with an offset; maintain these dates from [IERS Bulletin C](https://www.iers.org/IERS/EN/Publications/Bulletins/bulletins.html). Size limits count UTF-8 bytes. Rule documents and event envelopes allow at most 64 nested JSON objects or arrays, counting the root as one; scalar leaves add no depth. This gives parsers a shared boundary independent of runtime stack size.
 

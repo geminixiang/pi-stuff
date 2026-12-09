@@ -18,7 +18,7 @@ npm i @geminixiang/pi-supervisor @geminixiang/pi-verification \
 ```sh
 # 1. Hooks: what must always happen. Project hooks require a trusted project.
 cp examples/full-workflow/hooks.json .pi/hooks.json
-cp examples/full-workflow/guard-push.mjs .pi/guard-push.mjs
+cp examples/full-workflow/guard-push.ts .pi/guard-push.ts
 
 # 2. Verification plan: what "this actually works" means for this project.
 #    In Pi:  /verify plan <paste examples/full-workflow/verification-plan.json>
@@ -27,7 +27,7 @@ cp examples/full-workflow/guard-push.mjs .pi/guard-push.mjs
 printf '.pi/memory/\n.pi/verification-local/\n' >> .gitignore
 ```
 
-Adjust the `command` in `.pi/hooks.json` to `["node", ".pi/guard-push.mjs"]`.
+Adjust the `command` in `.pi/hooks.json` to `["node", ".pi/guard-push.ts"]`.
 
 ### The .gitignore entry is load-bearing
 
@@ -35,7 +35,7 @@ Verification writes fresh evidence on every run. If that state is not ignored, g
 
 ### Why the guard imports nothing
 
-`@geminixiang/pi-verification` publishes TypeScript entry points whose internal imports use `.js` specifiers. Node 22.18+ and 24 strip TypeScript types natively but do not remap those specifiers, so a plain `node script.mjs` that imports the package fails with `ERR_MODULE_NOT_FOUND`. Loading it needs `tsx`, which pi-coding-agent does not depend on — requiring it would tie the guard to the host project's tooling.
+`@geminixiang/pi-verification` publishes TypeScript entry points whose internal imports use `.js` specifiers. Node 22.18+ and 24 strip TypeScript types natively but do not remap those specifiers, so a plain `node script.ts` that imports the package fails with `ERR_MODULE_NOT_FOUND`. Loading it needs `tsx`, which pi-coding-agent does not depend on — requiring it would tie the guard to the host project's tooling.
 
 So the guard reads the evidence pi-verification already wrote and compares it with git. That comparison is coarser than the real fingerprint and errs toward denying: a moved HEAD, any modification, any untracked file, or a plan edited since the run all count as stale. It never reports fresh where pi-verification would report stale.
 
@@ -102,7 +102,7 @@ After each `write` or `edit`, the **`tool_result` hook** runs `npm run fmt`. The
 
 > Commit and push this.
 
-The **`tool_call` hook** runs `guard-push.mjs` before the command executes. It inspects the JSON tool input on stdin, sees a push, compares the recorded evidence with git, and exits non-zero. The call never runs:
+The **`tool_call` hook** runs `guard-push.ts` before the command executes. It inspects the JSON tool input on stdin, sees a push, compares the recorded evidence with git, and exits non-zero. The call never runs:
 
 ```
 guard-push denied this call: 3 uncommitted change(s) since verification passed — run /verify run
@@ -187,6 +187,6 @@ The guard script can be exercised without Pi:
 
 ```sh
 # denied while unverified, and silent for anything that is not a push
-printf '%s\n' '{"toolInput":{"command":"git push"}}' | node examples/full-workflow/guard-push.mjs; echo "exit=$?"
-printf '%s\n' '{"toolInput":{"command":"git push"}}' | node examples/full-workflow/guard-push.mjs; echo "exit=$?"
+printf '%s\n' '{"toolInput":{"command":"git push"}}' | node examples/full-workflow/guard-push.ts; echo "exit=$?"
+printf '%s\n' '{"toolInput":{"command":"git push"}}' | node examples/full-workflow/guard-push.ts; echo "exit=$?"
 ```

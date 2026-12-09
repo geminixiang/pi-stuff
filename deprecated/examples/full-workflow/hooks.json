@@ -11,7 +11,7 @@
       {
         "name": "guard-push",
         "match": "^bash$",
-        "command": ["node", "examples/full-workflow/guard-push.mjs"],
+        "command": ["node", "examples/full-workflow/guard-push.ts"],
         "blockOnFailure": true,
         "timeoutMs": 30000
       }
