@@ -2465,6 +2465,10 @@ test("this pane's label names the manager while it is on and is restored afterwa
   process.env.REX_BLOCK = block(50);
   t.after(() => delete process.env.REX_BLOCK);
   writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  writeFileSync(
     files.inspect,
     JSON.stringify({ session_id: "manager", block: { label: "planning" } }),
   );
