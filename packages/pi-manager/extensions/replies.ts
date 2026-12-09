@@ -268,6 +268,31 @@ export async function piReply(
   return optionalFile(() => readPi(found.file, { ...options, session: found.id }));
 }
 
+export async function piModel(records: Resume[], owner?: Status["owner"]) {
+  const found = await piSessionFile(records, owner);
+  if (!found) return;
+  const contents = await optionalFile(() => readFile(found.file, "utf8"));
+  if (!contents) return;
+  const [first, ...lines] = contents.split("\n");
+  const header = parse(first);
+  if (!object(header) || header.type !== "session" || header.id !== found.id) return;
+  let thinking: string | undefined;
+  let model: string | undefined;
+  for (const line of lines) {
+    const entry = parse(line);
+    if (!object(entry)) continue;
+    if (
+      entry.type === "model_change" &&
+      typeof entry.provider === "string" &&
+      typeof entry.modelId === "string"
+    )
+      model = `${entry.provider}/${entry.modelId}`;
+    if (entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string")
+      thinking = entry.thinkingLevel;
+  }
+  return model && (thinking ? `${model}:${thinking}` : model);
+}
+
 export async function piErrors(
   records: Resume[],
   owner?: Status["owner"],

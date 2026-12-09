@@ -16,6 +16,7 @@ import {
   fromJournal,
   journalNames,
   piErrors,
+  piModel,
   piReply,
   type PiError,
   type Reply,
@@ -99,7 +100,14 @@ export class Manager {
     );
   }
 
-  async create(args: { n: number; label: string; kind: Kind; cwd: string; taskId?: number }) {
+  async create(args: {
+    n: number;
+    label: string;
+    kind: Kind;
+    cwd: string;
+    taskId?: number;
+    model?: string;
+  }) {
     const cwd = await realpath(args.cwd);
     if (!(await stat(cwd)).isDirectory()) throw new Error("Worker cwd must be a directory");
     const view = await this.view();
@@ -108,7 +116,7 @@ export class Manager {
       view.windows.some((window) => window.label.startsWith(`${args.n} `))
     )
       throw new Error(`Tab ${args.n} already exists`);
-    const command = launchCommand(args.kind, cwd, this.agentDir);
+    const command = launchCommand(args.kind, cwd, this.agentDir, args.model);
     const path = process.env.PATH?.split(delimiter).filter(Boolean) ?? [];
     const windowLabel = this.windowLabel(args.n, args.label);
     const blockId = await this.rex.create(
@@ -136,6 +144,15 @@ export class Manager {
     const tab = await this.tab(n);
     await this.rex.close(tab.blockId);
     return { blockId: tab.blockId };
+  }
+
+  async actualModel(block: string) {
+    try {
+      const status = await this.rex.status(block);
+      return (await piModel(await this.rex.resume(block), status?.owner)) ?? "unknown";
+    } catch {
+      return "unknown";
+    }
   }
 
   async send(n: number, input: string, signal?: AbortSignal): Promise<Confirmation> {

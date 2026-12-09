@@ -158,6 +158,12 @@ test("creation checks tab numbers already used anywhere in the worker session", 
 
 test("Pi workers start plainly and other harness flags stay invocation-local", () => {
   assert.deepEqual(launchCommand("pi", "/work", "/agent"), ["pi", "--approve"]);
+  assert.deepEqual(launchCommand("pi", "/work", "/agent", "provider/model"), [
+    "pi",
+    "--model",
+    "provider/model",
+    "--approve",
+  ]);
   const claude = agentsArgs("claude", ["claude", "--model", "opus"], "/work", "/journal");
   assert.ok(claude.includes("opus"));
   assert.ok(agentsArgs("claude", ["claude"], "/work", "/journal").includes("--settings"));

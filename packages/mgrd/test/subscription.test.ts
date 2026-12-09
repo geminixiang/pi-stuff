@@ -456,7 +456,7 @@ test("each subscription has its own rules and cursor and receives every matching
 });
 
 test("the store refuses non-current schema versions (v0 with tables, v1, v2, v4) without changing journal_mode", (t) => {
-  for (const version of [0, 1, 2, 4]) {
+  for (const version of [0, 1, 2, 3, 5]) {
     const dir = mkdtempSync(join(tmpdir(), `mgrd-v${version}-`));
     t.after(() => rmSync(dir, { recursive: true }));
     const path = join(dir, "state.db");
@@ -466,7 +466,7 @@ test("the store refuses non-current schema versions (v0 with tables, v1, v2, v4)
     else db.exec(`PRAGMA user_version = ${version}`);
     assert.throws(
       () => openStore(path),
-      new RegExp(`unsupported mgrd schema version ${version}; expected 3`, "i"),
+      new RegExp(`unsupported mgrd schema version ${version}; expected 4`, "i"),
     );
     assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, version);
     assert.equal(db.prepare("PRAGMA journal_mode").get()?.journal_mode, "delete");
@@ -506,6 +506,9 @@ test("a rename moves rules, cursor, classifications and turns in one step", asyn
   const { fresh, rename, owners, snapshot } = await serve(t);
   fresh.setRules("area", [fallback]);
   fresh.setRules("taken", [fallback]);
+  fresh.setWorkerModel("area", "provider/model:medium");
+  assert.equal(fresh.workerModel("area"), "provider/model:medium");
+  assert.equal(fresh.workerModel("taken"), null);
   fresh.setInstructions("area", { urgent: "Page me." });
   fresh.add(JSON.stringify(message("a")));
   fresh.add(JSON.stringify(message("b")));

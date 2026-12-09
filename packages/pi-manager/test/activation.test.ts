@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { codeIdentity } from "../../mgrd/src/code.ts";
 import { createIngress } from "../../mgrd/src/ingress.ts";
+import { ModelRequests } from "../extensions/model.ts";
 import { openStore } from "../../mgrd/src/store.ts";
 import { Rex, tag, type View } from "../extensions/rex.ts";
 import type { Host } from "../extensions/service.ts";
@@ -78,6 +79,7 @@ const files = {
   event: join(dir, "event.json"),
   drop: join(dir, "drop"),
   resume: join(dir, "resume.json"),
+  launch: join(dir, "launch.json"),
 };
 const atomicWrite = (file: string, content: string) => {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
@@ -88,7 +90,7 @@ const atomicWrite = (file: string, content: string) => {
 writeFileSync(
   join(dir, "rex"),
   `#!/usr/bin/env node
-const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 const log = () => appendFileSync(${JSON.stringify(files.log)}, JSON.stringify(args) + "\\n");
 const refused = existsSync(${JSON.stringify(files.refuse)}) ? readFileSync(${JSON.stringify(files.refuse)}, "utf8") : "";
@@ -97,6 +99,10 @@ if (args.includes("session.view")) {
   if (refused === "view") { process.stderr.write("Rex is not running"); process.exit(1); }
   const own = ${JSON.stringify(dir)} + "/view-" + args[args.indexOf("-s") + 1] + ".json";
   process.stdout.write(readFileSync(existsSync(own) ? own : ${JSON.stringify(files.view)}));
+} else if (args.includes("session.new_window")) {
+  log();
+  writeFileSync(${JSON.stringify(files.launch)}, readFileSync(0));
+  process.stdout.write(JSON.stringify({ block_ids: ["block:00000000-0000-0000-0000-000000000099"] }));
 } else if (args.includes("ls")) {
   log();
   if (refused === "ls") { process.stdout.write("not json"); process.exit(0); }
@@ -184,6 +190,8 @@ beforeEach(() => {
   rmSync(files.event, { force: true });
   rmSync(files.drop, { force: true });
   rmSync(files.resume, { force: true });
+  rmSync(files.launch, { force: true });
+  rmSync(join(dir, "pi-manager", "model-requests"), { force: true, recursive: true });
   rmSync(join(dir, "view-manager.json"), { force: true });
   writeFileSync(files.sessions, JSON.stringify({ sessions: [{ session_id: "worker" }] }));
 });
@@ -239,6 +247,14 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
   const events = new EventEmitter();
   const flags: string[] = [];
   const tools: string[] = [];
+  type Execute = (
+    id: string,
+    args: unknown,
+    signal: undefined,
+    update: undefined,
+    context: unknown,
+  ) => Promise<unknown>;
+  const executors = new Map<string, Execute>();
   const roles: unknown[] = [];
   const names: unknown[] = [];
   const messages: string[] = [];
@@ -246,6 +262,17 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
   let entries: Entry[] = [];
   const ctx = {
     hasUI: false,
+    cwd: dir,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    modelRegistry: {
+      find: (provider: string, id: string) =>
+        (provider === "lab" && id === "model:batch") || (provider === "openai" && id === "gpt-4o")
+          ? { provider, id }
+          : undefined,
+      getApiKeyAndHeaders: async () => ({ ok: true }),
+      hasConfiguredAuth: ({ provider }: { provider: string }) => provider === "lab",
+    },
     sessionManager: { getEntries: () => entries, getSessionFile: () => sessionFile },
     ui: {
       select: async (_title: string, _options: string[]): Promise<string | undefined> => undefined,
@@ -267,7 +294,10 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
       on: hooks.on.bind(hooks),
       registerFlag: (name: string) => flags.push(name),
       getFlag: () => undefined,
-      registerTool: ({ name }: { name: string }) => tools.push(name),
+      registerTool: ({ name, execute }: { name: string; execute: Execute }) => {
+        tools.push(name);
+        executors.set(name, execute);
+      },
       registerCommand(name: string, spec: { handler: typeof command }) {
         assert.equal(name, "manager");
         command = spec.handler;
@@ -301,6 +331,8 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
       return titles;
     },
     run: (args: string) => command(args, ctx),
+    tool: (name: string, args: unknown) =>
+      executors.get(name)!("test", args, undefined, undefined, ctx),
     stop: async (event: Omit<SessionShutdownEvent, "type"> = { reason: "quit" }) => {
       for (const handler of hooks.listeners("session_shutdown"))
         await handler({ type: "session_shutdown", ...event }, ctx);
@@ -474,13 +506,57 @@ const reported = (source: string) =>
       return new Map(Object.entries(parsed));
     });
 
-async function eventually(check: () => boolean) {
-  const deadline = Date.now() + 5000;
+async function eventually(check: () => boolean, timeout = 5000) {
+  const deadline = Date.now() + timeout;
   while (!check()) {
     if (Date.now() >= deadline) throw new Error("Timed out waiting for mgrd");
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+test("Pi's authentication gate preserves a valid default and rejects unauthenticated launches", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  atomicWrite(
+    files.status,
+    JSON.stringify({ state: "idle", updated_at: new Date().toISOString() }),
+  );
+  await app.start([]);
+  await app.run("on alpha");
+  await app.run("model lab/model:batch:high");
+  assert.equal(store.workerModel("alpha"), "lab/model:batch:high");
+  assert.match(app.messages.at(-1)!, /"application": "not applied"/);
+  const box = new ModelRequests(dir, block(1));
+  const request = box.request();
+  assert.equal(request?.model, "lab/model:batch:high");
+  assert.equal(box.result(), undefined);
+  assert.equal(
+    calls().filter((args) => args.includes("write") || args.includes("send-key")).length,
+    0,
+  );
+  await assert.rejects(app.run("model lab/mistyped"), /Unknown/);
+  await assert.rejects(app.run("model openai/gpt-4o"), /authentication/);
+  assert.equal(store.workerModel("alpha"), "lab/model:batch:high");
+  assert.deepEqual(box.request(), request);
+  const worker = { n: 8, label: "test worker", cwd: dir, kind: "pi" };
+  await assert.rejects(
+    app.tool("worker_new", { ...worker, model: "openai/gpt-4o" }),
+    /authentication/,
+  );
+  assert.equal(calls().filter((args) => args.includes("session.new_window")).length, 0);
+  await app.tool("worker_new", worker);
+  assert.equal(calls().filter((args) => args.includes("session.new_window")).length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(files.launch, "utf8")).layout.block.options.command, [
+    "pi",
+    "--model",
+    "lab/model:batch:high",
+    "--approve",
+  ]);
+});
 
 test("a watcher failure reaches mgrd as an event owned by this manager, not only a UI notice", async (t) => {
   const saved = { block: process.env.REX_BLOCK, path: process.env.PATH };

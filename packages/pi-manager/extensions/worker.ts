@@ -21,8 +21,8 @@ export function workerJournal(agentDir: string, block: string) {
   return join(agentDir, "worker-replies", block.slice(6));
 }
 
-export function launchCommand(kind: Kind, cwd: string, agentDir: string) {
-  if (kind === "pi") return ["pi", "--approve"];
+export function launchCommand(kind: Kind, cwd: string, agentDir: string, model?: string) {
+  if (kind === "pi") return ["pi", ...(model ? ["--model", model] : []), "--approve"];
   return ["node", join(here, "worker.ts"), "run", kind, cwd, agentDir];
 }
 export function agentsArgs(

@@ -52,7 +52,7 @@ Renaming a subscription moves its rules, instructions, cursor, classifications a
 
 ## Schema version
 
-mgrd opens schema version 3 and initializes version 0 only when the database has no tables. It rejects all other databases before changing their journal mode. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
+mgrd opens schema version 4 and initializes version 0 only when the database has no tables. It rejects all other databases before changing their journal mode. Validate a deployment with `GET /subscriptions/<name>/events` and a matching event; `GET /subscriptions/<name>/rules` only returns stored data, which may not be usable for delivery.
 
 ## Running it
 

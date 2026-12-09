@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ModelRequests, resolveWorkerModel, watchWorkerModel } from "./model.ts";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -114,7 +115,7 @@ function checkpoints(path: string, owner: string) {
 const managerKey = "pi-manager-enabled";
 const statusKey = "manager";
 const usage =
-  "Use /manager [on <name>|off|rename <name>]; names use lowercase letters, digits and hyphens";
+  "Use /manager [on <name>|off|rename <name>|model [provider/model[:thinking]]]; names use lowercase letters, digits and hyphens";
 
 function moves(rex: Rex, owned: Tab[], to: string) {
   return owned.map(
@@ -234,6 +235,7 @@ const ownRules = (owner: string) => [
 export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   const rex = new Rex("worker");
   let name: string | undefined;
+  let modelWatcher: ReturnType<typeof watchWorkerModel> | undefined;
   let controls: ReturnType<typeof registerManager> | undefined;
   let pane: { block: string; rex: Rex; original: string } | undefined;
 
@@ -438,6 +440,8 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   }
 
   async function apply(next: string | undefined, ctx: ExtensionContext, watcher?: Watcher) {
+    modelWatcher?.close();
+    modelWatcher = undefined;
     await controls?.stop();
     name = next;
     ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
@@ -455,6 +459,22 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       controls.start(ctx, new Manager(rex, next), watcher);
     }
     await Promise.all(stopping);
+    const block = ownBlock();
+    if (!next && block) {
+      try {
+        modelWatcher = watchWorkerModel(
+          new ModelRequests(getAgentDir(), block),
+          pi,
+          ctx,
+          async (owner, n) => {
+            const matches = tabs(await rex.snapshot(), owner).filter((item) => item.n === n);
+            return matches.length === 1 && matches[0].blockId === block && matches[0].kind === "pi";
+          },
+        );
+      } catch (error) {
+        ctx.ui.notify(`Could not watch worker model requests: ${String(error)}`, "warning");
+      }
+    }
   }
 
   async function warnDuplicate(next: string, ctx: ExtensionContext) {
@@ -495,7 +515,10 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     if (next) await warnDuplicate(next, ctx);
     await apply(next, ctx, next === transfer?.name ? transfer?.watcher : undefined);
   });
+  pi.on("agent_settled", async () => modelWatcher?.drain());
   pi.on("session_shutdown", async ({ reason, targetSessionFile }, ctx) => {
+    modelWatcher?.close();
+    modelWatcher = undefined;
     const current = name;
     name = undefined;
     ctx.ui.setStatus(statusKey, undefined);
@@ -516,6 +539,12 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       "List managers and jump to one, switch this session with on <name> or off, or rename it",
     async handler(args, ctx) {
       const [action, requested, ...extra] = args.trim().split(/\s+/);
+      if (action === "model" && !extra.length) {
+        if (!controls || !name) throw new Error("Manager mode is off");
+        const value = await controls.model(requested, ctx);
+        ctx.ui.notify(JSON.stringify(value, null, 2), "info");
+        return;
+      }
       if (
         extra.length ||
         (action && action !== "on" && action !== "off" && action !== "rename") ||
@@ -601,6 +630,69 @@ function registerManager(pi: ExtensionAPI) {
       () => undefined,
     );
     return next;
+  }
+
+  const modelPath = (manager: Manager) =>
+    `/subscriptions/${encodeURIComponent(manager.owner)}/worker-model`;
+
+  async function get(path: string) {
+    const response = await http("GET", path, AbortSignal.timeout(5000));
+    if (response.status === 404) return null;
+    if (response.status !== 200)
+      throw new Error(`mgrd answered ${response.status} reading ${path}`);
+    return JSON.parse(response.body) as unknown;
+  }
+
+  async function put(path: string, value: unknown) {
+    const response = await http("PUT", path, AbortSignal.timeout(5000), JSON.stringify(value));
+    if (response.status !== 204)
+      throw new Error(`mgrd answered ${response.status} writing ${path}: ${response.body}`);
+  }
+
+  async function listWorkers(manager: Manager) {
+    return Promise.all(
+      (await manager.list()).map(async (worker) => ({
+        ...worker,
+        owner: manager.owner,
+        ...(worker.kind === "pi" ? { model: await manager.actualModel(worker.blockId) } : {}),
+      })),
+    );
+  }
+
+  function model(requested: string | undefined, ctx: ExtensionContext) {
+    return mutate(async (manager) => {
+      if (requested !== undefined) {
+        resolveWorkerModel(requested, ctx.modelRegistry);
+        const workers = await manager.list();
+        await put(modelPath(manager), requested);
+        for (const worker of workers) {
+          if (worker.kind === "pi")
+            new ModelRequests(getAgentDir(), worker.blockId).submit(
+              manager.owner,
+              worker.n,
+              requested,
+            );
+        }
+      }
+      const workers = await listWorkers(manager);
+      return {
+        model: await get(modelPath(manager)),
+        workers: workers.map((worker) => {
+          if (worker.kind !== "pi") return worker;
+          const box = new ModelRequests(getAgentDir(), worker.blockId);
+          const request = box.request();
+          const result =
+            request?.owner === manager.owner && request.n === worker.n
+              ? box.result(request.id)
+              : undefined;
+          return {
+            ...worker,
+            application: result?.error ? "rejected" : result ? "applied" : "not applied",
+            result,
+          };
+        }),
+      };
+    });
   }
 
   function report(owner: string, notice: Notice): Report {
@@ -757,12 +849,20 @@ function registerManager(pi: ExtensionAPI) {
       kind,
       cwd: Type.String(),
       taskId: Type.Optional(tabNumber),
+      model: Type.Optional(Type.String()),
     }),
     async execute(_id, args, signal, _update, ctx) {
       const cwd = isAbsolute(args.cwd) ? args.cwd : resolve(ctx.cwd, args.cwd);
       return mutate(async (manager) => {
         signal?.throwIfAborted();
-        return result(await manager.create({ ...args, cwd }));
+        if (args.model !== undefined && args.kind !== "pi")
+          throw new Error("model is only supported for Pi workers");
+        const configured =
+          args.kind === "pi" && args.model === undefined ? await get(modelPath(manager)) : null;
+        const model = args.model ?? (typeof configured === "string" ? configured : undefined);
+        if (model !== undefined) resolveWorkerModel(model, ctx.modelRegistry);
+        const worker = await manager.create({ ...args, cwd, model });
+        return result({ ...worker, owner: manager.owner });
       });
     },
   });
@@ -772,7 +872,7 @@ function registerManager(pi: ExtensionAPI) {
     description: "List workers owned by this manager.",
     parameters: Type.Object({}),
     async execute() {
-      return result(await requireActive().list());
+      return result(await listWorkers(requireActive()));
     },
   });
   pi.registerTool({
@@ -809,5 +909,5 @@ function registerManager(pi: ExtensionAPI) {
       return { content: text(reply.text), details: { source: reply.source } };
     },
   });
-  return { start, stop };
+  return { start, stop, model };
 }

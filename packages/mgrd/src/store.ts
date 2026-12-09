@@ -85,7 +85,7 @@ function statements(db: DatabaseSync) {
   );
   const renames = [
     db.prepare(
-      "INSERT INTO subscription SELECT ?1, rules, cursor, instructions FROM subscription WHERE name = ?2",
+      "INSERT INTO subscription SELECT ?1, rules, cursor, instructions, pi_worker_model FROM subscription WHERE name = ?2",
     ),
     db.prepare("UPDATE classified SET subscription = ? WHERE subscription = ?"),
     db.prepare("UPDATE turns SET subscription = ? WHERE subscription = ?"),
@@ -105,6 +105,16 @@ function statements(db: DatabaseSync) {
   };
   return {
     db,
+    workerModel(name: string) {
+      return db.prepare("SELECT pi_worker_model FROM subscription WHERE name = ?").get(name)
+        ?.pi_worker_model as string | null | undefined;
+    },
+    setWorkerModel(name: string, model: string) {
+      return (
+        db.prepare("UPDATE subscription SET pi_worker_model = ? WHERE name = ?").run(model, name)
+          .changes > 0
+      );
+    },
     add(event: string, now = Date.now()) {
       const seq = insert.get(event, now)?.seq;
       if (typeof seq !== "number") return;
@@ -264,7 +274,8 @@ const schema = `
     name TEXT PRIMARY KEY CHECK (name <> '' AND name NOT GLOB '*[^a-z0-9-]*'),
     rules TEXT NOT NULL CHECK (json_valid(rules)),
     cursor INTEGER NOT NULL,
-    instructions TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(instructions))
+    instructions TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(instructions)),
+    pi_worker_model TEXT
   ) STRICT;
   CREATE TABLE classified (
     subscription TEXT NOT NULL REFERENCES subscription (name),
@@ -295,7 +306,7 @@ const schema = `
     GROUP BY day, subscription ORDER BY day, subscription;
 `;
 
-const currentVersion = 3;
+const currentVersion = 4;
 
 function schemaVersion(db: DatabaseSync) {
   const state = db
