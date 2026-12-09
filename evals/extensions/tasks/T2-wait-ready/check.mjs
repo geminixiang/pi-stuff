@@ -16,9 +16,8 @@ export async function check(ctx) {
 		failures.push("server bash_bg did not return while the server was still running");
 	}
 	if (!waiter) failures.push("no bash_bg call used wait_until or notify_on");
-	else {
-		if (waiter.args?.awaited !== true) failures.push("waiter did not explicitly await completion");
-		if (waiter.result?.details?.state !== "running") failures.push("wait_until/notify_on call blocked until the condition finished");
+	else if (waiter.result?.details?.state !== "running") {
+		failures.push("wait_until/notify_on call blocked until the condition finished");
 	}
 	const exit = ctx.trace.notifications.find(
 		(note) => note.details?.kind === "exit" && note.details?.id === waiter?.result?.details?.id && note.details?.ok === true,

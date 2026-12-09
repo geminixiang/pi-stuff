@@ -165,7 +165,7 @@ export default function (pi: ExtensionAPI) {
 		if (!jobs.length) return ui.setWidget("pi-loop", undefined);
 		const next = new Date(Math.min(...jobs.map((j) => j.nextAt)));
 		const hhmm = next.toTimeString().slice(0, 5);
-		ui.setWidget("pi-loop", [`⟳ ${jobs.length} loop${jobs.length > 1 ? "s" : ""} · next ${hhmm}`], { placement: "belowEditor" });
+		ui.setWidget("pi-loop", [`⟳ ${jobs.length} loop${jobs.length > 1 ? "s" : ""} · next ${hhmm}`]);
 	};
 
 	const describe = (j: Job) => {

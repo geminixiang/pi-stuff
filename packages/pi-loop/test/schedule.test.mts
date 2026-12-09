@@ -18,7 +18,7 @@ function harness() {
 		isIdle: () => st.idle, hasPendingMessages: () => st.pending,
 		ui: {
 			setWidget: (_key: string, lines: string[] | undefined, placement?: { placement: string }) => {
-				if (lines) assert.deepEqual(placement, { placement: "belowEditor" });
+				assert.equal(placement, undefined);
 				widget = lines;
 			},
 			setStatus() { assert.fail("loop schedule does not belong in the footer"); },

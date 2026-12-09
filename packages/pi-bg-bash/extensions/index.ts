@@ -184,6 +184,12 @@ export function createBgBash(options: BgBashOptions = {}) {
     const registryPath = join(stateDir, "jobs.json");
     const logDir = join(stateDir, "logs");
     const enqueue = createQueue(pi, 500);
+    const awaitingAtTurnEnd = new Set<string>();
+    let runningTurn = false;
+    pi.on("agent_start", () => {
+      runningTurn = true;
+      awaitingAtTurnEnd.clear();
+    });
     const tickMs = options.tickMs ?? 500;
     const batchMs = options.batchMs ?? 5000;
     const minGapMs = options.minGapMs ?? 30_000;
@@ -300,12 +306,13 @@ export function createBgBash(options: BgBashOptions = {}) {
       ticker.unref?.();
     }
 
+    const isAwaited = (job: Persisted) => Boolean(job.waitUntil || job.awaited);
     const unexpectedFailure = (job: Persisted) => !isOk(job) && (!job.killRequested || Boolean(job.failReason));
 
     function send(job: Persisted, content: string, details: { summary: string } & Record<string, unknown>) {
       if (disposed) return;
       const urgent = details.urgent === true ||
-        (details.kind === "exit" && (job.awaited || unexpectedFailure(job)));
+        (details.kind === "exit" && (isAwaited(job) || unexpectedFailure(job)));
       const level = urgent ? "urgent" : job.notifyLevel ?? "general";
       const purpose = job.purpose ?? (details.kind === "exit" ? undefined : job.command.slice(0, 80));
       const notice: Notice = {
@@ -566,7 +573,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       const pending = r.batch ? batchText(r) : "";
       r.batch = undefined;
       const suppressed = r.suppressed;
-      if ((job.notify || job.awaited || unexpectedFailure(job)) && !job.notified)
+      if ((job.notify || isAwaited(job) || unexpectedFailure(job)) && !job.notified)
         notifyDone(job, pending, suppressed);
       job.notified = true;
       rt.delete(job.id);
@@ -873,6 +880,21 @@ export function createBgBash(options: BgBashOptions = {}) {
       await promptPending(ctx);
     });
 
+    pi.on("agent_end", (_event, ctx) => {
+      runningTurn = false;
+      lastCtx = ctx;
+      let changed = false;
+      for (const id of awaitingAtTurnEnd) {
+        const job = jobs.get(id);
+        if (job?.state === "running" && job.awaited === undefined && exitCodeFile(job) === undefined) {
+          job.awaited = true;
+          changed = true;
+        }
+      }
+      awaitingAtTurnEnd.clear();
+      if (changed) save();
+    });
+
     pi.on("session_shutdown", async (e) => {
       const reason = (e as { reason?: string } | undefined)?.reason;
       if (disposed) return;
@@ -1017,7 +1039,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       promptSnippet:
         "bash_bg: run a long shell command in the background; set awaited: true to resume on completion",
       promptGuidelines: [
-        "For shell work likely to take more than ~30 seconds (deploys, builds, waiting on CI/Cloud Build, sleeps, long queries), use bash_bg instead of bash, tell the user what is running, and end your turn. Set awaited: true when you need to resume on completion.",
+        "For shell work likely to take more than ~30 seconds (deploys, builds, waiting on CI/Cloud Build, sleeps, long queries), use bash_bg instead of bash, tell the user what is running, and end your turn. Set awaited: true to explicitly resume on completion.",
         "Never sleep or poll in a loop waiting for a bash_bg job; use bash_bg_output only when the user asks for progress or you need intermediate output.",
         "For commands that usually finish in seconds but might hang or run long, use bash_bg with yield_ms (e.g. 10000) instead of bash; plain bash is still fine for trivially short commands.",
         "To wait for a condition, use bash_bg with wait_until: true and a check command instead of a sleep loop; to watch a stream of events, use one long-running job with notify_on instead of a script that exits per event.",
@@ -1057,7 +1079,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           }),
         ),
         awaited: Type.Optional(Type.Boolean({
-          description: "Explicitly wait for this background job: its completion is urgent even when notify is false. Defaults to false, including for wait_until.",
+          description: "Resume this session when the job ends, including on failure. Defaults to true when a routine job is still running at the end of the agent's turn; scheduled jobs and jobs with custom notification settings are excluded. wait_until always resumes the session.",
         })),
         wait_until: Type.Optional(
           Type.Boolean({
@@ -1173,6 +1195,9 @@ export function createBgBash(options: BgBashOptions = {}) {
             : undefined,
         };
         jobs.set(id, job);
+        if (runningTurn && !ctx.isIdle() && job.awaited === undefined && job.notify &&
+          !job.waitUntil && !job.scheduledAt && !job.notifyOn && !job.urgentOn &&
+          !job.idleWarnSec && !job.notifyLevel) awaitingAtTurnEnd.add(id);
         save();
         const gated = await gateApproval(job, ctx, signal);
         if (gated) return gated;

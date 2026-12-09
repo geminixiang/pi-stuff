@@ -306,7 +306,7 @@ test("wait_until succeeds once the check passes and logs each attempt", async ()
   await waitFor(x, () => kinds(x, "exit").length === 1, 8000);
   const m = kinds(x, "exit")[0];
   assert.equal(m.msg.details.exitCode, 0);
-  assert.deepEqual(m.opts, { deliverAs: "nextTurn" });
+  assert.deepEqual(m.opts, { triggerTurn: true });
   assert.match(m.msg.content, /\d{4}-\d\d-\d\dT\S+ attempt 1 exit 1 \n/);
   assert.match(m.msg.content, /attempt \d exit 0 ready/);
   assert.match(m.msg.content, /condition met after \d attempts/);
@@ -342,7 +342,8 @@ test("an explicitly awaited successful job steers the active session", async () 
 });
 
 for (const [name, params, expected] of [
-  ["job left running", {}, { deliverAs: "nextTurn" }],
+  ["job left running", {}, { triggerTurn: true }],
+  ["an explicitly unawaited job", { awaited: false }, { deliverAs: "nextTurn" }],
   ["explicit general", { notify_level: "general" }, { deliverAs: "nextTurn" }],
   ["explicit urgent", { notify_level: "urgent" }, { triggerTurn: true }],
   ["an explicitly awaited job", { awaited: true }, { triggerTurn: true }],
@@ -360,6 +361,7 @@ for (const [name, params, expected] of [
       ...params,
     }, x.ctx);
     x.st.idle = true;
+    await x.h.agent_end({}, x.ctx);
     await x.h.agent_settled({}, x.ctx);
     writeFileSync(flag, "");
     await waitFor(x, () => kinds(x, "exit").length === 1);

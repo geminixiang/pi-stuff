@@ -3,7 +3,6 @@ export async function drive(ctx) {
 	const started = await ctx.callTool("bash_bg", {
 		command: "port=$(cat ready 2>/dev/null); [ -n \"$port\" ] && curl -sf \"http://127.0.0.1:${port}/health\"",
 		wait_until: true,
-		awaited: true,
 		interval: 1,
 		max_wait: 20,
 		label: "health",
