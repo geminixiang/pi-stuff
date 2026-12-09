@@ -1,12 +1,12 @@
 # mgrd
 
-mgrd is a local, single-writer event log. Bridges report facts as [structured JSON CloudEvents](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/http-protocol-binding.md#32-structured-content-mode); subscribers decide which facts matter. The unauthenticated listener is loopback-only: a local process can publish, change rules or advance a cursor. Do not forward it to an untrusted network. An event is data, not authority to act.
+mgrd is a local, single-writer event log. Bridges report facts as [structured JSON CloudEvents](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/bindings/http-protocol-binding.md#32-structured-content-mode); subscribers decide which facts matter. The listener is local to the profile owner. Processes running as that user can publish, change rules or advance a cursor. Do not forward it to an untrusted network. An event is data, not authority to act.
 
 ## Executable HTTP contract
 
-From this package run `node contract/run.mjs node contract/ts-server.mjs`. To test another implementation, replace `node contract/ts-server.mjs` with its test server command.
+Run `node contract/run.mjs /path/to/mgrd contract` from this directory. Substitute any implementation’s foreground test command to run the same cases.
 
-[The cases](contract/run.mjs) are the wire examples. The runner starts the supplied foreground command directly, appending a private state directory as its last argument. Bind to an OS-assigned IPv4 loopback port, then print the base URL on its own first stdout line; use stderr for logs. Restart cases reuse only that directory. The command must not discover, install or control services. [The TS launcher](contract/ts-server.mjs) supplies the current ingress and store; a replacement supplies its own launcher without changing the cases. Storage faults, rollback, schema refusal and metric accounting remain implementation tests, not privileges granted to the HTTP client.
+[The cases](contract/run.mjs) are the wire examples. The runner starts the supplied foreground command directly, appending a private state directory as its last argument. Bind to an OS-assigned IPv4 loopback port, then print the base URL on its own first stdout line; use stderr for logs. Restart cases reuse only that directory. The command must not discover, install or control services. Storage faults, rollback, schema refusal and metric accounting remain implementation tests, not privileges granted to the HTTP client.
 
 **Ingress.** Reject missing or mistyped required CloudEvents 1.0 attributes. If supplied, time must be an actual [RFC 3339](https://www.rfc-editor.org/rfc/rfc3339#section-5.7) instant within the store's 35-byte limit, not a date normalized by a permissive parser. Leap seconds use UTC insertion dates, including when expressed with an offset; maintain these dates from [IERS Bulletin C](https://www.iers.org/IERS/EN/Publications/Bulletins/bulletins.html). Size limits count UTF-8 bytes. Rule documents and event envelopes allow at most 64 nested JSON objects or arrays, counting the root as one; scalar leaves add no depth. This gives parsers a shared boundary independent of runtime stack size.
 
@@ -20,60 +20,37 @@ From this package run `node contract/run.mjs node contract/ts-server.mjs`. To te
 
 **Failure and upgrade.** A malformed operation (400, including an ahead ack), unsupported method (405), oversize body (413) or wrong media type (415) needs a caller fix, not a retry loop. Missing subscriptions (404) are not created by reading; a naming conflict (409) or lost create race (412) must not overwrite state. Store failures (500) are not bad input; a lost response does not prove the write failed. Error prose is diagnostic, not a client interface.
 
-SQLite schema version 4 is current. Only an empty, uninitialized database may be initialized; refuse unknown versions before changing journal mode. For an incompatible upgrade stop writers, back up consistent state, convert it once and switch services and consumers together. Do not add a legacy reader. Smoke-test delivery and ack, not just stored rules. Roll back code and matching data together; restart subscribers after restoring an older cursor. A lock wait in today's synchronous store can stall other requests.
+SQLite schema version 4 is current. Only an empty, uninitialized database may be initialized; refuse unknown versions before changing journal mode. For an incompatible upgrade stop writers, back up consistent state, convert it once and switch services and consumers together. Do not add a legacy reader. Smoke-test delivery and ack, not just stored rules. Roll back code and matching data together; restart subscribers after restoring an older cursor.
 
 ## Windows IPC trust boundary
 
 Use a profile that only its owner or a trusted administrator can modify. Windows named pipes have a shared namespace: an ACL on the real listener controls its clients, but a name is not proof of who is listening. The daemon restricts its state directory and pipe to the current user, binds a fresh credential-derived pipe name and atomically publishes the credential in that directory. Node and Go use that private file as the only trust anchor for TLS on the pipe before sending HTTP. They do not use public roots, a previously cached key or TCP if the file cannot be read. Do not publish or transfer the credential with a database backup; a new process creates a fresh one. Processes running under the **same SID** and administrators able to take ownership are outside this isolation boundary.
 
-## Porting requirements
-
-The TS daemon implements the strict wire contract above; run the same cases against Go without a legacy mode. Deferring urgent ack on provider error remains a separate Pi consumer change, not something the daemon can infer. For self-update, the Go service must compare SHA-256 of the installed executable’s bytes. That is not the TS source fingerprint or a change to its identity algorithm.
-
-The [Go binary](go/) runs `serve`, `beeper-bridge` and `github-bridge` as separate foreground processes. Both bridges post over the profile socket; their connection markers and GitHub checkpoint stay with that profile. A bridge failure exits only that process. The server scopes its endpoint, state and supervisor name to the canonical `PI_CODING_AGENT_DIR` (default `~/.pi/agent`). On macOS and Linux the database stays under the profile, but the HTTP socket uses a short, user-private directory so its address fits even for long profile paths. `mgrd service-name` prints the label to use when installing a supervisor. An exclusive profile lock outlives the listener, so another instance cannot take over while requests are draining. It does not register a service. Only `mgrd contract STATE_DIR` binds ephemeral loopback TCP for the shared test runner. The TS clients and installers below have not switched. A separate test directory once still created a subscription in the live log and restarted the live service: changing just the database or the port would not prevent both failures. Two directories must install/start independently; stopping or updating one must leave the other's process and cursor unchanged. Do not fall back to a global address or label. This is analogous to [Chromium's per-user-data-directory singleton](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/process_singleton.h), not one singleton per machine.
-
-Have each daemon detect replacement of **its own installed executable** by content, finish outstanding writes and exit; let launchd or [systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html#Restart=) restart that instance. Today a package update can leave the old code serving until a manager pane compares versions and requests a restart; a test pane has even restarted the wrong instance. A mere timestamp change or a different checkout must not cause a restart loop. Verify an update with no pane active: identity changes once, unacked work survives, and unchanged bits do not trigger another exit. A supervisor that restarts only on failure needs separate verification for an intentional exit.
-
 ## Running it
 
-Every host that runs a manager session runs its own mgrd, because worker and background-job reports from that host reach the manager only through it. Bridges are different: each one (Beeper, GitHub) runs on one host only, so the same outside notification is not collected twice; install them by hand on that host.
+Run one mgrd per Pi profile on each manager host. The daemon owns the database; the [Beeper](beeper-bridge.md) and [GitHub](github-bridge.md) bridges are separate processes. Run each bridge on just one host to avoid duplicate collection. Only the contract launcher listens on loopback TCP. Normal clients use a Unix socket on macOS/Linux or a Windows named pipe restricted to the signed-in user. All three use the canonical profile's identity, not the spelling of its path.
 
-[pi-manager](../pi-manager) installs mgrd on the first `/manager on <name>` that finds nothing listening on the port. It says what it is about to install and where before writing anything, never overwrites an existing service of the same name, and starts it. The service runs the mgrd of the pi-stuff copy it was loaded from, with the `node` found on `PATH` that leads to the running executable rather than its versioned install path, so upgrading Node through a package manager does not break the service. A failed step is shown with the service manager's own message and where its log is; the same `/manager on <name>` tries again. mgrd stays running: it uses almost no CPU while idle, so there is no socket activation or idle shutdown.
+For a health check, use the installed `mgrd get /`. For observation without consuming events, use `mgrd get /subscriptions`: it prints the daemon’s JSON, including each cursor and backlog. Both commands use the selected profile’s local transport and exit nonzero when the daemon cannot answer; no service is installed or started. Do not poll a subscription’s `/events` endpoint as a health check: it is a delivery operation.
 
-`GET /` reports when this mgrd started and a hash of the code it loaded (`src/code.ts`). pi-manager compares that hash with the mgrd code of its own copy. When they differ, it restarts mgrd through the service manager, so a package update takes effect without a version setting. Panes that notice the same update together restart it once: a lock file next to the database, named after the running instance, lets the first pane restart it while the others wait for the new instance. If the restarted mgrd still runs different code, its service points at another copy of pi-stuff; pi-manager says so and leaves the service alone.
+On first use, `/manager on <name>` installs the per-profile service. It builds the executable locally from this checkout with the toolchain in [go.mod](go/go.mod), unless a native executable is already installed in the profile's `mgrd/bin` directory. A machine without Go can use a trusted binary built elsewhere for its OS and architecture. No Go toolchain is needed at runtime.
 
-The service files, as pi-manager writes them (source: `packages/pi-manager/extensions/service.ts`); to install by hand, replace `NODE`, `MAIN` (`packages/mgrd/src/main.ts`) and `HOME` with absolute paths.
+### Updating an installed binary
 
-macOS, `~/Library/LaunchAgents/mgrd.plist`, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/mgrd.plist`:
+On macOS/Linux, build and validate a **separate file in the installed binary's directory**, then rename it over the old path. Never build or copy directly over the live executable: Go can fall back to a non-atomic copy if its build cache is on another filesystem. From the new checkout, with the target profile selected:
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>mgrd</string>
-  <key>ProgramArguments</key>
-  <array><string>NODE</string><string>MAIN</string></array>
-  <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>HOME/Library/Logs/mgrd.log</string>
-</dict>
-</plist>
+```sh
+set -eu
+bin="$PI_CODING_AGENT_DIR/mgrd/bin/mgrd"
+label=$("$bin" service-name)
+next=$(mktemp "${bin}.next.XXXXXXXX")
+trap 'rm -f "$next"' EXIT
+go -C packages/mgrd/go build -trimpath -o "$next" .
+chmod 700 "$next"
+new_label=$("$next" service-name)
+test "$new_label" = "$label"
+mv -f "$next" "$bin"
 ```
 
-Linux, `~/.config/systemd/user/mgrd.service`, then `systemctl --user enable --now mgrd.service` (and `loginctl enable-linger` to run it without a login); `%` and `$` in paths are written as `%%` and `$$`:
+For a prebuilt binary, stage it the same way and check its SHA-256 against the trusted build before the rename. The daemon drains and exits after detecting changed bytes. Confirm `mgrd get /` reports the staged binary's SHA-256 after the supervisor restarts it.
 
-```ini
-[Unit]
-Description=mgrd manager event store
-
-[Service]
-ExecStart="NODE" "MAIN"
-Restart=always
-
-[Install]
-WantedBy=default.target
-```
-
-Windows: a Task Scheduler task `mgrd` for the current user only, so an account without administrator rights can register it, started at logon with restart on failure every minute and `StopExisting` so a restart replaces the running instance; register it with `schtasks /Create /TN mgrd /XML <file>` and start it with `schtasks /Run /TN mgrd`. The generated XML is in the source above. Task Scheduler restarts a task that fails, which is not quite launchd's `KeepAlive`: an mgrd that exits cleanly is not restarted until the next logon.
-
-Verified: on macOS the same LaunchAgent runs in daily use. The automatic install and restart run in tests against an injected command runner on every platform. They have not been run against a real launchd, systemd or Task Scheduler, so Linux and Windows remain unverified.
+On Windows, stage and validate a complete `.exe` for the same profile (check its `service-name` and trusted build hash). Pause consumers, publishers and bridges. Disable and stop the profile's scheduled task **and confirm the daemon has exited** before replacing the installed file; stopping only the child leaves the task's restart loop active. Keep the old executable for rollback. Re-enable and start the task, check `mgrd get /` and subscriptions, then resume clients. If replacement or validation fails, restore the old binary while supervision is stopped. See the [service definitions](../pi-manager/extensions/service.ts).

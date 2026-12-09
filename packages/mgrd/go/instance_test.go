@@ -68,7 +68,7 @@ func (i *instance) connect(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := socketPath(strings.TrimSpace(string(label)))
-	profile, err := resolveProfile(i.dir)
+	profile, err := resolveProfile(i.dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}

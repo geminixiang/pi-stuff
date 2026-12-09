@@ -2,21 +2,16 @@
   "name": "@geminixiang/mgrd",
   "version": "0.1.0",
   "private": true,
-  "description": "Local CloudEvents ingress and event store for the manager",
+  "description": "Local CloudEvents ingress and bridges for the manager",
   "license": "MIT",
   "files": [
-    "src",
-    "README.md"
+    "go",
+    "README.md",
+    "beeper-bridge.md",
+    "github-bridge.md"
   ],
   "type": "module",
-  "scripts": {
-    "check": "tsc --noEmit",
-    "test": "node --import tsx --test test/*.test.ts && node contract/run.mjs node contract/ts-server.mjs"
-  },
   "devDependencies": {
-    "@types/node": "^24.10.1",
-    "tsx": "^4.20.6",
-    "typescript": "7.0.2",
     "ws": "^8.21.1"
   }
 }

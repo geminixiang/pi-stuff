@@ -18,12 +18,11 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocketServer } from "ws";
-import { openStore } from "../src/store.ts";
 
 const binary = process.argv[2];
+assert.ok(binary, "supply a bridge executable");
 export async function until(check, timeout = 6000) {
   const deadline = Date.now() + timeout;
   for (;;) {
@@ -49,15 +48,11 @@ export async function fixture(t) {
   chmodSync(join(bin, "gh"), 0o700);
   writeFileSync(join(bin, "calls"), "");
   writeFileSync(join(bin, "requests"), "");
-  const state = binary ? join(profile, "mgrd") : join(home, ".local", "share", "manager");
+  const state = join(profile, "mgrd");
   mkdirSync(state, { recursive: true });
   const checkpoint = join(state, "github-bridge-checkpoint");
-  const store = openStore(":memory:");
-  const events = () =>
-    store.db
-      .prepare("select event from events order by seq")
-      .all()
-      .map((r) => JSON.parse(r.event));
+  const received = new Map();
+  const events = () => [...received.values()];
   let reject = 0;
   let beforeReply;
   const ingress = createServer(async (req, res) => {
@@ -72,9 +67,12 @@ export async function fixture(t) {
       res.writeHead(status).end();
       return;
     }
-    const seq = store.add(raw);
+    const event = JSON.parse(raw);
+    const key = JSON.stringify([event.source, event.id]);
+    const duplicate = received.has(key);
+    if (!duplicate) received.set(key, event);
     if (beforeReply) await beforeReply(JSON.parse(raw));
-    res.writeHead(seq === undefined ? 200 : 201).end();
+    res.writeHead(duplicate ? 200 : 201).end();
   });
   const runtime = join("/tmp", `mgrd-${process.getuid()}`);
   mkdirSync(runtime, { recursive: true, mode: 0o700 });
@@ -82,8 +80,7 @@ export async function fixture(t) {
     runtime,
     "mgrd-" + createHash("sha256").update(profile).digest("hex").slice(0, 32) + ".sock",
   );
-  if (binary) ingress.listen(socket);
-  else ingress.listen(23380, "127.0.0.1");
+  ingress.listen(socket);
   await once(ingress, "listening");
   const beeper = {
     accountStatus: "connected",
@@ -141,14 +138,10 @@ export async function fixture(t) {
           }),
       ),
     );
-    store.close();
     rmSync(home, { recursive: true, force: true });
   });
   function start(name) {
-    const args = binary
-      ? [name]
-      : [fileURLToPath(new URL("../../" + name + "/src/main.ts", import.meta.url))];
-    const child = spawn(binary || process.execPath, args, {
+    const child = spawn(binary, [name], {
       env: { HOME: home, USER: "fixture", PATH: bin, PI_CODING_AGENT_DIR: profile },
       stdio: ["ignore", "ignore", "pipe"],
     });
@@ -213,7 +206,7 @@ export async function measure(name, pid, work) {
   try {
     await work();
     peak = Math.max(peak, rss());
-    console.log(`RSS ${binary ? "Go" : "TS"} ${name} idle=${idle} load=${peak} KiB`);
+    console.log(`RSS ${name} idle=${idle} load=${peak} KiB`);
   } finally {
     clearInterval(timer);
   }

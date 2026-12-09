@@ -16,59 +16,62 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { createServer } from "node:http";
-import { registerHooks } from "node:module";
+import { createServer, request as proxy } from "node:http";
+import { DatabaseSync } from "node:sqlite";
+import { startStore } from "./foreground.ts";
+import { endpoint } from "../../pi-eventloop/extensions/ipc.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { codeIdentity } from "../../mgrd/src/code.ts";
-import { createIngress } from "../../mgrd/src/ingress.ts";
 import { ModelRequests } from "../extensions/model.ts";
-import { openStore } from "../../mgrd/src/store.ts";
 import { Rex, tag, type View } from "../extensions/rex.ts";
 import type { Host } from "../extensions/service.ts";
 
-const store = openStore(":memory:");
-const ingress = createIngress(store);
-const daemon = { started: "2026-12-08T00:00:00.000Z", code: codeIdentity(), resets: 0 };
-const failing = new Map<string, number>();
-const server = createServer((request, response) => {
-  if (request.url === "/" && request.method === "GET") {
-    if (daemon.resets > 0) {
-      daemon.resets--;
-      request.socket.destroy();
-      return;
-    }
-    response.writeHead(200, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ started: daemon.started, code: daemon.code }));
-    return;
-  }
-  const status = [...failing].find(([path]) => request.url === path)?.[1];
-  if (status) {
-    response.writeHead(status);
-    response.end();
-    return;
-  }
-  ingress.emit("request", request, response);
-});
-await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-const address = server.address();
-assert.ok(address && typeof address === "object");
-const port = address.port;
-let redirected = 0;
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const result = nextResolve(specifier, context);
-    if (result.url.endsWith("/mgrd/src/port.ts")) redirected++;
-    return result.url.endsWith("/mgrd/src/port.ts")
-      ? { url: `data:text/javascript,export const port = ${port};`, shortCircuit: true }
-      : result;
-  },
-});
-const { default: activate } = await import("../extensions/index.ts");
-assert.ok(redirected > 0, "the test mgrd port hook did not apply");
-
 const dir = mkdtempSync(join(tmpdir(), "pi-manager-rename-"));
+const originalProfile = process.env.PI_CODING_AGENT_DIR;
+process.env.PI_CODING_AGENT_DIR = dir;
+const socket = endpoint().socketPath;
+mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
+const backend = await startStore(dir);
+const db = new DatabaseSync(join(dir, "state.db"));
+const store = {
+  db,
+  rules(name: string) {
+    const row = db.prepare("SELECT rules FROM subscription WHERE name=?").get(name);
+    return row && JSON.parse(String(row.rules));
+  },
+  workerModel(name: string) {
+    return db.prepare("SELECT pi_worker_model FROM subscription WHERE name=?").get(name)
+      ?.pi_worker_model;
+  },
+  setRules(name: string, rules: unknown) {
+    db.prepare(
+      "INSERT INTO subscription(name,rules,cursor) VALUES(?,?,coalesce((SELECT seq FROM sqlite_sequence WHERE name='events'),0)) ON CONFLICT(name) DO UPDATE SET rules=excluded.rules",
+    ).run(name, JSON.stringify(rules));
+  },
+};
+const failing = new Map<string, number>();
+const server = createServer((req, res) => {
+  const status = failing.get(req.url ?? "");
+  if (status) {
+    res.writeHead(status).end();
+    return;
+  }
+  const upstream = proxy(
+    new URL(req.url!, backend.origin),
+    { method: req.method, headers: req.headers },
+    (r) => {
+      res.writeHead(r.statusCode!, r.headers);
+      r.pipe(res);
+    },
+  );
+  upstream.on("error", () => res.destroy());
+  res.on("close", () => upstream.destroy());
+  req.pipe(upstream);
+});
+const listen = () => new Promise<void>((r) => server.listen(socket, r));
+await listen();
+const { default: activate } = await import("../extensions/index.ts");
 const files = {
   view: join(dir, "view.json"),
   log: join(dir, "calls.log"),
@@ -146,18 +149,19 @@ writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
 const saved = {
   path: process.env.PATH,
   block: process.env.REX_BLOCK,
-  agentDir: process.env.PI_CODING_AGENT_DIR,
+  agentDir: originalProfile,
 };
 process.env.PI_CODING_AGENT_DIR = dir;
 process.env.PATH = `${dir}:${dirname(process.execPath)}`;
 delete process.env.REX_BLOCK;
-after(() => {
+after(async () => {
   process.env.PATH = saved.path;
   if (saved.agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = saved.agentDir;
   if (saved.block !== undefined) process.env.REX_BLOCK = saved.block;
   server.close();
-  store.close();
+  db.close();
+  await backend.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -206,40 +210,28 @@ const renames = () =>
 type Entry = { type: "custom"; customType: string; data: unknown };
 
 const commands: string[][] = [];
-const service = { starts: false, installs: 0, refuse: 0, restarted: codeIdentity() };
-const created = new Set<string>();
+const service = { starts: false, installs: 0, refuse: 0 };
+const label = "mgrd-" + "0".repeat(32);
 const host: Host = {
   platform: "linux",
   home: join(dir, "home"),
   uid: 501,
   user: "someone",
-  node: process.execPath,
-  installed: codeIdentity(),
-  run: async (file, args) => {
+  async run(file, args) {
+    if (args[0] === "service-name") return label;
     commands.push([file, ...args]);
     if (args.includes("--now")) {
       service.installs++;
       if (service.refuse > 0) {
         service.refuse--;
-        throw new Error("systemctl --user enable --now mgrd.service failed: no user bus");
+        throw Error("systemctl --user enable failed: no user bus");
       }
-      if (!service.starts) throw new Error("systemctl is not available in this test");
-      if (!server.listening)
-        await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+      if (!service.starts) throw Error("systemctl unavailable in test");
+      if (!server.listening) await listen();
     }
-    if (args.includes("restart")) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      daemon.started = new Date().toISOString();
-      daemon.code = service.restarted;
-      daemon.resets = 1;
-    }
+    return "";
   },
-  create: async (file) => {
-    if (created.has(file)) return false;
-    created.add(file);
-    return true;
-  },
-  remove: async (file) => void created.delete(file),
+  async create() {},
 };
 
 function harness(sessionFile?: string, appendError?: Error, extension: typeof activate = activate) {
@@ -615,8 +607,7 @@ async function mgrdDown(t: { after: (fn: () => Promise<void>) => void }) {
   server.closeAllConnections();
   await closed;
   t.after(async () => {
-    if (!server.listening)
-      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+    if (!server.listening) await listen();
   });
 }
 
@@ -634,13 +625,10 @@ const ownRule = (owner: string) => [
 
 function fresh(t: { after: (fn: () => void) => void }) {
   commands.length = 0;
-  created.clear();
   failing.clear();
-  Object.assign(service, { starts: true, installs: 0, refuse: 0, restarted: codeIdentity() });
-  Object.assign(daemon, { started: "2026-12-08T00:00:00.000Z", code: codeIdentity(), resets: 0 });
+  Object.assign(service, { starts: true, installs: 0, refuse: 0 });
   t.after(() => {
     service.starts = false;
-    daemon.code = codeIdentity();
     failing.clear();
   });
 }
@@ -655,15 +643,87 @@ test("when mgrd refuses the connection, /manager on says what it installs, start
     app.messages.some(
       (message) =>
         message.includes("Installing it as a systemd user unit at") &&
-        message.includes(join(dir, "home", ".config", "systemd", "user", "mgrd.service")),
+        message.includes(join(dir, "home", ".config", "systemd", "user", `${label}.service`)),
     ),
   );
   assert.deepEqual(commands, [
     ["systemctl", "--user", "daemon-reload"],
-    ["systemctl", "--user", "enable", "--now", "mgrd.service"],
+    ["systemctl", "--user", "enable", "--now", `${label}.service`],
   ]);
   assert.deepEqual(store.rules("fresh"), ownRule("fresh"));
   assert.ok(!app.messages.some((message) => message.startsWith("pi-manager:")));
+  await app.run("off");
+});
+
+for (const [platform, probe, register, start] of [
+  ["darwin", "print", "bootstrap", "kickstart"],
+  ["win32", "/Query", "/Create", "/Run"],
+] as const)
+  test(
+    platform + " concurrent pane activation prepares both subscriptions after one registration",
+    { timeout: 10000 },
+    async (t) => {
+      await mgrdDown(t);
+      const queries: string[][] = [];
+      let registered = false;
+      let registrations = 0;
+      const both = Promise.withResolvers<void>();
+      let started: Promise<void> | undefined;
+      const supervisor: Host = {
+        ...host,
+        platform,
+        async run(_file, args) {
+          if (args[0] === "service-name") return label;
+          if (args[0] === probe) {
+            queries.push(args);
+            if (!registered) {
+              if (queries.length === 2) both.resolve();
+              await both.promise;
+              throw Error("not registered");
+            }
+          } else if (args[0] === register) {
+            registrations++;
+            if (registered) throw Error("already registered");
+            registered = true;
+          } else if (args[0] === start) {
+            await (started ??= listen());
+          } else throw Error("unexpected service command");
+          return "";
+        },
+      };
+      const names = ["first", "second"];
+      const apps = names.map(() => harness(undefined, undefined, (pi) => activate(pi, supervisor)));
+      await Promise.all(apps.map((app) => app.start([])));
+      await Promise.all(apps.map((app, i) => app.run("on " + names[i])));
+      assert.equal(registrations, 2);
+      assert.equal(queries.length, 3);
+      assert.deepEqual(queries[2], queries[0]);
+      assert.deepEqual(queries[2], queries[1]);
+      for (const [i, app] of apps.entries()) {
+        assert.deepEqual(store.rules(names[i]), ownRule(names[i]));
+        assert.ok(!app.messages.some((m) => m.startsWith("pi-manager:")));
+        await app.run("off");
+      }
+    },
+  );
+
+test("without Go or an executable the role stays on and the last notice explains recovery", async (t) => {
+  await mgrdDown(t);
+  const missing: Host = {
+    ...host,
+    async run(file) {
+      throw Object.assign(Error(file + " not found"), { code: "ENOENT" });
+    },
+  };
+  const app = harness(undefined, undefined, (pi) => activate(pi, missing));
+  await app.start([]);
+  await app.run("on fresh");
+  assert.equal(app.roles.at(-1), "manager");
+  const warning = app.messages.at(-1) ?? "";
+  assert.match(warning, /Manager role is on \(fresh\)\. mgrd has not started/);
+  assert.ok(warning.includes(join(dir, "mgrd", "bin", "mgrd")));
+  assert.ok(warning.includes("Run /manager on fresh again"));
+  assert.equal(store.rules("fresh"), undefined);
   await app.run("off");
 });
 
@@ -709,34 +769,6 @@ test("an existing subscription keeps its rules and a current mgrd is left alone"
     { level: "general", filter: { prefix: { source: "" } } },
   ]);
   assert.deepEqual(commands, []);
-  await app.run("off");
-});
-
-test("an update restarts the shared mgrd once even when two panes notice it together", async (t) => {
-  fresh(t);
-  daemon.code = "0000000000000000";
-  const first = harness();
-  const second = harness();
-  await Promise.all([first.start([]), second.start([])]);
-  await Promise.all([first.run("on alpha"), second.run("on beta")]);
-  assert.deepEqual(commands, [["systemctl", "--user", "restart", "mgrd.service"]]);
-  assert.equal(daemon.code, codeIdentity());
-  assert.equal(created.size, 0);
-  for (const app of [first, second]) {
-    assert.ok(!app.messages.some((message) => message.startsWith("pi-manager:")));
-    await app.run("off");
-  }
-});
-
-test("a restart that still loads other code says so instead of claiming the update", async (t) => {
-  fresh(t);
-  daemon.code = "0000000000000000";
-  service.restarted = "1111111111111111";
-  const app = harness();
-  await app.start([]);
-  await app.run("on alpha");
-  assert.deepEqual(commands, [["systemctl", "--user", "restart", "mgrd.service"]]);
-  assert.ok(app.messages.some((message) => message.includes("probably points at another copy")));
   await app.run("off");
 });
 
@@ -800,7 +832,7 @@ test("a first done report that mgrd missed is sent once by the rebuilt session",
   await before.run("off");
   assert.deepEqual(reported("worker"), []);
   assert.deepEqual(confirmed(), []);
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  await listen();
   const after = harness();
   t.after(() => after.run("off"));
   await after.start(before.entries());
@@ -2353,8 +2385,7 @@ test("a worker report advances the checkpoint only after mgrd stores it, and is 
   server.closeAllConnections();
   await closed;
   t.after(async () => {
-    if (!server.listening)
-      await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+    if (!server.listening) await listen();
   });
   const source = join(dir, "worker-retry-source.jsonl");
   const target = join(dir, "worker-retry-target.jsonl");
@@ -2374,7 +2405,7 @@ test("a worker report advances the checkpoint only after mgrd stores it, and is 
   assert.deepEqual(confirmed(), []);
   assert.deepEqual(reported("worker"), []);
   await app.stop({ reason: "new", targetSessionFile: target });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  await listen();
   const other = harness(join(dir, "different-owner.jsonl"));
   await other.start([enabled("beta")]);
   await other.stop();
@@ -2573,8 +2604,16 @@ test("this pane's label names the manager while it is on and is restored afterwa
 test("/manager lists every subscription and pane and jumps to the chosen pane", async () => {
   store.setRules("beta", [{ level: "general", filter: { prefix: { source: "" } } }]);
   store.setRules("manager", [{ level: "general", filter: { prefix: { source: "" } } }]);
-  store.setInstructions("beta", { urgent: "Tell the user now." });
-  store.add(JSON.stringify({ specversion: "1.0", id: "e1", source: "test", type: "t" }));
+  db.prepare("UPDATE subscription SET instructions=? WHERE name=?").run(
+    JSON.stringify({ urgent: "Tell the user now." }),
+    "beta",
+  );
+  const added = await fetch(new URL("/events", backend.origin), {
+    method: "POST",
+    headers: { "Content-Type": "application/cloudevents+json" },
+    body: JSON.stringify({ specversion: "1.0", id: "e1", source: "test", type: "t" }),
+  });
+  assert.equal(added.status, 201);
   managerPanes([
     [50, "alpha"],
     [51, "beta"],

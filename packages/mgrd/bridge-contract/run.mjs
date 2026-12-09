@@ -228,9 +228,7 @@ test("GitHub baseline, conditional polls, paginated facts, ordering and restart 
   const page2 = "/notifications?page=2",
     recent = "2026-01-01T12:02:00Z",
     older = "2026-01-01T12:01:00Z";
-  const examples = JSON.parse(
-    readFileSync(new URL("../../github-bridge/test/comments.json", import.meta.url), "utf8"),
-  );
+  const examples = JSON.parse(readFileSync(new URL("./comments.json", import.meta.url), "utf8"));
   const items = examples.map((_, i) => note(String(i), older)),
     routes = {
       [probe]: ok([], { "Last-Modified": "changed", "X-Poll-Interval": "1" }),

@@ -1,6 +1,6 @@
 # github-bridge
 
-Translates [GitHub notifications](https://docs.github.com/en/rest/activity/notifications) into CloudEvents and posts them to the [mgrd](../mgrd) ingress. It is a bridge: it does not filter, classify or decide. It carries the facts a subscriber classifies on (`subject` is `owner/repo`, so a manager can subscribe to its repositories with a prefix; `reason`, `bot` and `mentionsme` are extension attributes) and a reference in `data`, so the manager reads details back with `gh`.
+Translates [GitHub notifications](https://docs.github.com/en/rest/activity/notifications) into CloudEvents and posts them to the [mgrd](README.md) ingress. It is a bridge: it does not filter, classify or decide. It carries the facts a subscriber classifies on (`subject` is `owner/repo`, so a manager can subscribe to its repositories with a prefix; `reason`, `bot` and `mentionsme` are extension attributes) and a reference in `data`, so the manager reads details back with `gh`.
 
 ## Why it looks like this
 
@@ -10,23 +10,23 @@ Translates [GitHub notifications](https://docs.github.com/en/rest/activity/notif
 - Deduplication is the ingress's: `source` is `github` and `id` is `<notification>:<updated_at>`, so the overlap between polls and a restart collapses, and a thread that changes again is a new event.
 - `reason` is why the user is subscribed to the whole thread. `bot` and `mentionsme` describe only what `latest_comment_url` points to, which is not necessarily what triggered the notification. They are independent facts: `bot` is what GitHub reports about the author (an App, or a login ending in `[bot]`), and `mentionsme` is a direct `@login` outside block quotes, fenced and indented code blocks and code spans, by someone other than the user, whoever wrote it. When that content is gone (404 or 410), both are left out rather than guessed.
 - A poll either forwards its whole batch or fails before the checkpoint moves: authentication errors, rate limits, other non-2xx answers, truncated or malformed responses (including a 200 for the latest comment that is not a comment, issue or pull request) and a page that links to itself all end the process, because mgrd keeps the first copy of an event and a later corrected copy would be ignored. Waiting out a rate limit is left to the service manager's restart delay.
-- On any failure, including mgrd being unreachable, the bridge posts one `failed` event if it can and exits; restarting is the service manager's job. As in [beeper-bridge](../beeper-bridge), the failed event ID is the time of the last `connected` event, so a restart loop during one outage produces one event. The checkpoint and the last connection live in `~/.local/share/manager/`.
+- On any failure, including mgrd being unreachable, the bridge posts one `failed` event if it can and exits; restarting is the service manager's job. As in [beeper-bridge](beeper-bridge.md), the failed event ID is the time of the last `connected` event, so a restart loop during one outage produces one event. The checkpoint and the last connection live in `PROFILE/mgrd/`.
 - An event that mgrd rejects as invalid (400) is logged and skipped.
 
 ## Run as a launch agent (macOS)
 
-Run this bridge on one host only, even when several hosts run a manager and their own [mgrd](../mgrd); otherwise every host collects the same notifications. pi-manager does not install bridges. Only the macOS setup below has been run; on Linux or Windows, adapt the systemd unit or Task Scheduler task in [mgrd's README](../mgrd/README.md#running-it) to this bridge's command.
+Run this bridge on one host only, even when several hosts run a manager and their own [mgrd](README.md); otherwise every host collects the same notifications. pi-manager does not install bridges. Use the executable and profile selected for mgrd.
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>github-bridge</string>
+  <key>Label</key><string>SERVICE_NAME.github-bridge</string>
   <key>ProgramArguments</key>
-  <array><string>NODE</string><string>CHECKOUT/packages/github-bridge/src/main.ts</string></array>
+  <array><string>MGRD</string><string>github-bridge</string></array>
   <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>GH_DIR:/usr/bin:/bin</string></dict>
+  <dict><key>PI_CODING_AGENT_DIR</key><string>PROFILE</string><key>PATH</key><string>GH_DIR:/usr/bin:/bin</string></dict>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>60</integer>
   <key>StandardErrorPath</key><string>LOG_FILE</string>
@@ -34,4 +34,4 @@ Run this bridge on one host only, even when several hosts run a manager and thei
 </plist>
 ```
 
-Replace `NODE`, `CHECKOUT`, `LOG_FILE` and `GH_DIR` (the directory containing `gh`, from `dirname "$(command -v gh)"`) with absolute paths, save it under `~/Library/LaunchAgents/`, then `launchctl bootstrap gui/$(id -u) <plist>`. launchd starts agents with a minimal `PATH`, so `gh` from Homebrew is not found without it. `ThrottleInterval` keeps a failing bridge from calling GitHub more than once a minute.
+Replace `SERVICE_NAME` with the output of `mgrd service-name`. Replace `MGRD`, `PROFILE`, `LOG_FILE` and `GH_DIR` (the directory containing `gh`, from `dirname "$(command -v gh)"`) with absolute paths, save it under `~/Library/LaunchAgents/`, then `launchctl bootstrap gui/$(id -u) <plist>`. launchd starts agents with a minimal `PATH`, so `gh` from Homebrew is not found without it. `ThrottleInterval` keeps a failing bridge from calling GitHub more than once a minute.

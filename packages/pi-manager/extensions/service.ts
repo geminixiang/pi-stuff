@@ -1,44 +1,33 @@
-import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { codeIdentity } from "../../mgrd/src/code.ts";
+import { promisify } from "node:util";
 
 export type Host = {
   platform: NodeJS.Platform;
   home: string;
   uid: number;
   user: string;
-  node: string;
-  installed: string;
-  run(file: string, args: string[]): Promise<void>;
-  create(file: string, text: string): Promise<boolean>;
-  remove(file: string): Promise<void>;
+  run(file: string, args: string[]): Promise<string>;
+  create(file: string, text: string): Promise<void>;
 };
-
 type Step = { command: string[]; unless?: string[] };
-
-export type Service = {
-  kind: string;
-  file: string;
-  log: string;
-  text: string;
-  start: Step[];
-  restart: Step[];
-};
-
-export const mgrdMain = fileURLToPath(new URL("../../mgrd/src/main.ts", import.meta.url));
-const label = "mgrd";
-
+export type Service = { kind: string; file: string; log: string; text: string; start: Step[] };
+const source = fileURLToPath(new URL("../../mgrd/go", import.meta.url));
 const xml = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const unitArgument = (value: string) =>
   `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%").replace(/\$/g, "$$$$")}"`;
-const windowsArgument = (value: string) => `"${value.replace(/(\\*)$/, "$1$1")}"`;
+const ps = (value: string) => "'" + value.replaceAll("'", "''") + "'";
 
-export function service(host: Host, main = mgrdMain): Service | undefined {
+export function service(
+  host: Host,
+  main: string,
+  profile: string,
+  label: string,
+): Service | undefined {
   if (host.platform === "darwin") {
     const file = join(host.home, "Library", "LaunchAgents", `${label}.plist`);
     const log = join(host.home, "Library", "Logs", `${label}.log`);
@@ -53,7 +42,8 @@ export function service(host: Host, main = mgrdMain): Service | undefined {
 <dict>
   <key>Label</key><string>${label}</string>
   <key>ProgramArguments</key>
-  <array><string>${xml(host.node)}</string><string>${xml(main)}</string></array>
+  <array><string>${xml(main)}</string><string>serve</string></array>
+  <key>EnvironmentVariables</key><dict><key>PI_CODING_AGENT_DIR</key><string>${xml(profile)}</string></dict>
   <key>KeepAlive</key><true/>
   <key>StandardErrorPath</key><string>${xml(log)}</string>
 </dict>
@@ -66,7 +56,6 @@ export function service(host: Host, main = mgrdMain): Service | undefined {
         },
         { command: ["launchctl", "kickstart", `${target}/${label}`] },
       ],
-      restart: [{ command: ["launchctl", "kickstart", "-k", `${target}/${label}`] }],
     };
   }
   if (host.platform === "linux") {
@@ -78,7 +67,8 @@ export function service(host: Host, main = mgrdMain): Service | undefined {
 Description=mgrd manager event store
 
 [Service]
-ExecStart=${unitArgument(host.node)} ${unitArgument(main)}
+Environment=${unitArgument("PI_CODING_AGENT_DIR=" + profile).replaceAll("$$", "$")}
+ExecStart=${unitArgument(main)} serve
 Restart=always
 
 [Install]
@@ -88,11 +78,12 @@ WantedBy=default.target
         { command: ["systemctl", "--user", "daemon-reload"] },
         { command: ["systemctl", "--user", "enable", "--now", `${label}.service`] },
       ],
-      restart: [{ command: ["systemctl", "--user", "restart", `${label}.service`] }],
     };
   }
   if (host.platform === "win32") {
-    const file = join(host.home, ".local", "share", "manager", `${label}-task.xml`);
+    const file = join(profile, "mgrd", `${label}-task.xml`);
+    const script = `$env:PI_CODING_AGENT_DIR = ${ps(profile)}; while ($true) { & ${ps(main)} serve; Start-Sleep -Seconds 5 }`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
     return {
       kind: "Task Scheduler task",
       file,
@@ -110,14 +101,14 @@ WantedBy=default.target
     </Principal>
   </Principals>
   <Settings>
-    <MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
   </Settings>
   <Actions Context="Author">
-    <Exec><Command>${xml(windowsArgument(host.node))}</Command><Arguments>${xml(windowsArgument(main))}</Arguments></Exec>
+    <Exec><Command>powershell.exe</Command><Arguments>-NoLogo -NoProfile -NonInteractive -EncodedCommand ${encoded}</Arguments></Exec>
   </Actions>
 </Task>
 `,
@@ -128,7 +119,6 @@ WantedBy=default.target
         },
         { command: ["schtasks", "/Run", "/TN", label] },
       ],
-      restart: [{ command: ["schtasks", "/Run", "/TN", label] }],
     };
   }
 }
@@ -147,7 +137,11 @@ async function steps(host: Host, list: Step[]) {
   for (const { command, unless } of list) {
     if (unless && (await succeeds(host, unless))) continue;
     const [file, ...args] = command;
-    await host.run(file, args);
+    try {
+      await host.run(file, args);
+    } catch (error) {
+      if (!unless || !(await succeeds(host, unless))) throw error;
+    }
   }
 }
 
@@ -156,79 +150,54 @@ export async function install(host: Host, definition: Service) {
   await steps(host, definition.start);
 }
 
-export async function restart(host: Host, definition: Service) {
-  await steps(host, definition.restart);
-}
-
-export function lockFile(host: Host, started: string) {
-  return join(
-    host.home,
-    ".local",
-    "share",
-    "manager",
-    `mgrd-restart-${started.replace(/[^0-9A-Za-z]/g, "")}`,
-  );
-}
-
-export function stableNode(
-  executable = process.execPath,
-  path = process.env.PATH ?? "",
-  resolve: (file: string) => string = realpathSync,
-) {
-  let target: string;
+export async function prepareService(host: Host, profile: string) {
+  if (!["win32", "darwin", "linux"].includes(host.platform))
+    throw Error("Cannot install mgrd on " + host.platform);
+  const bin = join(profile, "mgrd", "bin", host.platform === "win32" ? "mgrd.exe" : "mgrd");
+  await mkdir(dirname(bin), { recursive: true, mode: 0o700 });
+  let label: string;
   try {
-    target = resolve(executable);
+    label = await host.run(bin, ["service-name"]);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return executable;
-    throw error;
-  }
-  for (const dir of path.split(delimiter).filter(Boolean)) {
-    const candidate = join(dir, process.platform === "win32" ? "node.exe" : "node");
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     try {
-      if (candidate !== target && resolve(candidate) === target) return candidate;
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      await host.run("go", ["-C", source, "build", "-trimpath", "-o", bin, "."]);
+    } catch (cause) {
+      throw Error(
+        "mgrd has not started. Could not build it. Install the Go toolchain specified in go.mod, or place a trusted executable built for this OS and architecture at " +
+          bin +
+          ": " +
+          String(cause),
+      );
     }
+    label = await host.run(bin, ["service-name"]);
   }
-  return executable;
+  label = label.trim();
+  if (!/^mgrd-[0-9a-f]{32}$/.test(label)) throw Error("Invalid mgrd service name");
+  return service(host, bin, profile, label)!;
 }
-
 export function systemHost(): Host {
-  const domain = process.env.USERDOMAIN;
-  const account = userInfo().username;
+  const user = userInfo().username;
   return {
     platform: process.platform,
     home: homedir(),
     uid: process.getuid?.() ?? 0,
-    user: domain ? `${domain}\\${account}` : account,
-    node: stableNode(),
-    installed: codeIdentity(),
-    run: (file, args) =>
-      new Promise((resolve, reject) => {
-        const child = spawn(file, args, { stdio: ["ignore", "ignore", "pipe"], timeout: 30_000 });
-        const errors: Buffer[] = [];
-        child.stderr.on("data", (chunk: Buffer) => errors.push(chunk));
-        child.on("error", reject);
-        child.on("close", (code) =>
-          code === 0
-            ? resolve()
-            : reject(
-                new Error(
-                  `${file} ${args.join(" ")} failed: ${Buffer.concat(errors).toString("utf8").trim() || `exit ${code}`}`,
-                ),
-              ),
-        );
-      }),
+    user: process.env.USERDOMAIN ? process.env.USERDOMAIN + "\\" + user : user,
+    async run(file, args) {
+      return (
+        await promisify(execFile)(file, args, {
+          timeout: file === "go" ? 300000 : 30000,
+          windowsHide: true,
+        })
+      ).stdout;
+    },
     async create(file, text) {
       await mkdir(dirname(file), { recursive: true });
       try {
-        await writeFile(file, text, { flag: "wx" });
-        return true;
+        await writeFile(file, text, { flag: "wx", mode: 0o600 });
       } catch (error) {
-        if (error instanceof Error && "code" in error && error.code === "EEXIST") return false;
-        throw error;
+        if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
       }
     },
-    remove: (file) => rm(file, { force: true }),
   };
 }

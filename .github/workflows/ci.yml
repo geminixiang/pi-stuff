@@ -45,13 +45,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify workspaces
-        run: npm run verify
-
       - uses: actions/setup-go@v6
         with:
           go-version-file: packages/mgrd/go/go.mod
           cache-dependency-path: packages/mgrd/go/go.sum
+
+      - name: Verify workspaces
+        run: npm run verify
 
       - name: Verify Go mgrd against the HTTP contract
         working-directory: packages/mgrd/go
@@ -63,13 +63,13 @@ jobs:
           node ../contract/run.mjs "$RUNNER_TEMP/mgrd" contract
           node ../contract/ipc.mjs "$RUNNER_TEMP/mgrd"
 
-      - name: Compare both bridge implementations without upstream access
+      - name: Verify bridge contracts without upstream access
         run: |
           docker run --rm --init --network none \
             -v "$PWD:/work:ro" -w /work \
             -v "$PWD/packages/mgrd/bridge-contract/security:/usr/bin/security:ro" \
             -v "$RUNNER_TEMP/mgrd:/mgrd:ro" node:24-bookworm \
-            sh -ec 'node packages/mgrd/bridge-contract/run.mjs && node packages/mgrd/bridge-contract/run.mjs /mgrd'
+            node packages/mgrd/bridge-contract/run.mjs /mgrd
 
       - name: Verify package contents
         run: npm run pack:check

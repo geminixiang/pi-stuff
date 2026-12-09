@@ -2,23 +2,24 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { appendFileSync, readFileSync } from "node:fs";
 import eventloop from "../../packages/pi-eventloop/extensions/index.ts";
-import { openStore } from "../../packages/mgrd/src/store.ts";
+import { EventEmitter, once } from "node:events";
 import { Clock, replayName } from "./replay.mjs";
 
 export default function fixture(pi: ExtensionAPI) {
   const clock = new Clock();
-  const store = openStore(":memory:");
+  const changed = new EventEmitter();
+  const batch = new Map<string, { seq: number; level: "urgent"; event: Record<string, unknown> }>();
+  let cursor = 0;
   const path = `/subscriptions/${replayName}`;
-  store.setRules(replayName, [{ level: "urgent", filter: { prefix: { source: "" } } }]);
   eventloop(pi, async (method, target, signal, body) => {
     signal.throwIfAborted();
     if (method === "GET" && target === "/subscriptions")
-      return { status: 200, body: JSON.stringify(store.subscriptions()) };
+      return { status: 200, body: JSON.stringify([{ name: replayName, cursor }]) };
     if (method === "GET" && target === `${path}/events`) {
       while (!signal.aborted) {
-        const events = store.pending(replayName);
+        const events = [...batch.values()].filter((row) => row.seq > cursor);
         if (events?.length) return { status: 200, body: JSON.stringify({ events }) };
-        await store.wait(signal);
+        await once(changed, "tick", { signal });
       }
       signal.throwIfAborted();
     }
@@ -29,9 +30,13 @@ export default function fixture(pi: ExtensionAPI) {
         typeof data === "object" &&
         "seq" in data &&
         typeof data.seq === "number" &&
-        store.ack(replayName, data.seq) === "ok"
-      )
+        Number.isSafeInteger(data.seq) &&
+        data.seq > cursor &&
+        data.seq <= batch.size
+      ) {
+        cursor = data.seq;
         return { status: 204, body: "" };
+      }
       return { status: 400, body: "" };
     }
     if (method === "GET" && target === `${path}/instructions`) return { status: 200, body: "{}" };
@@ -40,7 +45,6 @@ export default function fixture(pi: ExtensionAPI) {
   pi.on("session_start", () =>
     pi.events.emit("pi-stuff:role", { role: "manager", name: replayName }),
   );
-  pi.on("session_shutdown", () => store.close());
   pi.registerFlag("replay-actions", {
     description: "Replay action vocabulary file",
     type: "string",
@@ -71,16 +75,20 @@ export default function fixture(pi: ExtensionAPI) {
       const { at, events } = JSON.parse(args);
       clock.advance(at);
       for (const { id, content } of events) {
-        store.add(
-          JSON.stringify({
+        if (batch.has(id)) continue;
+        batch.set(id, {
+          seq: batch.size + 1,
+          level: "urgent",
+          event: {
             specversion: "1.0",
             source: "replay",
             type: "replay.work",
             kind: "work",
             id,
             content: JSON.stringify(content),
-          }),
-        );
+          },
+        });
+        changed.emit("tick");
       }
     },
   });

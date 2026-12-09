@@ -20,11 +20,11 @@ import (
 	"time"
 )
 
-func instanceDir() (string, error) {
-	return resolveProfile(os.Getenv("PI_CODING_AGENT_DIR"))
+func instanceDir(create bool) (string, error) {
+	return resolveProfile(os.Getenv("PI_CODING_AGENT_DIR"), create)
 }
 
-func resolveProfile(dir string) (string, error) {
+func resolveProfile(dir string, create bool) (string, error) {
 	dir = filepath.ToSlash(dir)
 	if dir == "" {
 		dir = "~/.pi/agent"
@@ -56,8 +56,10 @@ func resolveProfile(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = os.MkdirAll(abs, 0700); err != nil {
-		return "", err
+	if create {
+		if err = os.MkdirAll(abs, 0700); err != nil {
+			return "", err
+		}
 	}
 	return canonicalProfile(abs)
 }
@@ -111,7 +113,32 @@ func serve(ctx context.Context, listener net.Listener, s *store, identity object
 	}
 }
 
+func get(target string) error {
+	if !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") {
+		return errors.New("expected a local HTTP path starting with /")
+	}
+	profile, err := instanceDir(false)
+	if err != nil {
+		return err
+	}
+	client := ingressClient(socketPath(serviceName(profile)), filepath.Join(profile, "mgrd"))
+	defer client.CloseIdleConnections()
+	res, err := client.Get("http://mgrd" + target)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("mgrd GET %s: %s", target, res.Status)
+	}
+	_, err = io.Copy(os.Stdout, res.Body)
+	return err
+}
+
 func run(args []string) error {
+	if len(args) == 2 && args[0] == "get" {
+		return get(args[1])
+	}
 	started := time.Now().UTC()
 	contract := len(args) == 2 && args[0] == "contract"
 	label := len(args) == 1 && args[0] == "service-name"
@@ -119,7 +146,7 @@ func run(args []string) error {
 		return runBridge(args[0])
 	}
 	if !(len(args) == 1 && args[0] == "serve") && !contract && !label {
-		return errors.New("usage: mgrd serve | beeper-bridge | github-bridge | service-name | contract STATE_DIR")
+		return errors.New("usage: mgrd serve | beeper-bridge | github-bridge | service-name | get PATH | contract STATE_DIR")
 	}
 	var dir string
 	var listener net.Listener
@@ -137,7 +164,7 @@ func run(args []string) error {
 			return err
 		}
 	} else {
-		dir, err = instanceDir()
+		dir, err = instanceDir(true)
 		if err != nil {
 			return err
 		}
