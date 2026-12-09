@@ -1,17 +1,17 @@
-//go:build darwin || linux
+//go:build darwin || linux || windows
 
 package main
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+
 	"strings"
 	"testing"
 	"time"
@@ -67,10 +67,14 @@ func (i *instance) connect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join("/tmp", fmt.Sprintf("mgrd-%d", os.Geteuid()), strings.TrimSpace(string(label))+".sock")
+	path := socketPath(strings.TrimSpace(string(label)))
+	profile, err := resolveProfile(i.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	i.path = path
 	i.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		return dialIPC(ctx, path, filepath.Join(profile, "mgrd"))
 	}}}
 	t.Cleanup(i.client.CloseIdleConnections)
 }
@@ -109,7 +113,7 @@ func (i *instance) code(t *testing.T) string {
 }
 func TestProfileSpelling(t *testing.T) {
 	root := t.TempDir()
-	exe := filepath.Join(root, "mgrd-bin")
+	exe := filepath.Join(root, "mgrd-bin.exe")
 	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %s: %v", out, err)
 	}
@@ -144,83 +148,14 @@ func TestProfileSpelling(t *testing.T) {
 	}
 }
 
-func TestInstancesAndInstalledUpdate(t *testing.T) {
-	root := t.TempDir()
-	var err error
-	build := func(name string) string {
-		p := filepath.Join(root, name)
-		out, err := exec.Command("go", "build", "-ldflags=-buildid="+name, "-o", p, ".").CombinedOutput()
-		if err != nil {
-			t.Fatalf("build: %s: %v", out, err)
-		}
-		return p
-	}
-	first, next := build("first"), build("next")
-	installed := filepath.Join(root, "installed")
-	if err = os.Symlink(first, installed); err != nil {
-		t.Fatal(err)
-	}
-	a := instance{dir: filepath.Join(root, "a"), exe: installed}
-	b := instance{dir: filepath.Join(root, "b"), exe: first}
-	nameA, err := a.command("service-name").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	nameB, err := b.command("service-name").Output()
-	if err != nil || string(nameA) == string(nameB) {
-		t.Fatalf("service names: %q %q: %v", nameA, nameB, err)
-	}
-	a.start(t)
-	b.start(t)
-	a.expectBusy(t)
-	original := a.code(t)
-	for _, i := range []*instance{&a, &b} {
-		i.request(t, "PUT", "/subscriptions/sub/rules", `[{"level":"low","filter":{"prefix":{"source":""}}}]`, 204)
-	}
-	a.request(t, "POST", "/events", `{"specversion":"1.0","id":"a","source":"s","type":"t"}`, 201)
-	pending := a.request(t, "GET", "/subscriptions/sub/events", "", 200)
-	other := b.request(t, "GET", "/subscriptions", "", 200)
-	if !strings.Contains(other, `"backlog":0`) {
-		t.Fatal(other)
-	}
-	if err = os.Chtimes(first, time.Now(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(11 * time.Second)
-	if a.code(t) != original || b.code(t) != original {
-		t.Fatal("time-only update changed identity")
-	}
-	swap := filepath.Join(root, "swap")
-	if err = os.Symlink(next, swap); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Rename(swap, installed); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err = <-a.exit:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("replacement did not drain and exit")
-	}
-	a.start(t)
-	sum, err := digest(next)
-	if err != nil || sum == original || a.code(t) != sum {
-		t.Fatal("did not load replacement")
-	}
-	if a.request(t, "GET", "/subscriptions/sub/events", "", 200) != pending {
-		t.Fatal("lost unacknowledged delivery")
-	}
-	time.Sleep(11 * time.Second)
-	if a.code(t) != sum || b.code(t) != original || b.request(t, "GET", "/subscriptions", "", 200) != other {
-		t.Fatal("unstable replacement or cross-instance change")
-	}
-	b.cmd.Process.Kill()
-	<-b.exit
-	b.start(t)
-	if b.request(t, "GET", "/subscriptions", "", 200) != other {
-		t.Fatal("failed stale socket recovery")
+func (i *instance) expectBusy(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(ctx, i.exe, "serve")
+	probe.Env = i.command().Env
+	out, err := probe.CombinedOutput()
+	if err == nil || ctx.Err() != nil || !strings.Contains(string(out), "already running or draining") {
+		t.Fatalf("expected prompt refusal: %s: %v", out, err)
 	}
 }

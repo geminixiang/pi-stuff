@@ -34,7 +34,7 @@ func privateDir(path string) (*os.File, error) {
 	return file, nil
 }
 
-func listenInstance(profile, dir string) (net.Listener, *os.File, error) {
+func listenInstance(path, dir string) (net.Listener, *os.File, error) {
 	lease, err := privateDir(dir)
 	if err != nil {
 		return nil, nil, err
@@ -46,7 +46,7 @@ func listenInstance(profile, dir string) (net.Listener, *os.File, error) {
 		}
 		return nil, nil, err
 	}
-	ln, err := socket(socketPath(profile))
+	ln, err := socket(path)
 	if err != nil {
 		lease.Close()
 		return nil, nil, err

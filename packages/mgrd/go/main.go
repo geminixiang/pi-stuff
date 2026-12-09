@@ -14,13 +14,18 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 )
 
 func instanceDir() (string, error) {
-	dir := os.Getenv("PI_CODING_AGENT_DIR")
+	return resolveProfile(os.Getenv("PI_CODING_AGENT_DIR"))
+}
+
+func resolveProfile(dir string) (string, error) {
+	dir = filepath.ToSlash(dir)
 	if dir == "" {
 		dir = "~/.pi/agent"
 	}
@@ -30,12 +35,22 @@ func instanceDir() (string, error) {
 			return "", err
 		}
 		dir = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(dir, "~"), "/"))
-	} else if strings.HasPrefix(dir, "file://") {
-		u, err := url.Parse(dir)
-		if err != nil || u.User != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(u.Path) || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
+	} else if strings.HasPrefix(strings.ToLower(dir), "file:") {
+		if !strings.HasPrefix(dir, "file://") {
 			return "", errors.New("invalid local file URL for agent directory")
 		}
-		dir = u.Path
+		u, err := url.Parse(dir)
+		if err != nil {
+			return "", err
+		}
+		path := u.Path
+		if runtime.GOOS == "windows" && len(path) >= 4 && path[0] == '/' && path[2:4] == ":/" {
+			path = path[1:]
+		}
+		if u.RawQuery != "" || u.Fragment != "" || strings.HasPrefix(path, "//") || (runtime.GOOS == "windows" && strings.Contains(strings.ToLower(u.EscapedPath()), "%5c")) || u.User != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(path) || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
+			return "", errors.New("invalid local file URL for agent directory")
+		}
+		dir = path
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -133,7 +148,8 @@ func run(args []string) error {
 		profile := dir
 		dir = filepath.Join(profile, "mgrd")
 		var lease *os.File
-		listener, lease, err = listenInstance(profile, dir)
+		path := socketPath(serviceName(profile))
+		listener, lease, err = listenInstance(path, dir)
 		if err != nil {
 			return err
 		}

@@ -17,14 +17,14 @@ import (
 	"time"
 )
 
-func socketPath(profile string) string {
-	return filepath.Join("/tmp", fmt.Sprintf("mgrd-%d", os.Geteuid()), serviceName(profile)+".sock")
+func socketPath(label string) string {
+	if runtime.GOOS == "windows" {
+		return `\\.\pipe\` + label
+	}
+	return filepath.Join("/tmp", fmt.Sprintf("mgrd-%d", os.Geteuid()), label+".sock")
 }
-func ingressClient(profile string) *http.Client {
-	path := socketPath(profile)
-	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
-	}}}
+func ingressClient(path, dir string) *http.Client {
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dialIPC(ctx, path, dir) }}}
 }
 
 type bridge struct {
@@ -119,7 +119,9 @@ func runBridge(name string) error {
 	if err != nil {
 		return err
 	}
-	b := bridge{strings.TrimSuffix(name, "-bridge"), filepath.Join(profile, "mgrd"), ingressClient(profile)}
+	path := socketPath(serviceName(profile))
+	dir := filepath.Join(profile, "mgrd")
+	b := bridge{strings.TrimSuffix(name, "-bridge"), dir, ingressClient(path, dir)}
 	defer b.client.CloseIdleConnections()
 	if b.source == "beeper" {
 		err = runBeeper(b)
