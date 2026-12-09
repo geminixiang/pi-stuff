@@ -307,12 +307,12 @@ export function createBgBash(options: BgBashOptions = {}) {
     }
 
     const isAwaited = (job: Persisted) => Boolean(job.waitUntil || job.awaited);
-    const unexpectedFailure = (job: Persisted) => !isOk(job) && (!job.killRequested || Boolean(job.failReason));
 
     function send(job: Persisted, content: string, details: { summary: string } & Record<string, unknown>) {
       if (disposed) return;
       const urgent = details.urgent === true ||
-        (details.kind === "exit" && (isAwaited(job) || unexpectedFailure(job)));
+        (details.kind === "exit" && isAwaited(job)) ||
+        (details.ok === false && (job.state !== "killed" || job.failReason));
       const level = urgent ? "urgent" : job.notifyLevel ?? "general";
       const purpose = job.purpose ?? (details.kind === "exit" ? undefined : job.command.slice(0, 80));
       const notice: Notice = {
@@ -573,7 +573,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       const pending = r.batch ? batchText(r) : "";
       r.batch = undefined;
       const suppressed = r.suppressed;
-      if ((job.notify || isAwaited(job) || unexpectedFailure(job)) && !job.notified)
+      if ((job.notify || isAwaited(job)) && !job.notified)
         notifyDone(job, pending, suppressed);
       job.notified = true;
       rt.delete(job.id);
@@ -609,7 +609,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       job.failReason = reason;
       job.endedAt = Date.now();
       job.exitCode = null;
-      if (viaMessage && !job.notified) {
+      if (viaMessage && (job.notify || isAwaited(job)) && !job.notified) {
         const head = `Background job ${describeJob(job, Date.now())}`;
         send(job, `${head}\n${sanitize(output).trim() || "(no output)"}`, {
           id: job.id,
@@ -668,7 +668,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           finish(job);
         });
       } catch (e) {
-        failJob(job, String((e as Error).message), "", viaMessage);
+        failJob(job, String((e as Error).message), "", viaMessage && isAwaited(job));
       } finally {
         closeSync(fd);
       }
@@ -711,7 +711,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         readNew(job, r);
         if (job.state !== "running") continue;
         maybeFlush(job, r, now);
-        if (job.timeoutAt && now >= job.timeoutAt && !job.killRequested) kill(job, "timed out");
+        if (job.timeoutAt && now >= job.timeoutAt && !job.killRequested) kill(job);
         if (
           job.idleWarnSec &&
           job.idleWarnSec > 0 &&
@@ -1052,7 +1052,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         label: Type.Optional(Type.String({ description: "Short name shown in job lists" })),
         purpose: Type.Optional(Type.String({ description: "Task ID or one-line reason for this job" })),
         notify_level: Type.Optional(Type.Union([Type.Literal("urgent"), Type.Literal("general")], {
-          description: "General (default) waits for the next user prompt; urgent is delivered immediately. Awaited completions and unexpected failures are urgent.",
+          description: "General (default) waits for the next user prompt; urgent is delivered immediately. Awaited completions and reported unexpected failures are urgent.",
         })),
         cwd: Type.Optional(
           Type.String({ description: "Working directory (defaults to the session cwd)" }),
@@ -1062,7 +1062,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         ),
         notify: Type.Optional(
           Type.Boolean({
-            description: "Enable routine notifications (default true); awaited completions and unexpected failures are still urgent",
+            description: "Enable job notifications (default true); awaited completions still notify",
           }),
         ),
         notify_on: Type.Optional(

@@ -85,14 +85,20 @@ test("bash_bg returns immediately and notifies with exit code and output", async
   assert.equal(x.widgets["bg-bash"], undefined);
 });
 
-test("unexpected failure steers the active turn even with routine notifications disabled", async () => {
+test("only a reportable unexpected failure steers the active turn", async () => {
   const x = harness();
   await x.h.session_start({}, x.ctx);
   x.st.idle = false;
   await x.h.agent_start({}, x.ctx);
-  await run(x.tools.bash_bg, { command: "exit 7", notify: false, notify_level: "general" }, x.ctx);
-  await waitFor(x, () => x.sent.length === 1);
+  await run(x.tools.bash_bg, { command: "exit 7", notify: false, awaited: false }, x.ctx);
+  await waitFor(x, () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0].state === "exited");
+  await run(x.tools.bash_bg, { command: "exit 8", notify_level: "general" }, x.ctx);
+  await waitFor(x, () => x.sent.length > 0);
+  assert.match(x.sent[0].msg.content, /bg2 \[exit 8 after/);
+  assert.doesNotMatch(x.sent[0].msg.content, /bg1 \[exit 7 after/);
+  assert.equal(x.sent.length, 1);
   assert.deepEqual(x.sent[0].opts, { triggerTurn: true, deliverAs: "steer" });
+  await x.h.session_shutdown({}, x.ctx);
 });
 
 test("running jobs and pending background notices use independent widgets", async () => {
@@ -131,8 +137,7 @@ test("timeout kills the job", async () => {
   await x.h.session_start({}, x.ctx);
   await run(x.tools.bash_bg, { command: "sleep 30", timeout: 0.3 }, x.ctx);
   await waitFor(x, () => x.sent.length === 1);
-  assert.match(x.sent[0].msg.content, /timed out/);
-  assert.deepEqual(x.sent[0].opts, { triggerTurn: true });
+  assert.match(x.sent[0].msg.content, /killed/);
 });
 
 test("notify:false stays quiet; shutdown kills without notifying", async () => {
@@ -623,6 +628,34 @@ test("ok_codes turns an expected non-zero exit into success styling", async () =
     x.renderers["bg-bash"](msg, { expanded: true, outputPad: 0 }, theme).render(200).join("\n");
   assert.match(render(byId("bg1")), /<success>\[bg-bash\]/);
   assert.match(render(byId("bg2")), /<warning>\[bg-bash\]/);
+});
+
+test("finished records with retired levels and no outbox are listed without notifications", async () => {
+  const stateDir = freshDir();
+  const first = harness({ stateDir });
+  await first.h.session_start({}, first.ctx);
+  for (let i = 0; i < 2; i++)
+    await run(first.tools.bash_bg, { command: "true", notify: false }, first.ctx);
+  const path = join(stateDir, "jobs.json");
+  const registry = () => JSON.parse(readFileSync(path, "utf8"));
+  await waitFor(first, () => registry().jobs.every((job: { state: string }) => job.state === "exited"));
+  await first.h.session_shutdown({ reason: "reload" }, first.ctx);
+  const historical = registry();
+  for (const [i, level] of ["digest", "steer"].entries()) {
+    assert.equal(historical.jobs[i].outbox, undefined);
+    historical.jobs[i].notifyLevel = level;
+  }
+  writeFileSync(path, JSON.stringify(historical));
+  const next = harness({ stateDir });
+  await next.h.session_start({}, next.ctx);
+  const list = await run(next.tools.bash_bg_output, { all: true }, next.ctx);
+  assert.match(list.content[0].text, /bg1 \[exit 0/);
+  assert.match(list.content[0].text, /bg2 \[exit 0/);
+  await next.h.before_agent_start({ messageType: "user" }, next.ctx);
+  assert.deepEqual(next.sent, []);
+  assert.equal(next.widgets["bg-bash"], undefined);
+  await next.h.session_shutdown({}, next.ctx);
+  assert.deepEqual(registry().jobs.map((job: { notifyLevel: string }) => job.notifyLevel), ["digest", "steer"]);
 });
 
 test("jobs survive reload, re-attach, notify once, and ids keep counting", async () => {
