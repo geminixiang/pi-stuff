@@ -48,6 +48,7 @@ test("identity is stable for this process and does not expose paths", async (t) 
   await s.request("GET", "/events", 405);
   await s.request("POST", "/subscriptions", 405);
   await s.get("/unknown", 404);
+  await s.request("POST", "/unknown", 404);
 });
 
 test("ingress accepts one structured event and preserves the first copy across retries and restart", async (t) => {
@@ -79,7 +80,19 @@ test("ingress accepts one structured event and preserves the first copy across r
   const [a, b] = delivered.map((row) => row.seq);
   assert.ok(Number.isSafeInteger(a) && a > 0 && Number.isSafeInteger(b) && b > a);
   await ack(s, a);
+  const previous = await s.get("/");
+  await delay(1000);
+  const launching = Date.now();
   await s.restart();
+  const listening = Date.now();
+  const current = await s.get("/");
+  const started = Date.parse(current.started);
+  assert.ok(
+    started >= Math.floor(launching / 1000) * 1000 && started <= listening,
+    `started ${current.started} is outside the restart window`,
+  );
+  assert.notEqual(started, Date.parse(previous.started));
+  assert.equal(current.code, previous.code);
   await s.post({ ...first, subject: "changed" }, 200);
   assert.deepEqual(await poll(s), [delivered[1]]);
   await ack(s, b);
@@ -110,6 +123,8 @@ test("invalid envelopes are client errors, not insertions", async (t) => {
       { dataschema: null },
       { time: 2470000 },
       { time: "now" },
+      { time: "2099-01-01" },
+      { time: "12:00" },
       { time: "2026-12-03 10:00:00" },
       { time: "2026-12-03T10:00:00" },
     ].map((extra) => event("x", extra)),
@@ -159,6 +174,7 @@ test("only rule creation makes a subscription; configuration survives rejected u
     { exact: {} },
     { exact: { Bad: 1 } },
     { prefix: { a: 1 } },
+    { not: { prefix: { subject: 1 } } },
     { exact: { a: 1 }, prefix: { b: "x" } },
   ])
     await s.put(manager + "/rules", [{ level: "low", filter }], 400);
@@ -174,6 +190,7 @@ test("only rule creation makes a subscription; configuration survives rejected u
       "]}".repeat(20000) +
       "}]",
   );
+  await s.post(event("after-deep-rule"));
   assert.deepEqual(await s.get(manager + "/rules"), [urgent]);
   assert.deepEqual(await s.get(manager + "/instructions"), {});
   assert.equal(await s.get(manager + "/worker-model"), null);
@@ -181,7 +198,13 @@ test("only rule creation makes a subscription; configuration survives rejected u
   await s.put(manager + "/instructions", instructions);
   for (const value of [[], "text", { loud: "x" }, { urgent: 1 }, { low: " " }])
     await s.put(manager + "/instructions", value, 400);
-  for (const model of ["opaque", "provider/model:medium"]) {
+  for (const model of [
+    "opaque",
+    "openrouter/~openai/gpt-sol-latest",
+    "openrouter/google/gemma:free",
+    "openrouter/openai/gpt:batch:medium",
+    "provider/model:medium",
+  ]) {
     await s.put(manager + "/worker-model", model);
     assert.equal(await s.get(manager + "/worker-model"), model);
   }
