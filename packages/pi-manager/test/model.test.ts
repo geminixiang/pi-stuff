@@ -79,10 +79,11 @@ test("the worker defers its mailbox until idle, then rejects a transferred owner
   box.submit("alpha", 1, model);
   await worker.drain();
   assert.equal(count, 0);
-  assert.equal(box.result(), undefined);
+  assert.equal(box.result()?.pending, true);
   idle = true;
   await worker.drain();
   assert.equal(count, 1);
+  assert.equal(box.result()?.pending, undefined);
   assert.equal(box.result()?.model, `${model}:off`);
   box.submit("alpha", 1, "openrouter/google/gemma:free");
   owner = "beta";
