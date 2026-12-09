@@ -580,8 +580,10 @@ test("worker_model changes only the owned Pi worker, with an optional shared man
     };
     return response.details;
   };
-  const silent = await change(target);
+  const silent = await change({ ...target, default: true });
   assert.equal(silent.application, "unconfirmed");
+  assert.equal(silent.defaultUpdated, false);
+  assert.equal(store.workerModel("alpha"), null);
   assert.match(silent.reason!, /may not have loaded/);
   const original = box.request();
   assert.equal(original?.model, target.model);
@@ -597,6 +599,8 @@ test("worker_model changes only the owned Pi worker, with an optional shared man
   for (const n of [2, 3]) assert.equal(new ModelRequests(dir, block(n)).request(), undefined);
 
   let idle = false;
+  let owner = "alpha";
+  let applications = 0;
   let authenticated = true;
   type WorkerApi = Parameters<typeof watchWorkerModel>;
   let current: WorkerApi[2]["model"];
@@ -605,6 +609,7 @@ test("worker_model changes only the owned Pi worker, with an optional shared man
     box,
     {
       setModel: async (model) => {
+        applications++;
         current = model;
         return true;
       },
@@ -627,23 +632,42 @@ test("worker_model changes only the owned Pi worker, with an optional shared man
       isIdle: () => idle,
       hasPendingMessages: () => false,
     },
-    async (owner, n) => owner === "alpha" && n === 1,
+    async (requestedOwner, n) => requestedOwner === owner && n === 1,
   );
   t.after(worker.close);
   const pending = await change({ ...target, default: true });
   assert.equal(pending.application, "pending");
-  assert.equal(pending.defaultUpdated, true);
+  assert.equal(pending.defaultUpdated, false);
   assert.equal(new ModelRequests(dir, block(4)).request(), undefined);
-  assert.equal(store.workerModel("alpha"), target.model);
+  assert.equal(store.workerModel("alpha"), null);
   assert.equal(current, undefined);
   idle = true;
   await worker.drain();
   assert.equal(box.result()?.model, target.model);
   assert.equal(box.result()?.pending, undefined);
+  assert.equal(store.workerModel("alpha"), null);
+  const confirmed = await change({ ...target, default: true });
+  assert.equal(confirmed.application, "applied");
+  assert.equal(confirmed.defaultUpdated, true);
+  assert.equal(store.workerModel("alpha"), target.model);
   const applied = await change({ n: 1, model: "lab/model:batch:low" });
   assert.equal(applied.application, "applied");
   assert.equal(box.result()?.model, "lab/model:batch:low");
   assert.equal(store.workerModel("alpha"), target.model);
+  idle = false;
+  const beforeTransfer = applications;
+  const deferred = await change({ n: 1, model: "lab/model:batch:medium", default: true });
+  assert.equal(deferred.application, "pending");
+  assert.equal(deferred.defaultUpdated, false);
+  assert.equal(store.workerModel("alpha"), target.model);
+  owner = "other";
+  idle = true;
+  await worker.drain();
+  assert.equal(box.result()?.error, "Worker ownership changed");
+  assert.equal(applications, beforeTransfer);
+  assert.equal(store.workerModel("alpha"), target.model);
+
+  owner = "alpha";
   authenticated = false;
   const rejected = await change({ n: 1, model: "lab/model:batch:medium", default: true });
   assert.equal(rejected.application, "rejected");

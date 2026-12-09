@@ -847,7 +847,7 @@ function registerManager(pi: ExtensionAPI) {
     name: "worker_model",
     label: "Change worker model",
     description:
-      "Switch an owned Pi worker to provider/model[:thinking] in place after its current turn. Set default to use the same model for future Pi workers of this manager.",
+      "Switch an owned Pi worker to provider/model[:thinking] in place after its current turn. Set default to save the model for future Pi workers only if this call confirms it was applied.",
     parameters: Type.Object({
       n: tabNumber,
       model: Type.String(),
@@ -870,7 +870,7 @@ function registerManager(pi: ExtensionAPI) {
           receipt = box.result(request.id);
         }
         const state = receipt ? application(receipt) : "unconfirmed";
-        const saveDefault = args.default === true && !receipt?.error;
+        const saveDefault = args.default === true && state === "applied";
         if (saveDefault) {
           try {
             await put(modelPath(manager), args.model);
