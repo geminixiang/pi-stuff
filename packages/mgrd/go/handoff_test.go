@@ -160,7 +160,7 @@ func (i *instance) expectBusy(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	probe := exec.CommandContext(ctx, i.exe)
+	probe := exec.CommandContext(ctx, i.exe, "serve")
 	probe.Env = i.command().Env
 	out, err := probe.CombinedOutput()
 	if err == nil || ctx.Err() != nil || !strings.Contains(string(out), "already running or draining") {

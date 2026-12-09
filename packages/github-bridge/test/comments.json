@@ -1,0 +1,340 @@
+[
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "hi @me"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "hi @meow"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "> @me said\n`@me`"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "me",
+        "type": "User"
+      },
+      "body": "@me note"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ci[bot]",
+        "type": "User"
+      },
+      "body": "@me failed"
+    },
+    "want": {
+      "bot": true,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "app",
+        "type": "Bot"
+      },
+      "body": "@me"
+    },
+    "want": {
+      "bot": true,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "app",
+        "type": "Bot"
+      },
+      "body": "build passed"
+    },
+    "want": {
+      "bot": true,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "@me, this file was generated with the wrong version."
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "Generated with an agent"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": null
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "> @me"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "   > @me"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "```\n@me\n```"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "~~~\n@me\n~~~"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "  ~~~~ js\n@me\n  ~~~~"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "text\n\n    @me code"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "\t@me code"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "inline `@me` and ``x ` @me``"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "```\nunclosed fence\n@me"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": false
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "> quoted\n\n@me after the quote"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "```\ncode\n```\n@me after the fence"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "~~~\ncode\n~~~\n@me after the tilde fence"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "text\n\n    code\n\n@me after the indented code"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "a paragraph\n    @me continues the paragraph"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "    > not a quote, but code\n\n@me"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  },
+  {
+    "comment": {
+      "user": {
+        "login": "ann",
+        "type": "User"
+      },
+      "body": "```js inline``` @me"
+    },
+    "want": {
+      "bot": false,
+      "mentionsme": true
+    }
+  }
+]

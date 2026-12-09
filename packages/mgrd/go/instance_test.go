@@ -31,7 +31,7 @@ func (i *instance) command(args ...string) *exec.Cmd {
 }
 func (i *instance) start(t *testing.T) {
 	t.Helper()
-	cmd := i.command()
+	cmd := i.command("serve")
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

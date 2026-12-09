@@ -25,21 +25,7 @@ type Route = { status: number; headers?: Record<string, string>; body?: unknown;
 
 const probe = "/notifications?all=false&participating=true&per_page=1";
 const lastModified = "Thu, 01 Jan 2026 12:00:00 GMT";
-const fakeGh = `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require("node:fs");
-const dir = __dirname;
-const args = process.argv.slice(2);
-const path = args.at(-1);
-const modified = args.includes("-H") ? args[args.indexOf("-H") + 1].slice("If-Modified-Since: ".length) : "";
-appendFileSync(dir + "/calls", (modified ? "IMS " : "") + path + "\\n");
-const routes = JSON.parse(readFileSync(dir + "/routes.json", "utf8"));
-const route = routes[path];
-if (!route) { process.stderr.write("gh: authentication required\\n"); process.exit(1); }
-const headers = route.headers ?? {};
-const status = modified && headers["Last-Modified"] === modified ? 304 : route.status;
-process.stdout.write("HTTP/2.0 " + status + "\\r\\n" + Object.entries(headers).map(([k, v]) => k + ": " + v + "\\r\\n").join("") + "\\r\\n" + (status === 200 ? (route.raw ?? JSON.stringify(route.body)) : ""));
-process.exit(status < 300 ? 0 : 1);
-`;
+const fakeGh = readFileSync(new URL("../../mgrd/bridge-contract/gh.cjs", import.meta.url), "utf8");
 
 function notification(id: string, updated_at: string, reason = "mention") {
   return {
@@ -92,53 +78,13 @@ async function setup(t: TestContext, routes: Record<string, Route>) {
   };
 }
 
-test("comment facts are independent: bot is GitHub's author type, mentionsme is a direct mention", () => {
-  const comment = (login: string, body: string, type = "User") => ({ user: { login, type }, body });
-  const facts = (bot: boolean, mentionsme: boolean) => ({ bot, mentionsme });
-  assert.deepEqual(commentFacts(comment("ann", "hi @me"), "me"), facts(false, true));
-  assert.deepEqual(commentFacts(comment("ann", "hi @meow"), "me"), facts(false, false));
-  assert.deepEqual(commentFacts(comment("ann", "> @me said\n`@me`"), "me"), facts(false, false));
-  assert.deepEqual(commentFacts(comment("me", "@me note"), "me"), facts(false, false));
-  assert.deepEqual(commentFacts(comment("ci[bot]", "@me failed"), "me"), facts(true, true));
-  assert.deepEqual(commentFacts(comment("app", "@me", "Bot"), "me"), facts(true, true));
-  assert.deepEqual(commentFacts(comment("app", "build passed", "Bot"), "me"), facts(true, false));
-  assert.deepEqual(
-    commentFacts(comment("ann", "@me, this file was generated with the wrong version."), "me"),
-    facts(false, true),
-  );
-  assert.deepEqual(
-    commentFacts(comment("ann", "Generated with an agent"), "me"),
-    facts(false, false),
-  );
+test("comment facts distinguish author type and direct mentions outside quotes and code", () => {
+  const cases = JSON.parse(readFileSync(new URL("./comments.json", import.meta.url), "utf8")) as {
+    comment: unknown;
+    want: { bot: boolean; mentionsme: boolean };
+  }[];
+  for (const { comment, want } of cases) assert.deepEqual(commentFacts(comment, "me"), want);
   assert.deepEqual(commentFacts({ body: "@me" }, "me"), {});
-});
-
-test("a mention counts only outside GitHub quotes and code", () => {
-  const mentions = (body: string) =>
-    commentFacts({ user: { login: "ann" }, body }, "me").mentionsme;
-  for (const body of [
-    "> @me",
-    "   > @me",
-    "```\n@me\n```",
-    "~~~\n@me\n~~~",
-    "  ~~~~ js\n@me\n  ~~~~",
-    "text\n\n    @me code",
-    "\t@me code",
-    "inline `@me` and ``x ` @me``",
-    "```\nunclosed fence\n@me",
-  ])
-    assert.equal(mentions(body), false, body);
-  for (const body of [
-    "> quoted\n\n@me after the quote",
-    "```\ncode\n```\n@me after the fence",
-    "~~~\ncode\n~~~\n@me after the tilde fence",
-    "text\n\n    code\n\n@me after the indented code",
-    "a paragraph\n    @me continues the paragraph",
-    "    > not a quote, but code\n\n@me",
-    "```js inline``` @me",
-  ])
-    assert.equal(mentions(body), true, body);
-  assert.equal(commentFacts({ user: { login: "ann" }, body: null }, "me").mentionsme, false);
 });
 
 test("notification events carry the repository as subject and a reference as data", () => {

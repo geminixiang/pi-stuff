@@ -40,5 +40,13 @@ jobs:
           go build -o "$RUNNER_TEMP/mgrd" .
           node ../contract/run.mjs "$RUNNER_TEMP/mgrd" contract
 
+      - name: Compare both bridge implementations without upstream access
+        run: |
+          docker run --rm --init --network none \
+            -v "$PWD:/work:ro" -w /work \
+            -v "$PWD/packages/mgrd/bridge-contract/security:/usr/bin/security:ro" \
+            -v "$RUNNER_TEMP/mgrd:/mgrd:ro" node:24-bookworm \
+            sh -ec 'node packages/mgrd/bridge-contract/run.mjs && node packages/mgrd/bridge-contract/run.mjs /mgrd'
+
       - name: Verify package contents
         run: npm run pack:check
