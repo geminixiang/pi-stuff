@@ -7,6 +7,6 @@ import (
 	"net"
 )
 
-func dialIPC(ctx context.Context, path string) (net.Conn, error) {
+func dialIPC(ctx context.Context, path, _ string) (net.Conn, error) {
 	return (&net.Dialer{}).DialContext(ctx, "unix", path)
 }

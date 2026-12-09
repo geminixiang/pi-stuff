@@ -21,7 +21,11 @@ import (
 )
 
 func instanceDir() (string, error) {
-	dir := filepath.ToSlash(os.Getenv("PI_CODING_AGENT_DIR"))
+	return resolveProfile(os.Getenv("PI_CODING_AGENT_DIR"))
+}
+
+func resolveProfile(dir string) (string, error) {
+	dir = filepath.ToSlash(dir)
 	if dir == "" {
 		dir = "~/.pi/agent"
 	}
@@ -31,7 +35,10 @@ func instanceDir() (string, error) {
 			return "", err
 		}
 		dir = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(dir, "~"), "/"))
-	} else if strings.HasPrefix(dir, "file://") {
+	} else if strings.HasPrefix(strings.ToLower(dir), "file:") {
+		if !strings.HasPrefix(dir, "file://") {
+			return "", errors.New("invalid local file URL for agent directory")
+		}
 		u, err := url.Parse(dir)
 		if err != nil {
 			return "", err
@@ -40,7 +47,7 @@ func instanceDir() (string, error) {
 		if runtime.GOOS == "windows" && len(path) >= 4 && path[0] == '/' && path[2:4] == ":/" {
 			path = path[1:]
 		}
-		if u.User != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(path) || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
+		if u.RawQuery != "" || u.Fragment != "" || strings.HasPrefix(path, "//") || (runtime.GOOS == "windows" && strings.Contains(strings.ToLower(u.EscapedPath()), "%5c")) || u.User != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(path) || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
 			return "", errors.New("invalid local file URL for agent directory")
 		}
 		dir = path

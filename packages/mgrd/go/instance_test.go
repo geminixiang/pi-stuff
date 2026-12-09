@@ -68,9 +68,13 @@ func (i *instance) connect(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := socketPath(strings.TrimSpace(string(label)))
+	profile, err := resolveProfile(i.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	i.path = path
 	i.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialIPC(ctx, path)
+		return dialIPC(ctx, path, filepath.Join(profile, "mgrd"))
 	}}}
 	t.Cleanup(i.client.CloseIdleConnections)
 }

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { request, type RequestOptions } from "node:http";
+import { request as secureRequest } from "node:https";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,20 +11,47 @@ function endpoint() {
   let dir = process.env.PI_CODING_AGENT_DIR || "~/.pi/agent";
   if (process.platform === "win32") dir = dir.replaceAll("\\", "/");
   if (dir === "~" || dir.startsWith("~/")) dir = join(homedir(), dir.slice(2));
-  else if (dir.startsWith("file://")) dir = fileURLToPath(dir);
+  else if (/^file:/i.test(dir)) {
+    const u = new URL(dir);
+    if (
+      !dir.startsWith("file://") ||
+      (u.host && u.host !== "localhost") ||
+      u.search ||
+      u.hash ||
+      u.pathname.startsWith("//")
+    )
+      throw Error("invalid local file URL for agent directory");
+    dir = fileURLToPath(u);
+  }
   const profile = realpathSync.native(resolve(dir));
   const label = "mgrd-" + createHash("sha256").update(profile).digest("hex").slice(0, 32);
-  return process.platform === "win32"
-    ? "\\\\.\\pipe\\" + label
-    : join("/tmp", "mgrd-" + process.geteuid!(), label + ".sock");
+  if (process.platform !== "win32")
+    return { socketPath: join("/tmp", "mgrd-" + process.geteuid!(), label + ".sock") };
+  let bundle: Buffer;
+  try {
+    bundle = readFileSync(join(profile, "mgrd", "pipe.pem"));
+  } catch {
+    throw Object.assign(Error("pipe credential unavailable"), { code: "ENOENT" });
+  }
+  const suffix = createHash("sha256").update(bundle).digest("hex").slice(0, 32);
+  return {
+    socketPath: "\\\\.\\pipe\\" + label + "-" + suffix,
+    protocol: "https:",
+    servername: "mgrd.localhost",
+    ca: bundle,
+    agent: false as const,
+    minVersion: "TLSv1.3" as const,
+    rejectUnauthorized: true,
+  };
 }
 
 export function transport(connect: () => RequestOptions): Transport {
   return (method, target, signal, body, extra = {}) =>
     new Promise((resolve, reject) => {
-      const call = request(
+      const options = connect();
+      const call = (options.protocol === "https:" ? secureRequest : request)(
         {
-          ...connect(),
+          ...options,
           method,
           path: target,
           signal,
@@ -52,4 +80,4 @@ export function transport(connect: () => RequestOptions): Transport {
     });
 }
 
-export const ipc = transport(() => ({ socketPath: endpoint() }));
+export const ipc = transport(endpoint);

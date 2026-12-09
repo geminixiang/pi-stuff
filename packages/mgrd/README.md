@@ -22,6 +22,10 @@ From this package run `node contract/run.mjs node contract/ts-server.mjs`. To te
 
 SQLite schema version 4 is current. Only an empty, uninitialized database may be initialized; refuse unknown versions before changing journal mode. For an incompatible upgrade stop writers, back up consistent state, convert it once and switch services and consumers together. Do not add a legacy reader. Smoke-test delivery and ack, not just stored rules. Roll back code and matching data together; restart subscribers after restoring an older cursor. A lock wait in today's synchronous store can stall other requests.
 
+## Windows IPC trust boundary
+
+Use a profile that only its owner or a trusted administrator can modify. Windows named pipes have a shared namespace: an ACL on the real listener controls its clients, but a name is not proof of who is listening. The daemon restricts its state directory and pipe to the current user, binds a fresh credential-derived pipe name and atomically publishes the credential in that directory. Node and Go use that private file as the only trust anchor for TLS on the pipe before sending HTTP. They do not use public roots, a previously cached key or TCP if the file cannot be read. Do not publish or transfer the credential with a database backup; a new process creates a fresh one. Processes running under the **same SID** and administrators able to take ownership are outside this isolation boundary.
+
 ## Porting requirements
 
 The TS daemon implements the strict wire contract above; run the same cases against Go without a legacy mode. Deferring urgent ack on provider error remains a separate Pi consumer change, not something the daemon can infer. For self-update, the Go service must compare SHA-256 of the installed executable’s bytes. That is not the TS source fingerprint or a change to its identity algorithm.
