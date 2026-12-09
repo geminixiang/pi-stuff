@@ -80,6 +80,8 @@ test("ingress accepts one structured event and preserves the first copy across r
   const [a, b] = delivered.map((row) => row.seq);
   assert.ok(Number.isSafeInteger(a) && a > 0 && Number.isSafeInteger(b) && b > a);
   await ack(s, a);
+  const model = "openrouter/google/gemma:free";
+  await s.put(manager + "/worker-model", model);
   const previous = await s.get("/");
   await delay(1000);
   const launching = Date.now();
@@ -93,6 +95,7 @@ test("ingress accepts one structured event and preserves the first copy across r
   );
   assert.notEqual(started, Date.parse(previous.started));
   assert.equal(current.code, previous.code);
+  assert.equal(await s.get(manager + "/worker-model"), model);
   await s.post({ ...first, subject: "changed" }, 200);
   assert.deepEqual(await poll(s), [delivered[1]]);
   await ack(s, b);

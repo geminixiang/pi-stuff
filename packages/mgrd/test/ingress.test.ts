@@ -87,6 +87,13 @@ test("a malformed stored rule fails the request without stopping ingress", async
   await recovered.json();
 });
 
+test("GET / reports the code identity of this TS daemon", async () => {
+  const response = await fetch(new URL("/", url));
+  assert.equal(response.status, 200);
+  const { code } = (await response.json()) as { code: string };
+  assert.equal(code, codeIdentity());
+});
+
 test("the code identity changes with the content, not the modification time", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "mgrd-code-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
