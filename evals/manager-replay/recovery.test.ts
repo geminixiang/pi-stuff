@@ -1,18 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { createIngress } from "../../packages/mgrd/src/ingress.ts";
-import { openStore } from "../../packages/mgrd/src/store.ts";
+import { startStore } from "../../packages/pi-manager/test/foreground.ts";
 import { TaskStore } from "../../packages/pi-tasks/extensions/task-store.ts";
 
 const run = promisify(execFile);
-const consumer = fileURLToPath(new URL("./recovery-consumer.mjs", import.meta.url));
+const consumer = fileURLToPath(new URL("./recovery-consumer.ts", import.meta.url));
 const subscription = "/subscriptions/manager";
 const completion = {
   specversion: "1.0",
@@ -31,22 +29,19 @@ async function request(base, path, method, status, body, contentType = "applicat
     headers: body && { "Content-Type": contentType },
     body: body && JSON.stringify(body),
   });
-  assert.equal(response.status, status, `${method} ${path}`);
+  if (response.status !== status)
+    assert.fail(
+      `${method} ${path}: expected ${status}, got ${response.status}: ${await response.text()}`,
+    );
   return status === 200 ? response.json() : undefined;
 }
 
-async function withIngress(database, action) {
-  const store = openStore(database);
-  const server = createIngress(store);
+async function withIngress(dir, action) {
+  const server = await startStore(dir);
   try {
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
-    return await action(`http://127.0.0.1:${server.address().port}`);
+    return await action(server.origin);
   } finally {
-    const closed = new Promise((resolve) => server.close(resolve));
-    server.closeAllConnections();
-    await closed;
-    store.close();
+    await server.close();
   }
 }
 
@@ -77,14 +72,13 @@ for (const { name, crashAt, saveToTask, redelivered } of [
   test(name, { skip: process.platform === "win32" && "requires POSIX SIGKILL" }, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "manager-recovery-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const database = join(dir, "state.db");
     const taskDatabase = join(dir, "tasks.db");
     const tasks = new TaskStore(taskDatabase);
     const { id } = tasks.add({ title: "Verify worker result", status: "running", agent_id: "1" });
     const attempt = tasks.beginAttempt(id, null);
     assert.ok(attempt);
     tasks.close();
-    await withIngress(database, async (base) => {
+    await withIngress(dir, async (base) => {
       await request(base, `${subscription}/rules`, "PUT", 204, [
         { level: "urgent", filter: { exact: { source: "worker", owner: "manager" } } },
       ]);
@@ -98,7 +92,7 @@ for (const { name, crashAt, saveToTask, redelivered } of [
         { signal: "SIGKILL" },
       );
     });
-    await withIngress(database, async (base) => {
+    await withIngress(dir, async (base) => {
       const next = { ...completion, id: "worker-turn-2" };
       await post(base, next);
       const { events } = await request(base, `${subscription}/events`, "GET", 200);

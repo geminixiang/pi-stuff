@@ -8,7 +8,7 @@ Use a configured CLIProxyAPI provider. The runner loads only that provider and t
 
 ## Consumer crash and handoff
 
-Run `node --test evals/manager-replay/recovery.test.mjs` on macOS or Linux. No provider, Pi session, or running mgrd service is needed. The test uses the production subscription client and a separate process, sends `SIGKILL` at a known boundary, reopens the temporary mgrd database, and pulls with a replacement that only uses HTTP.
+Run `node --test evals/manager-replay/recovery.test.ts` on macOS or Linux with Go installed. No provider, Pi session, or running mgrd service is needed. The test runs the Go daemon in contract mode on a private loopback port, kills a separate process running the production subscription client at a known boundary, then restarts the daemon on the same temporary database and pulls with a replacement over HTTP.
 
 | Crash point                                             | What the replacement sees                                                                            |
 | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -22,8 +22,8 @@ A separate retry test simulates an effect succeeding before the task records it.
 
 ## Pi to Claude Code handoff
 
-Run `node --test evals/manager-replay/attempts.test.mjs` for the SQLite contract. A running task has a stable `task_id`. A dispatch creates a fresh `attempt_id` against the current attempt (or `null` when none is active). A status, assignee, or result change clears the active attempt in the same statement. Record the current attempt's report before acknowledging delivery: only the first write succeeds. A replacement reads the current attempt from SQLite, even if no report arrived yet. Acceptance moves the task to `review`, not `done`, and copies the stored report and clears the attempt atomically.
+Run `node --test evals/manager-replay/attempts.test.ts` for the SQLite contract. A running task has a stable `task_id`. A dispatch creates a fresh `attempt_id` against the current attempt (or `null` when none is active). A status, assignee, or result change clears the active attempt in the same statement. Record the current attempt's report before acknowledging delivery: only the first write succeeds. A replacement reads the current attempt from SQLite, even if no report arrived yet. Acceptance moves the task to `review`, not `done`, and copies the stored report and clears the attempt atomically.
 
-With `pi` and `claude` on `PATH`, run `node evals/manager-replay/harness-handoff.mjs`. Both CLIs run in a temporary directory against a scripted Anthropic Messages endpoint on loopback. The fixture drives Pi's `write` tool to create a randomly marked draft, then Claude Code's `Read` tool to recover the marker from that file. It checks that the briefs carry the same task ID and different attempt IDs. A new manager process accepts the report based on Claude's read. The driver then delivers Pi's intentionally delayed report and verifies it cannot change the result. No credentials, hosted inference, or user services are used.
+With `pi` and `claude` on `PATH`, run `node evals/manager-replay/harness-handoff.ts`. Both CLIs run in a temporary directory against a scripted Anthropic Messages endpoint on loopback. The fixture drives Pi's `write` tool to create a randomly marked draft, then Claude Code's `Read` tool to recover the marker from that file. It checks that the briefs carry the same task ID and different attempt IDs. A new manager process accepts the report based on Claude's read. The driver then delivers Pi's intentionally delayed report and verifies it cannot change the result. No credentials, hosted inference, or user services are used.
 
 The smoke wires the store directly. It does not enable this flow in `/manager`, test hosted model behavior, execute external effects, or cover cross-machine handoff or power loss.
