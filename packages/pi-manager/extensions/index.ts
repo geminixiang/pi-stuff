@@ -425,7 +425,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   async function apply(next: string | undefined, ctx: ExtensionContext) {
     await controls?.stop();
     name = next;
-    ctx.ui.setStatus(statusKey, `manager: ${next ?? "off"}`);
+    ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
     await label(next, ctx);
     ready = undefined;
     if (next) await prepare(next, ctx);

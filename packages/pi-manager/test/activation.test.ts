@@ -371,7 +371,7 @@ test("session transitions carry the live manager name unless resume supplies a t
     await app.start([...target], { reason, previousSessionFile });
     assert.deepEqual(app.names, [expected], reason);
     assert.deepEqual(app.entries(), [...target, ...appended], reason);
-    assert.equal(app.statuses.at(-1), `manager: ${expected ?? "off"}`, reason);
+    assert.equal(app.statuses.at(-1), expected ? `manager: ${expected}` : undefined, reason);
   }
   await previous.start();
   await previous.run("off");
@@ -384,7 +384,7 @@ test("session transitions carry the live manager name unless resume supplies a t
   const missing = harness();
   await missing.start([], { reason: "new", previousSessionFile: join(dir, "missing.jsonl") });
   assert.deepEqual(missing.names, [undefined]);
-  assert.equal(missing.statuses.at(-1), "manager: off");
+  assert.equal(missing.statuses.at(-1), undefined);
 });
 
 test("a name persists on resume and can change in place", async (t) => {
@@ -2171,10 +2171,10 @@ test("the footer shows the manager name while it is on", async (t) => {
   await app.run("on alpha");
   await app.stop();
   assert.deepEqual(app.statuses, [
-    "manager: off",
+    undefined,
     "manager: alpha",
     "manager: project-2",
-    "manager: off",
+    undefined,
     "manager: alpha",
     undefined,
   ]);
