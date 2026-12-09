@@ -25,7 +25,7 @@ export function resolveWorkerModel(value: string, registry: Registry) {
 }
 
 type Request = { id: string; owner: string; n: number; model: string };
-type Result = { model: string; error?: string };
+type Result = { model: string; error?: string; pending?: true };
 
 function read(path: string): unknown {
   try {
@@ -91,6 +91,7 @@ export class ModelRequests {
       return {
         id,
         model: value.model,
+        ...(value.pending === true ? { pending: true } : {}),
         ...(value.error === undefined ? {} : { error: value.error }),
       };
   }
@@ -129,19 +130,25 @@ export function watchWorkerModel(
 
   async function drain() {
     changed = true;
-    if (processing || !idle()) return;
+    if (processing || stopped) return;
     processing = true;
     try {
-      while (changed && idle()) {
+      while (changed && !stopped) {
         changed = false;
         const request = box.request();
-        if (!request || box.result(request.id)) continue;
+        if (!request) continue;
+        const previous = box.result(request.id);
+        if (previous && !previous.pending) continue;
         let error: string | undefined;
         try {
           const choice = resolveWorkerModel(request.model, ctx.modelRegistry);
           if (!(await ownsWorker(request.owner, request.n)))
             throw new Error("Worker ownership changed");
-          if (!idle() || box.request()?.id !== request.id) continue;
+          if (stopped || box.request()?.id !== request.id) continue;
+          if (!idle()) {
+            if (!previous) box.acknowledge(request, { model: currentModel(), pending: true });
+            continue;
+          }
           if (!(await pi.setModel(choice.model)))
             throw new Error("Model has no authentication; model unchanged");
           if (choice.thinking !== undefined) pi.setThinkingLevel(choice.thinking);

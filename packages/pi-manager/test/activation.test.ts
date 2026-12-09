@@ -23,7 +23,7 @@ import { endpoint } from "../../pi-eventloop/extensions/ipc.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { ModelRequests } from "../extensions/model.ts";
+import { ModelRequests, watchWorkerModel } from "../extensions/model.ts";
 import { Rex, tag, type View } from "../extensions/rex.ts";
 import type { Host } from "../extensions/service.ts";
 
@@ -548,6 +548,135 @@ test("Pi's authentication gate preserves a valid default and rejects unauthentic
     "lab/model:batch:high",
     "--approve",
   ]);
+});
+
+test("worker_model changes only the owned Pi worker, with an optional shared manager default", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  const app = harness();
+  t.after(async () => {
+    await app.run("off");
+    delete process.env.REX_BLOCK;
+  });
+  const view = JSON.parse(readFileSync(files.view, "utf8"));
+  view.windows[1].layers[0].blocks[0].label = tag("other", 2, "pi");
+  const sibling = structuredClone(view.windows[0]);
+  sibling.window_id = "window-4";
+  sibling.layers[0].blocks[0].block_id = block(4);
+  sibling.layers[0].blocks[0].label = tag("alpha", 4, "pi");
+  view.windows.push(sibling);
+  atomicWrite(files.view, JSON.stringify(view));
+  await app.start([]);
+  await app.run("on alpha");
+  const box = new ModelRequests(dir, block(1));
+  const target = { n: 1, model: "lab/model:batch:high" };
+  const change = async (args: typeof target & { default?: boolean }) => {
+    const response = (await app.tool("worker_model", args)) as {
+      details: {
+        application: string;
+        defaultUpdated: boolean;
+        reason?: string;
+        result?: { error?: string };
+      };
+    };
+    return response.details;
+  };
+  const silent = await change({ ...target, default: true });
+  assert.equal(silent.application, "unconfirmed");
+  assert.equal(silent.defaultUpdated, false);
+  assert.equal(store.workerModel("alpha"), null);
+  assert.match(silent.reason!, /may not have loaded/);
+  const original = box.request();
+  assert.equal(original?.model, target.model);
+  for (const [args, reason] of [
+    [{ ...target, n: 2 }, /not uniquely owned/],
+    [{ ...target, n: 3 }, /Only Pi workers/],
+    [{ ...target, model: "lab/typo" }, /Unknown/],
+    [{ ...target, model: "openai/gpt-4o" }, /authentication/],
+  ] as const)
+    await assert.rejects(change({ ...args, default: true }), reason);
+  assert.deepEqual(box.request(), original);
+  assert.equal(store.workerModel("alpha"), null);
+  for (const n of [2, 3]) assert.equal(new ModelRequests(dir, block(n)).request(), undefined);
+
+  let idle = false;
+  let owner = "alpha";
+  let applications = 0;
+  let authenticated = true;
+  type WorkerApi = Parameters<typeof watchWorkerModel>;
+  let current: WorkerApi[2]["model"];
+  let thinking: WorkerApi[2]["thinkingLevel"] = "off";
+  const worker = watchWorkerModel(
+    box,
+    {
+      setModel: async (model) => {
+        applications++;
+        current = model;
+        return true;
+      },
+      setThinkingLevel: (level) => {
+        thinking = level;
+      },
+    },
+    {
+      get model() {
+        return current;
+      },
+      get thinkingLevel() {
+        return thinking;
+      },
+      ui: { notify() {} },
+      modelRegistry: {
+        find: (provider, id) => ({ provider, id }) as NonNullable<typeof current>,
+        hasConfiguredAuth: () => authenticated,
+      },
+      isIdle: () => idle,
+      hasPendingMessages: () => false,
+    },
+    async (requestedOwner, n) => requestedOwner === owner && n === 1,
+  );
+  t.after(worker.close);
+  const pending = await change({ ...target, default: true });
+  assert.equal(pending.application, "pending");
+  assert.equal(pending.defaultUpdated, false);
+  assert.equal(new ModelRequests(dir, block(4)).request(), undefined);
+  assert.equal(store.workerModel("alpha"), null);
+  assert.equal(current, undefined);
+  idle = true;
+  await worker.drain();
+  assert.equal(box.result()?.model, target.model);
+  assert.equal(box.result()?.pending, undefined);
+  assert.equal(store.workerModel("alpha"), null);
+  const confirmed = await change({ ...target, default: true });
+  assert.equal(confirmed.application, "applied");
+  assert.equal(confirmed.defaultUpdated, true);
+  assert.equal(store.workerModel("alpha"), target.model);
+  const applied = await change({ n: 1, model: "lab/model:batch:low" });
+  assert.equal(applied.application, "applied");
+  assert.equal(box.result()?.model, "lab/model:batch:low");
+  assert.equal(store.workerModel("alpha"), target.model);
+  idle = false;
+  const beforeTransfer = applications;
+  const deferred = await change({ n: 1, model: "lab/model:batch:medium", default: true });
+  assert.equal(deferred.application, "pending");
+  assert.equal(deferred.defaultUpdated, false);
+  assert.equal(store.workerModel("alpha"), target.model);
+  owner = "other";
+  idle = true;
+  await worker.drain();
+  assert.equal(box.result()?.error, "Worker ownership changed");
+  assert.equal(applications, beforeTransfer);
+  assert.equal(store.workerModel("alpha"), target.model);
+
+  owner = "alpha";
+  authenticated = false;
+  const rejected = await change({ n: 1, model: "lab/model:batch:medium", default: true });
+  assert.equal(rejected.application, "rejected");
+  assert.match(rejected.result!.error!, /authentication/);
+  assert.equal(store.workerModel("alpha"), target.model);
+  assert.equal(
+    calls().some((args) => args.includes("session.new_window") || args.includes("send-key")),
+    false,
+  );
 });
 
 test("a watcher failure reaches mgrd as an event owned by this manager, not only a UI notice", async (t) => {
