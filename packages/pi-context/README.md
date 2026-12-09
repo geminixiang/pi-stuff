@@ -12,7 +12,7 @@ pi install ./packages/pi-context
 
 `/context` opens a view with four tabs. `/context items`, `/context events` and `/context tools` open a specific tab.
 
-- **Header**: estimated and provider-reported tokens, window share, where auto-compaction triggers and how much room is left, request/turn/compaction counts, and session cost.
+- **Header**: the session-based estimate and, when available, Pi’s current context estimate, plus window share, where auto-compaction triggers and how much room is left, request/turn/compaction counts, and session cost.
 - **Trend**: provider prompt usage is the source for completed requests, so changes in the actual prompt remain visible even if a send-time hook alters what the session recorded. Category breakdowns are estimates from the session, not provider measurements. Use Delta to compare changes between requests and scroll the selected request’s details in a short terminal.
 - **Items**: every message still in context, newest first, with its position, category, the request that introduced it, and its size. `c` filters by category.
 - **Events**: compactions with the tokens they freed, branch summaries, model switches, skill loads, and context edits.
@@ -24,4 +24,4 @@ The composition is rebuilt from the session branch, so it covers the whole sessi
 
 Categories are system prompt, tool definitions, skills (the `<available_skills>` catalog, `/skill` invocations and `SKILL.md` reads), injected context (extension messages), user messages, assistant replies, tool results, and summaries.
 
-Sizes are estimates: four characters per token, one token per CJK character, and a fixed cost per image. The header shows the provider-reported total next to the estimate and flags the ratio when they differ by more than 15%. Every request uses the current system prompt and active tools, because Pi does not record them per request.
+Selecting a historical request shows its provider-reported prompt total when usage is available; otherwise the total is estimated. Category breakdowns always come from session estimates and are scaled to the reported total when available. The reconstruction uses the current system prompt and active tools because Pi does not record them per request.
