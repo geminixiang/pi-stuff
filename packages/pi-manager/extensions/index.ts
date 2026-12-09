@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { ModelRequests, resolveWorkerModel, watchWorkerModel } from "./model.ts";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   getAgentDir,
   type ExtensionAPI,
@@ -31,7 +31,15 @@ import {
 import { profileDir } from "../../pi-eventloop/extensions/ipc.ts";
 import { install, prepareService, systemHost, type Host } from "./service.ts";
 import { setTimeout as wait } from "node:timers/promises";
-import { listing, panePrefix, panes, type Listed, type Pane, type Subscribed } from "./pane.ts";
+import {
+  listing,
+  paneName,
+  panePrefix,
+  panes,
+  type Listed,
+  type Pane,
+  type Subscribed,
+} from "./pane.ts";
 
 const transfersKey = Symbol.for("pi-stuff.pi-manager.session-transfers");
 type Transfer = { name?: string; watcher?: Watcher };
@@ -240,6 +248,18 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   let controls: ReturnType<typeof registerManager> | undefined;
   let pane: { block: string; rex: Rex; original: string } | undefined;
 
+  function setTitle(next: string | undefined, ctx: ExtensionContext) {
+    const folder = basename(ctx.sessionManager.getCwd());
+    const session = ctx.sessionManager.getSessionName();
+    ctx.ui.setTitle(
+      next
+        ? `π ${panePrefix}${next} - ${folder}`
+        : session
+          ? `π - ${session} - ${folder}`
+          : `π - ${folder}`,
+    );
+  }
+
   async function label(next: string | undefined, ctx: ExtensionContext) {
     const block = ownBlock();
     try {
@@ -249,7 +269,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
           pane = {
             block,
             rex: new Rex(current.session),
-            original: current.label.startsWith(panePrefix) ? "" : current.label,
+            original: paneName(current.label) ? "" : current.label,
           };
         }
         await pane.rex.rename(block, `${panePrefix}${next}`);
@@ -406,6 +426,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     modelWatcher?.close();
     modelWatcher = undefined;
     await controls?.stop();
+    if (next || name) setTitle(next, ctx);
     name = next;
     ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
     await label(next, ctx);
@@ -478,11 +499,21 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     if (next) await warnDuplicate(next, ctx);
     await apply(next, ctx, next === transfer?.name ? transfer?.watcher : undefined);
   });
+  pi.on("resources_discover", (_event, ctx) => {
+    if (name)
+      setImmediate(() => {
+        if (name) setTitle(name, ctx);
+      });
+  });
+  pi.on("session_info_changed", (_event, ctx) => {
+    if (name) setTitle(name, ctx);
+  });
   pi.on("agent_settled", async () => modelWatcher?.drain());
   pi.on("session_shutdown", async ({ reason, targetSessionFile }, ctx) => {
     modelWatcher?.close();
     modelWatcher = undefined;
     const current = name;
+    if (current) setTitle(undefined, ctx);
     name = undefined;
     ctx.ui.setStatus(statusKey, undefined);
     await label(undefined, ctx);
@@ -556,6 +587,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
           pi.appendEntry(managerKey, next ?? false);
           await apply(next, ctx);
         } else if (next) {
+          setTitle(next, ctx);
           await label(next, ctx);
           if (ready !== next) await prepare(next, ctx);
           pi.events.emit("pi-stuff:role", { role: "manager", name: next });

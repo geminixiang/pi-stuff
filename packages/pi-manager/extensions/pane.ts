@@ -1,6 +1,11 @@
 import { isManagerName, Rex } from "./rex.ts";
 
-export const panePrefix = "pi-manager:pane:";
+export const panePrefix = "manager: ";
+
+export function paneName(label: string) {
+  const name = label.slice(panePrefix.length);
+  return label.startsWith(panePrefix) && isManagerName(name) ? name : undefined;
+}
 
 export type Pane = { name: string; session: string; blockId: string };
 
@@ -10,9 +15,8 @@ export async function panes(rex: Rex): Promise<Pane[]> {
     const view = await new Rex(session).snapshot();
     for (const window of view.windows) {
       for (const block of window.layers.flatMap((layer) => layer.blocks)) {
-        const name = block.label.slice(panePrefix.length);
-        if (block.label.startsWith(panePrefix) && isManagerName(name))
-          found.push({ name, session, blockId: block.block_id });
+        const name = paneName(block.label);
+        if (name) found.push({ name, session, blockId: block.block_id });
       }
     }
   }
