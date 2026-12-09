@@ -173,7 +173,7 @@ func (s *store) ack(name string, seq int64, mode string, count int64) error {
 				return e
 			}
 			if ok {
-				return status(400)
+				return badRequest("seq is outside the unacknowledged delivery range")
 			}
 		}
 		if err != nil {

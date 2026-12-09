@@ -3,32 +3,39 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
 
 func instanceDir() (string, error) {
-	dir, set := os.LookupEnv("PI_CODING_AGENT_DIR")
-	if !set {
+	dir := os.Getenv("PI_CODING_AGENT_DIR")
+	if dir == "" {
+		dir = "~/.pi/agent"
+	}
+	if dir == "~" || strings.HasPrefix(dir, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
 		}
-		dir = filepath.Join(home, ".pi", "agent")
-	}
-	if dir == "" {
-		return "", errors.New("empty PI_CODING_AGENT_DIR")
+		dir = filepath.Join(home, strings.TrimPrefix(strings.TrimPrefix(dir, "~"), "/"))
+	} else if strings.HasPrefix(dir, "file://") {
+		u, err := url.Parse(dir)
+		if err != nil || u.User != nil || (u.Host != "" && !strings.EqualFold(u.Host, "localhost")) || !filepath.IsAbs(u.Path) || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
+			return "", errors.New("invalid local file URL for agent directory")
+		}
+		dir = u.Path
 	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -42,41 +49,6 @@ func instanceDir() (string, error) {
 func serviceName(dir string) string {
 	sum := sha256.Sum256([]byte(dir))
 	return fmt.Sprintf("mgrd-%x", sum[:16])
-}
-
-func socket(s *store, path string) (net.Listener, error) {
-	var listener net.Listener
-	err := transaction(s.DB, func(tx *sql.Tx) error {
-		var err error
-		listener, err = net.Listen("unix", path)
-		if !errors.Is(err, syscall.EADDRINUSE) {
-			return err
-		}
-		st, err := os.Lstat(path)
-		if err != nil {
-			return err
-		}
-		if st.Mode()&os.ModeSocket == 0 {
-			return fmt.Errorf("not a socket: %s", path)
-		}
-		conn, err := net.DialTimeout("unix", path, time.Second)
-		if err == nil {
-			conn.Close()
-			return errors.New("instance already listening")
-		}
-		if !errors.Is(err, syscall.ECONNREFUSED) {
-			return err
-		}
-		if err = os.Remove(path); err != nil {
-			return err
-		}
-		listener, err = net.Listen("unix", path)
-		return err
-	})
-	if err != nil && listener != nil {
-		listener.Close()
-	}
-	return listener, err
 }
 
 func digest(path string) (string, error) {
@@ -132,23 +104,39 @@ func run(args []string) error {
 		return errors.New("usage: mgrd [service-name | contract STATE_DIR]")
 	}
 	var dir string
+	var listener net.Listener
 	var err error
 	if contract {
 		dir, err = filepath.Abs(args[1])
+		if err != nil {
+			return err
+		}
+		if err = os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+		listener, err = net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
 	} else {
 		dir, err = instanceDir()
-		if err == nil && label {
+		if err != nil {
+			return err
+		}
+		if label {
 			fmt.Println(serviceName(dir))
 			return nil
 		}
-		dir = filepath.Join(dir, "mgrd")
+		profile := dir
+		dir = filepath.Join(profile, "mgrd")
+		var lease *os.File
+		listener, lease, err = listenInstance(profile, dir)
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
 	}
-	if err != nil {
-		return err
-	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
+	defer listener.Close()
 	installed, err := exec.LookPath(os.Args[0])
 	if err != nil {
 		return err
@@ -170,16 +158,6 @@ func run(args []string) error {
 		return err
 	}
 	defer s.Close()
-	var listener net.Listener
-	if contract {
-		listener, err = net.Listen("tcp4", "127.0.0.1:0")
-	} else {
-		listener, err = socket(s, filepath.Join(dir, "http.sock"))
-	}
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithCancel(ctx)

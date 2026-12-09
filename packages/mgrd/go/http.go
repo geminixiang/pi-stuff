@@ -20,6 +20,10 @@ type status int
 
 func (s status) Error() string { return http.StatusText(int(s)) }
 
+type badRequest string
+
+func (e badRequest) Error() string { return string(e) }
+
 type api struct {
 	s        *store
 	identity object
@@ -31,7 +35,11 @@ func (a api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 	if err != nil {
 		var code status
+		var reason badRequest
 		switch {
+		case errors.As(err, &reason):
+			http.Error(w, string(reason), http.StatusBadRequest)
+			return
 		case errors.As(err, &code):
 		case errors.Is(err, sql.ErrNoRows):
 			code = 404
@@ -60,14 +68,14 @@ func body(r *http.Request, media string) (any, []byte, error) {
 	const limit = 1 << 20
 	b, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
-		return nil, nil, status(400)
+		return nil, nil, badRequest("incomplete request body")
 	}
 	if len(b) > limit {
 		return nil, nil, status(413)
 	}
 	var value any
 	if err := json.Unmarshal(b, &value); err != nil {
-		return nil, nil, status(400)
+		return nil, nil, badRequest("body is not valid JSON")
 	}
 	return value, b, nil
 }
@@ -120,7 +128,7 @@ func (a api) handle(r *http.Request) (any, error) {
 			return nil, err
 		}
 		if !validEvent(v) {
-			return nil, status(400)
+			return nil, badRequest("invalid CloudEvent: check required attributes, time and nesting depth")
 		}
 		err = affected(s.Exec(`INSERT INTO events(event,received_at) VALUES(?,?) ON CONFLICT(source,id) DO NOTHING`, string(b), time.Now().UnixMilli()))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -129,7 +137,7 @@ func (a api) handle(r *http.Request) (any, error) {
 		if err != nil {
 			var e *sqlite.Error
 			if errors.As(err, &e) && e.Code() == sqlite3.SQLITE_CONSTRAINT_CHECK {
-				return nil, status(400)
+				return nil, badRequest("event violates the CloudEvent storage constraints")
 			}
 			return nil, err
 		}
@@ -190,7 +198,7 @@ func (a api) handle(r *http.Request) (any, error) {
 	case "ack":
 		seq, ok := integer(obj["seq"])
 		if !ok {
-			return nil, status(400)
+			return nil, badRequest("seq must be a safe integer")
 		}
 		var mode string
 		var count int64
@@ -199,14 +207,14 @@ func (a api) handle(r *http.Request) (any, error) {
 			mode, _ = turn["mode"].(string)
 			count, ok = integer(turn["events"])
 			if (mode != "turn" && mode != "steer") || !ok || count < 1 {
-				return nil, status(400)
+				return nil, badRequest("turn requires a turn or steer mode and a positive event count")
 			}
 		}
 		err = s.ack(name, seq, mode, count)
 	case "rename":
 		to, _ := obj["name"].(string)
 		if !subscriptionName.MatchString(to) {
-			return nil, status(400)
+			return nil, badRequest("name must use lowercase letters, digits or hyphens")
 		}
 		err = s.move(name, to)
 		if err == nil {
@@ -224,8 +232,11 @@ func (a api) handle(r *http.Request) (any, error) {
 				}
 			}
 			rules, ok := parseRules(v)
-			if !ok || !subscriptionName.MatchString(name) {
-				return status(400)
+			if !ok {
+				return badRequest("invalid rule list, level or filter")
+			}
+			if !subscriptionName.MatchString(name) {
+				return badRequest("name must use lowercase letters, digits or hyphens")
 			}
 			raw, err := json.Marshal(rules)
 			if err != nil {
@@ -237,17 +248,17 @@ func (a api) handle(r *http.Request) (any, error) {
 	case "worker-model":
 		model, ok := v.(string)
 		if !ok || strings.TrimSpace(model) == "" || len(model) > 512 || strings.IndexFunc(model, unicode.IsControl) >= 0 {
-			return nil, status(400)
+			return nil, badRequest("worker model must be nonblank, at most 512 bytes and without control characters")
 		}
 		err = affected(s.Exec(`UPDATE subscription SET pi_worker_model=? WHERE name=?`, model, name))
 	case "instructions":
 		if obj == nil {
-			return nil, status(400)
+			return nil, badRequest("instructions must be an object")
 		}
 		for level, val := range obj {
 			text, ok := val.(string)
 			if !validLevel(level) || !ok || strings.TrimSpace(text) == "" {
-				return nil, status(400)
+				return nil, badRequest("instructions require a known level and nonblank text")
 			}
 		}
 		raw, err := json.Marshal(obj)

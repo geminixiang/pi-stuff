@@ -1,25 +1,27 @@
+//go:build darwin || linux
+
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 type instance struct {
-	dir, exe string
-	cmd      *exec.Cmd
-	exit     chan error
-	client   *http.Client
+	dir, exe, path string
+	cmd            *exec.Cmd
+	exit           chan error
+	client         *http.Client
 }
 
 func (i *instance) command(args ...string) *exec.Cmd {
@@ -39,7 +41,12 @@ func (i *instance) start(t *testing.T) {
 	i.exit = exit
 	go func() { exit <- cmd.Wait(); close(exit) }()
 	t.Cleanup(func() { cmd.Process.Kill(); <-exit })
-	path := filepath.Join(i.dir, "mgrd", "http.sock")
+	label, err := i.command("service-name").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("/tmp", fmt.Sprintf("mgrd-%d", os.Geteuid()), strings.TrimSpace(string(label))+".sock")
+	i.path = path
 	i.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", path)
 	}}}
@@ -96,14 +103,8 @@ func (i *instance) code(t *testing.T) string {
 	return id.Code
 }
 func TestInstancesAndInstalledUpdate(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("Unix supervisor rollout")
-	}
-	root, err := os.MkdirTemp("/tmp", "mgrd-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(root) })
+	root := t.TempDir()
+	var err error
 	build := func(name string) string {
 		p := filepath.Join(root, name)
 		out, err := exec.Command("go", "build", "-ldflags=-buildid="+name, "-o", p, ".").CombinedOutput()
@@ -129,13 +130,7 @@ func TestInstancesAndInstalledUpdate(t *testing.T) {
 	}
 	a.start(t)
 	b.start(t)
-	probeCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	probe := exec.CommandContext(probeCtx, a.exe)
-	probe.Env = a.command().Env
-	if err = probe.Run(); err == nil || probeCtx.Err() != nil {
-		t.Fatal("duplicate instance did not refuse promptly")
-	}
+	a.expectBusy(t)
 	original := a.code(t)
 	for _, i := range []*instance{&a, &b} {
 		i.request(t, "PUT", "/subscriptions/sub/rules", `[{"level":"low","filter":{"prefix":{"source":""}}}]`, 204)
