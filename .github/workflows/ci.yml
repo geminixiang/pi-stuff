@@ -26,5 +26,19 @@ jobs:
       - name: Verify workspaces
         run: npm run verify
 
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: packages/mgrd/go/go.mod
+          cache-dependency-path: packages/mgrd/go/go.sum
+
+      - name: Verify Go mgrd against the HTTP contract
+        working-directory: packages/mgrd/go
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go test ./...
+          go build -o "$RUNNER_TEMP/mgrd" .
+          node ../contract/run.mjs "$RUNNER_TEMP/mgrd" contract
+
       - name: Verify package contents
         run: npm run pack:check
