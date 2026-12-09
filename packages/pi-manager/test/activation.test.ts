@@ -251,7 +251,7 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
       select: async (_title: string, _options: string[]): Promise<string | undefined> => undefined,
       notify: (message: string) => messages.push(message),
       setStatus: (key: string, text: string | undefined) => {
-        assert.equal(key, "pi-manager");
+        assert.equal(key, "manager");
         statuses.push(text);
       },
     },

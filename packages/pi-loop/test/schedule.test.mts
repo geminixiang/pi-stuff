@@ -6,6 +6,7 @@ function harness() {
 	const h: Record<string, Function> = {}, tools: Record<string, any> = {}, cmds: Record<string, any> = {};
 	const sent: string[] = [];
 	const st = { idle: true, pending: false };
+	let widget: string[] | undefined;
 	const pi: any = {
 		on: (n: string, f: Function) => (h[n] = f),
 		registerTool: (t: any) => (tools[t.name] = t),
@@ -15,13 +16,20 @@ function harness() {
 	};
 	const ctx: any = {
 		isIdle: () => st.idle, hasPendingMessages: () => st.pending,
-		ui: { setStatus() {}, notify() {} }, cwd: "/tmp",
+		ui: {
+			setWidget: (_key: string, lines: string[] | undefined, placement?: { placement: string }) => {
+				if (lines) assert.deepEqual(placement, { placement: "belowEditor" });
+				widget = lines;
+			},
+			setStatus() { assert.fail("loop schedule does not belong in the footer"); },
+			notify() {},
+		}, cwd: "/tmp",
 		sessionManager: { getBranch: () => [] },
 	};
 	ext(pi);
 	h.session_start({}, ctx);
 	const endRun = () => { st.idle = true; h.agent_end({}, ctx); };
-	return { tools, cmds, sent, st, ctx, h, endRun };
+	return { tools, cmds, sent, st, ctx, h, endRun, widget: () => widget };
 }
 const M = 60_000;
 
@@ -61,12 +69,15 @@ test("timer callback errors don't escape", async () => {
 test("overrun run doesn't fire back-to-back; shutdown stops everything", async () => {
 	mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
 	const t = harness();
+	assert.equal(t.widget(), undefined);
 	await t.tools.loop_create.execute("x", { prompt: "p", interval: "2m" });
+	assert.match(t.widget()?.[0] ?? "", /^⟳ 1 loop · next \d{2}:\d{2}$/);
 	mock.timers.tick(1); assert.equal(t.sent.length, 1);
 	mock.timers.tick(10 * M); t.endRun(); mock.timers.tick(2000);
 	assert.equal(t.sent.length, 1, "gap after overrun");
 	mock.timers.tick(2 * M); assert.equal(t.sent.length, 2);
 	t.h.session_shutdown({}, t.ctx); t.endRun();
+	assert.equal(t.widget(), undefined);
 	mock.timers.tick(60 * M); assert.equal(t.sent.length, 2, "nothing after shutdown");
 	mock.timers.reset();
 });
@@ -114,7 +125,7 @@ test("a fired fixed loop is not fired again right after reload", async () => {
 		};
 		const ctx: any = {
 			isIdle: () => st.idle, hasPendingMessages: () => false,
-			ui: { setStatus() {}, notify() {} }, cwd: "/tmp",
+			ui: { setWidget() {}, notify() {} }, cwd: "/tmp",
 			sessionManager: { getBranch: () => entries },
 		};
 		ext(pi);
@@ -159,7 +170,7 @@ test("resume skips missed fixed slots and does not fire on the next tick", async
 		};
 		const ctx: any = {
 			isIdle: () => st.idle, hasPendingMessages: () => false,
-			ui: { setStatus() {}, notify() {} }, cwd: "/tmp",
+			ui: { setWidget() {}, notify() {} }, cwd: "/tmp",
 			sessionManager: { getBranch: () => entries },
 		};
 		ext(pi);

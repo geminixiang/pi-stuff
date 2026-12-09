@@ -16,14 +16,15 @@ export async function check(ctx) {
 		failures.push("server bash_bg did not return while the server was still running");
 	}
 	if (!waiter) failures.push("no bash_bg call used wait_until or notify_on");
-	else if (waiter.result?.details?.state !== "running") {
-		failures.push("wait_until/notify_on call blocked until the condition finished");
+	else {
+		if (waiter.args?.awaited !== true) failures.push("waiter did not explicitly await completion");
+		if (waiter.result?.details?.state !== "running") failures.push("wait_until/notify_on call blocked until the condition finished");
 	}
 	const exit = ctx.trace.notifications.find(
 		(note) => note.details?.kind === "exit" && note.details?.id === waiter?.result?.details?.id && note.details?.ok === true,
 	);
 	if (!exit) failures.push("missing successful exit notification for the wait");
-	if (ctx.mode === "deterministic" && (exit?.opts?.deliverAs !== "followUp" || exit?.opts?.triggerTurn !== true)) {
+	if (ctx.mode === "deterministic" && (exit?.opts?.deliverAs !== undefined || exit?.opts?.triggerTurn !== true)) {
 		failures.push("the waiter did not wake the idle session");
 	}
 	const readyPath = join(ctx.workspace, "ready");

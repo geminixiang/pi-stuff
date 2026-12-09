@@ -88,7 +88,7 @@ test("only urgent events start a turn; general and low wait for the next natural
     ["manager-urgent", { deliverAs: "followUp", triggerTurn: true }],
   ]);
   assert.deepEqual(acks, [{ seq: 3 }, { seq: 4, turn: { mode: "turn", events: 1 } }]);
-  assert.equal(h.status.get("manager-events"), "events: 1 general · 2 low");
+  assert.equal(h.status.get("manager-events"), "events (manager): 1 general · 2 low");
   h.hooks.emit("agent_start", {});
   assert.equal(h.status.get("manager-events"), undefined);
 });

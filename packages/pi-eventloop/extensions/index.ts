@@ -28,8 +28,8 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
 
   function status() {
     const text =
-      counts.general + counts.low
-        ? `events: ${counts.general} general · ${counts.low} low`
+      name && counts.general + counts.low
+        ? `events (${name}): ${counts.general} general · ${counts.low} low`
         : undefined;
     ctx?.ui.setStatus("manager-events", text);
   }

@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ext, { createBgBash, type BgBashOptions } from "../extensions/index.ts";
-import { formatDuration, readTail, statusText, tailText } from "../extensions/lib.ts";
+import { formatDuration, jobWidgetLines, readTail, tailText } from "../extensions/lib.ts";
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "bgstate-"));
 
@@ -17,7 +17,7 @@ function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
   const renderers: Record<string, Function> = {};
   const sent: { msg: any; opts: any }[] = [];
   const notes: string[] = [];
-  const status: Record<string, string | undefined> = {};
+  const widgets: Record<string, string[] | undefined> = {};
   const st = { idle: true };
   const pi: any = {
     on: (n: string, f: Function) => {
@@ -38,21 +38,26 @@ function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
     sessionManager: { getSessionId: () => sessionId },
     isIdle: () => st.idle,
     ui: {
-      setStatus: (k: string, v: string | undefined) => (status[k] = v),
+      setWidget: (
+        key: string,
+        factory?: (tui: undefined, theme: { fg: (_color: string, value: string) => string }) => { render(width: number): string[] },
+      ) => {
+        widgets[key] = factory?.(undefined, { fg: (_color, value) => value }).render(120);
+      },
       notify: (t: string) => notes.push(t),
     },
   };
   const { sessionId: _s, ...rest } = opts;
   const stateDir = opts.stateDir ?? freshDir();
   createBgBash({ tickMs: 50, ...rest, stateDir })(pi);
-  return { h, pi, tools, cmds, renderers, sent, notes, status, st, ctx, stateDir };
+  return { h, pi, tools, cmds, renderers, sent, notes, widgets, st, ctx, stateDir };
 }
 
-const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean, ms = 5000) => {
+const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean, ms = 5000, messageType = "user") => {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error("timeout");
-    await x.h.before_agent_start({ messageType: "user" }, x.ctx);
+    await x.h.before_agent_start({ messageType }, x.ctx);
     await new Promise((r) => setTimeout(r, 20));
   }
 };
@@ -70,23 +75,40 @@ test("bash_bg returns immediately and notifies with exit code and output", async
   );
   assert.ok(Date.now() - started < 200);
   assert.match(r.content[0].text, /Started bg1/);
-  assert.match(x.status["bg-bash"]!, /^Background: running: bg1 demo \(\d+s uptime\)$/);
+  assert.deepEqual(x.widgets["bg-bash"], ["bg1 · running · demo"]);
   await waitFor(x, () => x.sent.length === 1);
   const { msg, opts } = x.sent[0];
   assert.equal(msg.customType, "bg-bash");
   assert.match(msg.content, /bg1 \[exit 3 after/);
   assert.match(msg.content, /hello\ndone/);
-  assert.deepEqual(opts, { triggerTurn: true, deliverAs: "followUp" });
-  assert.equal(x.status["bg-bash"], undefined);
+  assert.deepEqual(opts, { triggerTurn: true });
+  assert.equal(x.widgets["bg-bash"], undefined);
 });
 
-test("failure is queued as follow-up while the agent is busy", async () => {
+test("unexpected failure steers the active turn even with routine notifications disabled", async () => {
   const x = harness();
   await x.h.session_start({}, x.ctx);
   x.st.idle = false;
-  await run(x.tools.bash_bg, { command: "exit 7" }, x.ctx);
+  await x.h.agent_start({}, x.ctx);
+  await run(x.tools.bash_bg, { command: "exit 7", notify: false, notify_level: "general" }, x.ctx);
   await waitFor(x, () => x.sent.length === 1);
-  assert.deepEqual(x.sent[0].opts, { triggerTurn: true, deliverAs: "followUp" });
+  assert.deepEqual(x.sent[0].opts, { triggerTurn: true, deliverAs: "steer" });
+});
+
+test("running jobs and pending background notices use independent widgets", async () => {
+  const x = harness();
+  x.ctx.hasUI = true;
+  await x.h.session_start({}, x.ctx);
+  await run(x.tools.bash_bg, { command: "echo later", at: "+1h", label: "Nightly report" }, x.ctx);
+  await run(x.tools.bash_bg, { command: "true", label: "Finished job" }, x.ctx);
+  await waitFor(x, () => Boolean(x.widgets["notification-queue"]), 5000, "custom");
+  assert.deepEqual(x.widgets["bg-bash"], ["bg1 · scheduled · Nightly report"]);
+  assert.equal(x.widgets["notification-queue"]?.[0], "Background notifications · 1 general");
+  assert.match(x.widgets["notification-queue"]?.[1] ?? "", /^general · bg2 /);
+  await x.h.before_agent_start({ messageType: "user" }, x.ctx);
+  assert.equal(x.widgets["notification-queue"], undefined);
+  assert.deepEqual(x.widgets["bg-bash"], ["bg1 · scheduled · Nightly report"]);
+  await x.h.session_shutdown({}, x.ctx);
 });
 
 test("bash_bg_output lists and tails; kill stops the process group", async () => {
@@ -109,7 +131,8 @@ test("timeout kills the job", async () => {
   await x.h.session_start({}, x.ctx);
   await run(x.tools.bash_bg, { command: "sleep 30", timeout: 0.3 }, x.ctx);
   await waitFor(x, () => x.sent.length === 1);
-  assert.match(x.sent[0].msg.content, /killed/);
+  assert.match(x.sent[0].msg.content, /timed out/);
+  assert.deepEqual(x.sent[0].opts, { triggerTurn: true });
 });
 
 test("notify:false stays quiet; shutdown kills without notifying", async () => {
@@ -144,26 +167,22 @@ test("helpers", () => {
   assert.equal(readTail(join(dir, "missing"), 3, 100).text, "");
 });
 
-test("statusText names each running job with its age", () => {
-  const base = { cwd: "/", logPath: "/x", state: "running" as const, notify: true };
-  const now = 1_000_000;
-  const a = {
-    ...base,
-    id: "bg3",
-    command: "sleep 9; gcloud logging read",
-    label: "fer-issues 09Z hourly check",
-    startedAt: now - 34 * 60_000,
-  };
-  const b = { ...base, id: "bg5", command: "npm   run    build", startedAt: now - 5_000 };
-  assert.equal(statusText([a], now), "Background: running: bg3 fer-issues 09Z hourly check (34m uptime)");
-  assert.equal(
-    statusText([a, b], now),
-    "Background: 2 running",
-  );
-  assert.equal(
-    statusText([{ ...a, notifyOn: "EVENT" }], now, 1),
-    "Background: watching: bg3 fer-issues 09Z hourly check (34m uptime) · 1 scheduled",
-  );
+test("the background widget names at most five jobs and reports the total", () => {
+  const base = { cwd: "/", logPath: "/x", notify: true, startedAt: 0 };
+  const running = { ...base, id: "bg1", command: "npm   run    build", state: "running" as const };
+  const watching = { ...running, id: "bg2", label: "CI\nwatch", notifyOn: "EVENT" };
+  const scheduled = { ...running, id: "bg3", label: "Nightly report", state: "scheduled" as const };
+  assert.deepEqual(jobWidgetLines([]), []);
+  assert.deepEqual(jobWidgetLines([running, watching, scheduled]), [
+    "bg1 · running · npm run build",
+    "bg2 · watching · CI watch",
+    "bg3 · scheduled · Nightly report",
+  ]);
+  const jobs = Array.from({ length: 7 }, (_, i) => ({ ...running, id: `bg${i + 1}` }));
+  const lines = jobWidgetLines(jobs);
+  assert.equal(lines.length, 6);
+  assert.match(lines[4]!, /^bg5 · running ·/);
+  assert.equal(lines[5], "7 background jobs total");
 });
 
 test("collapseMessage keeps the header and the last lines", async () => {
@@ -287,7 +306,7 @@ test("wait_until succeeds once the check passes and logs each attempt", async ()
   await waitFor(x, () => kinds(x, "exit").length === 1, 8000);
   const m = kinds(x, "exit")[0];
   assert.equal(m.msg.details.exitCode, 0);
-  assert.deepEqual(m.opts, { triggerTurn: true, deliverAs: "followUp" });
+  assert.deepEqual(m.opts, { deliverAs: "nextTurn" });
   assert.match(m.msg.content, /\d{4}-\d\d-\d\dT\S+ attempt 1 exit 1 \n/);
   assert.match(m.msg.content, /attempt \d exit 0 ready/);
   assert.match(m.msg.content, /condition met after \d attempts/);
@@ -305,26 +324,28 @@ test("wait_until gives up after max_wait with a non-zero exit", async () => {
   const m = kinds(x, "exit")[0];
   assert.equal(m.msg.details.exitCode, 124);
   assert.equal(m.msg.details.ok, false);
-  assert.deepEqual(m.opts, { triggerTurn: true, deliverAs: "followUp" });
+  assert.deepEqual(m.opts, { triggerTurn: true });
   assert.match(m.msg.content, /attempt 1 exit 1 not yet/);
   assert.match(m.msg.content, /gave up after \d attempts/);
 });
 
-test("an explicitly awaited failure steers the active session", async () => {
+test("an explicitly awaited successful job steers the active session", async () => {
   const x = harness();
   await x.h.session_start({}, x.ctx);
   x.st.idle = false;
   await x.h.agent_start({}, x.ctx);
-  await run(x.tools.bash_bg, { command: "exit 7", awaited: true }, x.ctx);
+  await run(x.tools.bash_bg, { command: "true", awaited: true, notify: false }, x.ctx);
   await waitFor(x, () => kinds(x, "exit").length === 1);
   const m = kinds(x, "exit")[0];
-  assert.equal(m.msg.details.exitCode, 7);
+  assert.equal(m.msg.details.exitCode, 0);
   assert.deepEqual(m.opts, { triggerTurn: true, deliverAs: "steer" });
 });
 
 for (const [name, params, expected] of [
-  ["job left running", {}, { triggerTurn: true, deliverAs: "followUp" }],
-  ["explicit digest", { notify_level: "digest" }, { deliverAs: "nextTurn" }],
+  ["job left running", {}, { deliverAs: "nextTurn" }],
+  ["explicit general", { notify_level: "general" }, { deliverAs: "nextTurn" }],
+  ["explicit urgent", { notify_level: "urgent" }, { triggerTurn: true }],
+  ["an explicitly awaited job", { awaited: true }, { triggerTurn: true }],
   ["routine watcher", { notify_on: "^event" }, { deliverAs: "nextTurn" }],
 ] as const) {
   test(`a settled run routes ${name}`, async () => {
@@ -339,7 +360,7 @@ for (const [name, params, expected] of [
       ...params,
     }, x.ctx);
     x.st.idle = true;
-    await x.h.agent_end({}, x.ctx);
+    await x.h.agent_settled({}, x.ctx);
     writeFileSync(flag, "");
     await waitFor(x, () => kinds(x, "exit").length === 1);
     assert.deepEqual(kinds(x, "exit")[0].opts, expected);
@@ -367,7 +388,7 @@ test("scheduled jobs are listed, start later, and can be cancelled", async () =>
   const b = await run(x.tools.bash_bg, { command: "echo never", at: "+1h" }, x.ctx);
   assert.match(a.content[0].text, /Scheduled bg1/);
   assert.match(b.content[0].text, /Scheduled bg2/);
-  assert.match(x.status["bg-bash"]!, /^Background: 2 scheduled$/);
+  assert.deepEqual(x.widgets["bg-bash"], ["bg1 · scheduled · echo late", "bg2 · scheduled · echo never"]);
   const list = (await run(x.tools.bash_bg_output, {}, x.ctx)).content[0].text;
   assert.match(list, /bg1 \[scheduled \d{4}-/);
   assert.match((await run(x.tools.bash_bg_kill, { id: "bg2" }, x.ctx)).content[0].text, /bg2/);
@@ -627,7 +648,7 @@ test("jobs survive reload, re-attach, notify once, and ids keep counting", async
   await b.h.session_start({}, b.ctx);
   await waitFor(b, () => kinds(b, "exit").some((s) => s.msg.details.id === "bg2"));
   assert.match(kinds(b, "exit").find((s) => s.msg.details.id === "bg2")!.msg.content, /exit 5/);
-  assert.match(b.status["bg-bash"]!, /survivor/);
+  assert.match(b.widgets["bg-bash"]?.[0] ?? "", /survivor/);
   const started = await run(b.tools.bash_bg, { command: "true" }, b.ctx);
   assert.match(started.content[0].text, /Started bg4/);
   await waitFor(b, () => kinds(b, "exit").some((s) => s.msg.details.id === "bg1"), 6000);
