@@ -111,13 +111,13 @@ for (const { name, crashAt, saveToTask, redelivered } of [
     try {
       assert.equal(replacement.get(id).status, "running");
       assert.equal(replacement.get(id).result, null);
-      const pending = replacement.pendingAttempt(id);
+      const pending = replacement.currentAttempt(id);
       if (saveToTask) {
         assert.deepEqual(pending, { ...attempt, report: JSON.stringify(completion) });
         assert.ok(replacement.acceptAttempt(pending));
         assert.equal(replacement.get(id).status, "review");
       } else {
-        assert.equal(pending, undefined);
+        assert.deepEqual(pending, { ...attempt, report: null });
       }
     } finally {
       replacement.close();

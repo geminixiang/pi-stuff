@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,8 +20,8 @@ function run(command, args, options) {
 function acceptAfterRestart(database, id) {
   const manager = new TaskStore(database);
   try {
-    const pending = manager.pendingAttempt(id);
-    assert.ok(pending);
+    const pending = manager.currentAttempt(id);
+    assert.ok(pending && pending.report !== null);
     assert.ok(manager.acceptAttempt(pending));
     return pending;
   } finally {
@@ -28,7 +29,7 @@ function acceptAfterRestart(database, id) {
   }
 }
 
-function scriptedMessages(seen) {
+function scriptedMessages(seen, artifact, payload) {
   return createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -37,12 +38,12 @@ function scriptedMessages(seen) {
       return;
     }
     const args = JSON.parse(body);
-    const textBlocks = args.messages
+    const inputBlocks = args.messages
       .filter(({ role }) => role === "user")
       .flatMap(({ content }) =>
-        typeof content === "string" ? [content] : content.map(({ text }) => text),
+        typeof content === "string" ? [{ type: "text", text: content }] : content,
       );
-    const brief = textBlocks.find((text) => text?.startsWith("handoff-fixture:"));
+    const brief = inputBlocks.find(({ text }) => text?.startsWith("handoff-fixture:"))?.text;
     if (!brief) {
       response.writeHead(400).end();
       return;
@@ -60,22 +61,38 @@ function scriptedMessages(seen) {
       stop_sequence: null,
       usage: { input_tokens: 10, output_tokens: 1 },
     };
-    const text = `result from ${who}`;
-    const block = { type: "text", text };
-    if (!args.stream) {
-      response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ ...message, content: [block], stop_reason: "end_turn" }));
+    const result = inputBlocks.find(
+      ({ type, tool_use_id }) => type === "tool_result" && tool_use_id === `toolu_${who}`,
+    );
+    const tool = who === "pi" ? "write" : "Read";
+    const input = who === "pi" ? { path: artifact, content: payload } : { file_path: artifact };
+    const text =
+      !result || result.is_error
+        ? undefined
+        : who === "pi"
+          ? "Draft written"
+          : JSON.stringify(result.content).match(/handoff-[a-f0-9-]+/)?.[0];
+    if (result && text === undefined) {
+      response.writeHead(400).end();
       return;
     }
+    const block =
+      text === undefined
+        ? { type: "tool_use", id: `toolu_${who}`, name: tool, input: {} }
+        : { type: "text", text: "" };
+    const delta =
+      text === undefined
+        ? { type: "input_json_delta", partial_json: JSON.stringify(input) }
+        : { type: "text_delta", text };
     response.writeHead(200, { "Content-Type": "text/event-stream" });
     for (const event of [
       { type: "message_start", message },
-      { type: "content_block_start", index: 0, content_block: { ...block, text: "" } },
-      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
+      { type: "content_block_start", index: 0, content_block: block },
+      { type: "content_block_delta", index: 0, delta },
       { type: "content_block_stop", index: 0 },
       {
         type: "message_delta",
-        delta: { stop_reason: "end_turn", stop_sequence: null },
+        delta: { stop_reason: text === undefined ? "tool_use" : "end_turn", stop_sequence: null },
         usage: { output_tokens: 4 },
       },
       { type: "message_stop" },
@@ -89,8 +106,10 @@ function scriptedMessages(seen) {
 async function handoff() {
   const dir = mkdtempSync(join(tmpdir(), "manager-harness-"));
   const database = join(dir, "tasks.db");
+  const artifact = join(dir, "draft.txt");
+  const payload = `handoff-${randomUUID()}`;
   const seen = new Map();
-  const server = scriptedMessages(seen);
+  const server = scriptedMessages(seen, artifact, payload);
   try {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -131,14 +150,16 @@ async function handoff() {
           "--no-extensions",
           "--no-skills",
           "--no-mcp",
-          "--no-tools",
+          "--tools",
+          "write",
           "-p",
           prompt("pi", previous),
         ],
         options,
       );
       late = { attempt: previous, report: pi.stdout.trim() };
-      assert.equal(late.report, "result from pi");
+      assert.ok(late.report.endsWith("Draft written"));
+      assert.equal(readFileSync(artifact, "utf8"), payload);
       current = task.beginAttempt(id, previous.attempt_id);
       assert.ok(current);
       const claude = await run(
@@ -152,7 +173,9 @@ async function handoff() {
           "",
           "--strict-mcp-config",
           "--tools",
-          "",
+          "Read",
+          "--allowedTools",
+          "Read",
           "--",
           prompt("claude", current),
         ],
@@ -166,7 +189,7 @@ async function handoff() {
           },
         },
       );
-      assert.equal(claude.stdout.trim(), "result from claude");
+      assert.equal(claude.stdout.trim(), payload);
       assert.deepEqual(
         seen,
         new Map([
@@ -174,7 +197,7 @@ async function handoff() {
           ["claude", current],
         ]),
       );
-      assert.equal(task.recordAttempt(current, claude.stdout.trim()), "recorded");
+      assert.ok(task.recordAttempt(current, claude.stdout.trim()));
     } finally {
       task.close();
     }
@@ -184,12 +207,12 @@ async function handoff() {
       [fileURLToPath(import.meta.url), "--accept", database, String(current.task_id)],
       options,
     );
-    assert.deepEqual(JSON.parse(stdout), { ...current, report: "result from claude" });
+    assert.deepEqual(JSON.parse(stdout), { ...current, report: payload });
     const manager = new TaskStore(database);
     try {
-      assert.equal(manager.recordAttempt(late.attempt, late.report), "rejected");
+      assert.equal(manager.recordAttempt(late.attempt, late.report), false);
       assert.equal(manager.get(current.task_id).status, "review");
-      assert.equal(manager.get(current.task_id).result, "result from claude");
+      assert.equal(manager.get(current.task_id).result, payload);
     } finally {
       manager.close();
     }

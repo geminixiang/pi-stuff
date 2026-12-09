@@ -13,7 +13,7 @@ await subscribe(
       const tasks = new TaskStore(taskDatabase);
       try {
         const [{ event }] = events;
-        assert.equal(tasks.recordAttempt(JSON.parse(identity), JSON.stringify(event)), "recorded");
+        assert.ok(tasks.recordAttempt(JSON.parse(identity), JSON.stringify(event)));
       } finally {
         tasks.close();
       }

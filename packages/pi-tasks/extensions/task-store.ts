@@ -33,7 +33,7 @@ export const FIELDS = [
 export type Fields = Partial<Pick<Task, (typeof FIELDS)[number]>>;
 
 export type Attempt = { task_id: number; attempt_id: string };
-export type PendingAttempt = Attempt & { report: string };
+export type ActiveAttempt = Attempt & { report: string | null };
 
 export class TaskStore {
   readonly db: DatabaseSync;
@@ -58,10 +58,17 @@ export class TaskStore {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       CREATE TABLE IF NOT EXISTS task_attempts (
-        task_id INTEGER PRIMARY KEY,
+        task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
         attempt_id TEXT NOT NULL,
         report TEXT
-      ) STRICT;`);
+      ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS invalidate_task_attempt
+      AFTER UPDATE OF status, agent_id, result ON tasks
+      WHEN OLD.status IS NOT NEW.status OR OLD.agent_id IS NOT NEW.agent_id
+        OR OLD.result IS NOT NEW.result
+      BEGIN
+        DELETE FROM task_attempts WHERE task_id = NEW.id;
+      END;`);
   }
 
   beginAttempt(task_id: number, previous: string | null): Attempt | undefined {
@@ -78,52 +85,36 @@ export class TaskStore {
     if (changes === 1) return { task_id, attempt_id };
   }
 
-  recordAttempt(
-    { task_id, attempt_id }: Attempt,
-    report: string,
-  ): "recorded" | "duplicate" | "rejected" {
+  recordAttempt({ task_id, attempt_id }: Attempt, report: string): boolean {
     const { changes } = this.db
       .prepare(
         `UPDATE task_attempts SET report = ?
-         WHERE task_id = ? AND attempt_id = ? AND report IS NULL
-           AND EXISTS (
-             SELECT 1 FROM tasks WHERE id = task_attempts.task_id AND status = 'running'
-           )`,
+         WHERE task_id = ? AND attempt_id = ? AND report IS NULL`,
       )
       .run(report, task_id, attempt_id);
-    if (changes === 1) return "recorded";
-    const match = this.db
-      .prepare("SELECT 1 FROM task_attempts WHERE task_id = ? AND attempt_id = ? AND report = ?")
-      .get(task_id, attempt_id, report);
-    return match ? "duplicate" : "rejected";
+    return changes === 1;
   }
 
-  pendingAttempt(taskId: number): PendingAttempt | undefined {
+  currentAttempt(taskId: number): ActiveAttempt | undefined {
     const row = this.db
-      .prepare(
-        `SELECT task_id, attempt_id, report FROM task_attempts
-         JOIN tasks ON tasks.id = task_attempts.task_id
-         WHERE task_id = ? AND tasks.status = 'running'`,
-      )
+      .prepare("SELECT task_id, attempt_id, report FROM task_attempts WHERE task_id = ?")
       .get(taskId);
     if (
       typeof row?.task_id === "number" &&
       typeof row.attempt_id === "string" &&
-      typeof row.report === "string"
+      (typeof row.report === "string" || row.report === null)
     )
       return { task_id: row.task_id, attempt_id: row.attempt_id, report: row.report };
   }
 
-  acceptAttempt({ task_id, attempt_id, report }: PendingAttempt): boolean {
+  acceptAttempt({ task_id, attempt_id }: Attempt): boolean {
     const { changes } = this.db
       .prepare(
-        `UPDATE tasks SET result = ?, status = 'review', updated_at = datetime('now')
-         WHERE id = ? AND status = 'running'
-           AND EXISTS (
-             SELECT 1 FROM task_attempts WHERE task_id = tasks.id AND attempt_id = ? AND report = ?
-           )`,
+        `UPDATE tasks SET result = attempt.report, status = 'review', updated_at = datetime('now')
+         FROM task_attempts AS attempt
+         WHERE id = ? AND task_id = id AND attempt_id = ? AND report IS NOT NULL`,
       )
-      .run(report, task_id, attempt_id, report);
+      .run(task_id, attempt_id);
     return changes === 1;
   }
 
