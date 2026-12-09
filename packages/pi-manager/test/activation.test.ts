@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, SessionStartEvent } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import {
@@ -288,9 +288,13 @@ function harness() {
     stop: async () => {
       for (const handler of hooks.listeners("session_shutdown")) await handler({}, ctx);
     },
-    start: async (state: Entry[] = entries) => {
+    start: async (
+      state: Entry[] = entries,
+      event: Omit<SessionStartEvent, "type"> = { reason: "startup" },
+    ) => {
       entries = state;
-      for (const handler of hooks.listeners("session_start")) await handler({}, ctx);
+      for (const handler of hooks.listeners("session_start"))
+        await handler({ type: "session_start", ...event }, ctx);
     },
     guidelines: () => {
       hooks.emit("before_agent_start", { systemPromptOptions: { promptGuidelines } });
@@ -331,6 +335,56 @@ test("manager mode is off by default, changes in place, and follows the session 
   assert.deepEqual(app.entries(), []);
   assert.equal(app.roles.at(-1), undefined);
   await assert.rejects(app.run("invalid"), /Use \/manager/);
+});
+
+test("session transitions carry the live manager name unless resume supplies a target record", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "manager-session-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const previousSessionFile = join(dir, "source.jsonl");
+  const record = (data: unknown): Entry => ({
+    type: "custom",
+    customType: "pi-manager-enabled",
+    data,
+  });
+  const previous = harness();
+  await previous.start([record("stale"), record("alpha")]);
+  await previous.stop();
+  const save = () =>
+    writeFileSync(
+      previousSessionFile,
+      previous
+        .entries()
+        .map((entry) => JSON.stringify(entry))
+        .join("\n"),
+    );
+  save();
+  for (const [reason, target, expected, appended] of [
+    ["new", [], "alpha", [record("alpha")]],
+    ["fork", [record("stale")], "alpha", [record("alpha")]],
+    ["resume", [], "alpha", [record("alpha")]],
+    ["resume", [record("beta")], "beta", []],
+    ["resume", [record("beta"), record(false)], undefined, []],
+    ["reload", [record("beta")], "beta", []],
+    ["reload", [record(true)], undefined, []],
+  ] as const) {
+    const app = harness();
+    await app.start([...target], { reason, previousSessionFile });
+    assert.deepEqual(app.names, [expected], reason);
+    assert.deepEqual(app.entries(), [...target, ...appended], reason);
+    assert.equal(app.statuses.at(-1), `manager: ${expected ?? "off"}`, reason);
+  }
+  await previous.start();
+  await previous.run("off");
+  await previous.stop();
+  save();
+  const fork = harness();
+  await fork.start([record("stale")], { reason: "fork", previousSessionFile });
+  assert.deepEqual(fork.names, [undefined]);
+  assert.deepEqual(fork.entries(), [record("stale"), record(false)]);
+  const missing = harness();
+  await missing.start([], { reason: "new", previousSessionFile: join(dir, "missing.jsonl") });
+  assert.deepEqual(missing.names, [undefined]);
+  assert.equal(missing.statuses.at(-1), "manager: off");
 });
 
 test("a name persists on resume and can change in place", async (t) => {
@@ -2117,10 +2171,10 @@ test("the footer shows the manager name while it is on", async (t) => {
   await app.run("on alpha");
   await app.stop();
   assert.deepEqual(app.statuses, [
-    undefined,
+    "manager: off",
     "manager: alpha",
     "manager: project-2",
-    undefined,
+    "manager: off",
     "manager: alpha",
     undefined,
   ]);

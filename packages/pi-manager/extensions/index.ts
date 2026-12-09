@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  parseSessionEntries,
+  type CustomEntry,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Manager, Watcher, type Checkpoint, type Notice } from "./manager.ts";
 import { object } from "./replies.ts";
@@ -419,7 +425,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   async function apply(next: string | undefined, ctx: ExtensionContext) {
     await controls?.stop();
     name = next;
-    ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
+    ctx.ui.setStatus(statusKey, `manager: ${next ?? "off"}`);
     await label(next, ctx);
     ready = undefined;
     if (next) await prepare(next, ctx);
@@ -436,11 +442,32 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     await Promise.all(stopping);
   }
 
-  pi.on("session_start", async (_event, ctx) => {
-    const entry = ctx.sessionManager
-      .getEntries()
-      .findLast((entry) => entry.type === "custom" && entry.customType === managerKey);
-    const saved = entry?.type === "custom" ? entry.data : undefined;
+  pi.on("session_start", async ({ reason, previousSessionFile }, ctx) => {
+    const isRecord = (entry: unknown): entry is CustomEntry =>
+      object(entry) && entry.type === "custom" && entry.customType === managerKey;
+    const entry = ctx.sessionManager.getEntries().findLast(isRecord);
+    let saved = entry?.data;
+    if (
+      previousSessionFile &&
+      (reason === "new" || reason === "fork" || (reason === "resume" && !entry))
+    ) {
+      try {
+        const previous = parseSessionEntries(await readFile(previousSessionFile, "utf8")).findLast(
+          isRecord,
+        );
+        saved = previous?.data;
+        if (isManagerName(saved) || (entry && isManagerName(entry.data)))
+          pi.appendEntry(managerKey, isManagerName(saved) ? saved : false);
+      } catch (error) {
+        if (!object(error) || error.code !== "ENOENT") {
+          if (!(error instanceof Error)) throw error;
+          ctx.ui.notify(
+            `pi-manager: Could not read the previous session: ${error.message}`,
+            "warning",
+          );
+        }
+      }
+    }
     await apply(isManagerName(saved) ? saved : undefined, ctx);
   });
   pi.on("session_shutdown", async (_event, ctx) => {
