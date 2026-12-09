@@ -10,6 +10,28 @@ permissions:
   contents: read
 
 jobs:
+  windows-mgrd:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: packages/mgrd/go/go.mod
+          cache-dependency-path: packages/mgrd/go/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Verify the native instance and HTTP contract
+        working-directory: packages/mgrd/go
+        env:
+          CGO_ENABLED: "0"
+        shell: bash
+        run: |
+          go test ./...
+          go build -o "$RUNNER_TEMP/mgrd.exe" .
+          node ../contract/run.mjs "$RUNNER_TEMP/mgrd.exe" contract
+          node ../contract/ipc.mjs "$RUNNER_TEMP/mgrd.exe"
+
   verify:
     runs-on: ubuntu-latest
     steps:
@@ -39,6 +61,7 @@ jobs:
           go test ./...
           go build -o "$RUNNER_TEMP/mgrd" .
           node ../contract/run.mjs "$RUNNER_TEMP/mgrd" contract
+          node ../contract/ipc.mjs "$RUNNER_TEMP/mgrd"
 
       - name: Compare both bridge implementations without upstream access
         run: |

@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package main
 
@@ -9,5 +9,5 @@ import (
 )
 
 func listenInstance(profile, dir string) (net.Listener, *os.File, error) {
-	return nil, nil, errors.New("supervised mgrd instances require macOS or Linux")
+	return nil, nil, errors.New("supervised mgrd instances require macOS, Linux or Windows")
 }

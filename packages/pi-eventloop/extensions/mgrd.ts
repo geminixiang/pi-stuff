@@ -1,4 +1,4 @@
-import { request } from "node:http";
+import { transport } from "./ipc.ts";
 import { port } from "../../mgrd/src/port.ts";
 
 export const retryMs = 10_000;
@@ -32,7 +32,11 @@ export type Report = {
 };
 
 export function refused(error: unknown) {
-  return error instanceof Error && "code" in error && error.code === "ECONNREFUSED";
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    (error.code === "ECONNREFUSED" || error.code === "ENOENT")
+  );
 }
 
 export async function publish(report: Report, transport: Transport = http) {
@@ -53,38 +57,7 @@ export async function publish(report: Report, transport: Transport = http) {
   throw new Error(`mgrd answered ${response.status}`);
 }
 
-export const http: Transport = (method, target, signal, body, extra = {}) =>
-  new Promise((resolve, reject) => {
-    const call = request(
-      {
-        host: "127.0.0.1",
-        port,
-        method,
-        path: target,
-        signal,
-        headers: {
-          ...extra,
-          ...(body && {
-            "Content-Type":
-              target === ingress ? "application/cloudevents+json" : "application/json",
-          }),
-        },
-      },
-      (response) => {
-        const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => chunks.push(chunk));
-        response.on("end", () =>
-          resolve({
-            status: response.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString("utf8"),
-          }),
-        );
-        response.on("error", reject);
-      },
-    );
-    call.on("error", reject);
-    call.end(body);
-  });
+export const http = transport(() => ({ host: "127.0.0.1", port }));
 
 function instructionsFrom(body: string): Instructions {
   const value: unknown = JSON.parse(body);

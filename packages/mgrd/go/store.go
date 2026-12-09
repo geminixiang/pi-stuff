@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,7 +53,11 @@ func version(q rowQuery) (int, error) {
 }
 
 func openStore(path string) (*store, error) {
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)&_txlock=immediate"}
+	uriPath := filepath.ToSlash(path)
+	if vol := filepath.VolumeName(path); len(vol) == 2 && strings.HasSuffix(vol, ":") {
+		uriPath = "/" + uriPath
+	}
+	u := url.URL{Scheme: "file", Path: uriPath, RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(on)&_txlock=immediate"}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err
