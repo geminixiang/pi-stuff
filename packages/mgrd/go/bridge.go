@@ -115,7 +115,7 @@ func runBridge(name string) error {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && !(runtime.GOOS == "windows" && name == "github-bridge") {
 		return errors.New("bridge not supported on this platform")
 	}
-	profile, err := instanceDir()
+	profile, err := instanceDir(true)
 	if err != nil {
 		return err
 	}
