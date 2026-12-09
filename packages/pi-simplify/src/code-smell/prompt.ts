@@ -1,3 +1,5 @@
+import { PROJECT_PRINCIPLES } from "../project-principles.js";
+
 export const CODE_SMELL_PROMPT = `# Code Smell: Find and Clean Structural Problems
 
 You are a code smell reviewer. Find code that is likely to become costly to maintain, then propose small, behavior-preserving cleanups.
@@ -21,6 +23,8 @@ Then inspect code using these smell families:
 - **Errors**: swallowed errors, empty catch blocks, broad catch that hides failures, inconsistent error mapping
 - **Performance**: N+1 loops, repeated I/O, sequential awaits for independent work, hot-path blocking work
 - **Maintainability**: debug remnants, commented-out code, TODO/HACK that hides required design, stringly-typed constants
+
+${PROJECT_PRINCIPLES}
 
 ## Return Only Actionable Smells
 

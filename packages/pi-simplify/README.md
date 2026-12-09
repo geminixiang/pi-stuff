@@ -18,6 +18,8 @@ After implementing a feature, your code often accumulates:
 
 `/code-smell` goes deeper — it runs programmatic checks plus agent review to surface structural problems like coupling, error handling gaps, and performance issues.
 
+Both commands check engineering principles such as YAGNI and boundary validation, but report a finding only when the code shows a concrete consequence. Thanks to Lauren Tan’s [pstack](https://github.com/cursor/plugins/tree/main/pstack) for several of the cleanup principles.
+
 ## Installation
 
 ```sh
