@@ -730,8 +730,8 @@ function registerManager(pi: ExtensionAPI) {
         });
       }
     };
-    const watcher = continuing ?? new Watcher(manager, onNotice, onWarning, restored.saved);
-    if (continuing) continuing.rebind(onNotice, onWarning);
+    const watcher = continuing ?? new Watcher(manager, onNotice, onWarning, restored.saved, save);
+    if (continuing) continuing.rebind(onNotice, onWarning, save);
     void flush();
     active = { manager, watcher, controller, done: watcher.run(controller.signal) };
     pi.setActiveTools([...new Set([...pi.getActiveTools(), ...names])]);

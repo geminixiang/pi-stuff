@@ -505,7 +505,9 @@ test("a watcher failure reaches mgrd as an event owned by this manager, not only
   assert.ok(app.messages.some((message) => /pi-manager:/.test(message)));
 });
 
-function checkpointsFor(owner = "alpha"): { report?: { id: string } }[] {
+function checkpointsFor(
+  owner = "alpha",
+): { blockId: string; signature: string; report?: { id: string } }[] {
   const path = join(dir, "pi-manager", "checkpoints", `${owner}.jsonl`);
   return existsSync(path)
     ? readFileSync(path, "utf8")
@@ -516,7 +518,21 @@ function checkpointsFor(owner = "alpha"): { report?: { id: string } }[] {
     : [];
 }
 
-const confirmed = () => checkpointsFor().filter((checkpoint) => !checkpoint.report);
+const confirmed = () => {
+  const journal = checkpointsFor();
+  return journal.filter(
+    (checkpoint, i) =>
+      !checkpoint.report &&
+      journal
+        .slice(0, i)
+        .some(
+          (pending) =>
+            pending.report &&
+            pending.blockId === checkpoint.blockId &&
+            pending.signature === checkpoint.signature,
+        ),
+  );
+};
 
 async function mgrdDown(t: { after: (fn: () => Promise<void>) => void }) {
   const closed = new Promise((resolve) => server.close(resolve));
@@ -1441,8 +1457,9 @@ test("auto-compaction at the end of a turn (working->working(Compacting context)
   assert.match(String(data.get("content")), /reply=pi-transcript/);
 });
 
-for (const restore of [true, false]) {
-  test(`${restore ? "with a confirmed checkpoint" : "with an empty journal"}, opening and closing a dialog does not re-attach A's reply`, async (t) => {
+for (const restart of ["confirmed", "quit", "off-on"] as const) {
+  const restore = restart === "confirmed";
+  test(`${restart}: opening and closing a dialog across a watcher restart does not re-attach A's reply`, async (t) => {
     process.env.REX_BLOCK = block(50);
     store.db.exec("DELETE FROM events");
     const id = "01a00000-0000-7000-8000-000000000006";
@@ -1507,7 +1524,12 @@ for (const restore of [true, false]) {
       files.status,
       JSON.stringify(restore ? { state: "working", updated_at: "2026-12-07T00:00:00Z" } : doneA),
     );
-    const app = harness();
+    if (!restore) {
+      const view = JSON.parse(readFileSync(files.view, "utf8"));
+      view.windows = view.windows.slice(0, 1);
+      writeFileSync(files.view, JSON.stringify(view));
+    }
+    let app = harness();
     t.after(async () => {
       await app.run("off");
       delete process.env.REX_BLOCK;
@@ -1515,7 +1537,7 @@ for (const restore of [true, false]) {
     await app.start([]);
     await app.run("on alpha");
     await eventually(() =>
-      readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
+      readFileSync(files.log, "utf8").includes(`"-b","${block(restore ? 3 : 1)}","program_status"`),
     );
     if (restore) {
       atomicWrite(files.status, JSON.stringify(doneA));
@@ -1530,20 +1552,35 @@ for (const restore of [true, false]) {
       );
     } else {
       assert.deepEqual(reported("worker"), []);
-      assert.deepEqual(checkpointsFor(), []);
     }
-    writeFileSync(
-      files.event,
-      [
-        statusEvent({
-          state: "blocked",
-          kind: "auth",
-          msg: "Login dialog",
-          updated_at: "2026-12-07T00:00:40Z",
-        }),
-        statusEvent({ state: "done", updated_at: "2026-12-07T00:00:45Z" }),
-      ].join("\n"),
-    );
+    const blocked = {
+      state: "blocked",
+      kind: "auth",
+      msg: "Login dialog",
+      updated_at: "2026-12-07T00:00:40Z",
+    };
+    const closed = { state: "done", updated_at: "2026-12-07T00:00:45Z" };
+    if (restore) {
+      writeFileSync(files.event, [statusEvent(blocked), statusEvent(closed)].join("\n"));
+    } else {
+      writeFileSync(files.event, statusEvent(blocked));
+      await eventually(() => confirmed().length === 1);
+      assert.deepEqual(
+        reported("worker").map((event) => event.get("type")),
+        ["worker.blocked"],
+      );
+      atomicWrite(files.status, JSON.stringify(blocked));
+      rmSync(files.event, { force: true });
+      if (restart === "quit") {
+        await app.stop();
+        app = harness();
+        await app.start([enabled("alpha")]);
+      } else {
+        await app.run("off");
+        await app.run("on alpha");
+      }
+      writeFileSync(files.event, statusEvent(closed));
+    }
     const baseline = restore ? 1 : 0;
     await eventually(() => reported("worker").length >= baseline + 2);
     const events = reported("worker").slice(baseline);
@@ -1558,6 +1595,11 @@ for (const restore of [true, false]) {
     assert.equal(data.has("reply"), false);
     assert.doesNotMatch(String(data.get("content")), /A-only: no new run/);
     assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
+    if (!restore) {
+      const first = checkpointsFor().find((entry) => entry.blockId === block(1));
+      assert.deepEqual(first?.signature, JSON.stringify(["done", null, null, doneA.updated_at]));
+      assert.equal(first?.report, undefined);
+    }
   });
 }
 
@@ -1655,8 +1697,13 @@ for (const restore of [true, false]) {
         readFileSync(files.log, "utf8").includes(`"-b","${block(3)}","program_status"`),
       );
     } else {
+      const sig = JSON.stringify(["error", null, errA.msg, errA.updated_at]);
+      await eventually(() =>
+        checkpointsFor().some(
+          (entry) => entry.blockId === block(1) && entry.signature === sig && !entry.report,
+        ),
+      );
       assert.deepEqual(reported("worker"), []);
-      assert.deepEqual(checkpointsFor(), []);
     }
     writeFileSync(
       files.event,
