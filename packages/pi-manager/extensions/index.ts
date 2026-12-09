@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
-import { isAbsolute, resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import {
+  getAgentDir,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { Manager, Watcher, type Checkpoint, type Notice } from "./manager.ts";
 import { object } from "./replies.ts";
@@ -26,7 +31,10 @@ import { install, lockFile, restart, service, systemHost, type Host } from "./se
 import { setTimeout as wait } from "node:timers/promises";
 import { listing, panePrefix, panes, type Listed, type Pane, type Subscribed } from "./pane.ts";
 
-const checkpointKey = "pi-manager-checkpoint";
+const transfersKey = Symbol.for("pi-stuff.pi-manager.session-transfers");
+type Transfer = { name?: string; watcher?: Watcher };
+const runtime = globalThis as typeof globalThis & { [transfersKey]?: Map<string, Transfer> };
+const transfers = (runtime[transfersKey] ??= new Map());
 const maxReplyBytes = 16 * 1024;
 
 function completionReply({ state, reply }: Notice) {
@@ -60,13 +68,24 @@ function workerReport(value: unknown): Report | undefined {
   return { id, source: "worker", type, subject, owner, time, data: value.data };
 }
 
-function checkpoints(ctx: ExtensionContext) {
+function checkpointId(checkpoint: Checkpoint) {
+  return `${checkpoint.blockId}:${digest(checkpoint.signature)}`;
+}
+
+function checkpoints(path: string, owner: string) {
   const saved: Checkpoint[] = [];
   const unconfirmed = new Map<string, { report: Report; checkpoint: Checkpoint }>();
-  for (const entry of ctx.sessionManager.getEntries()) {
-    if (entry.type !== "custom" || entry.customType !== checkpointKey || !object(entry.data))
-      continue;
-    const data = entry.data;
+  let contents: string;
+  try {
+    contents = readFileSync(path, "utf8");
+  } catch (error) {
+    if (!object(error) || error.code !== "ENOENT") throw error;
+    contents = "";
+  }
+  for (const line of contents.split("\n")) {
+    if (!line.trim()) continue;
+    const data: unknown = JSON.parse(line);
+    if (!object(data)) continue;
     if (
       typeof data.blockId === "string" &&
       blockPattern.test(data.blockId) &&
@@ -81,10 +100,12 @@ function checkpoints(ctx: ExtensionContext) {
         at: data.at,
         cursor: data.cursor,
       };
-      saved.push(checkpoint);
       const report = workerReport(data.report);
-      if (report) unconfirmed.set(checkpoint.blockId, { report, checkpoint });
-      else unconfirmed.delete(checkpoint.blockId);
+      const id = checkpointId(checkpoint);
+      if (data.report !== undefined && (report?.owner !== owner || report.id !== id)) continue;
+      saved.push(checkpoint);
+      if (report) unconfirmed.set(id, { report, checkpoint });
+      else unconfirmed.delete(id);
     }
   }
   return { saved, unconfirmed: [...unconfirmed.values()] };
@@ -416,7 +437,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     }
   }
 
-  async function apply(next: string | undefined, ctx: ExtensionContext) {
+  async function apply(next: string | undefined, ctx: ExtensionContext, watcher?: Watcher) {
     await controls?.stop();
     name = next;
     ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
@@ -431,23 +452,64 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     });
     if (next && process.env.REX_BLOCK && blockPattern.test(process.env.REX_BLOCK)) {
       controls ??= registerManager(pi);
-      controls.start(ctx, new Manager(rex, next));
+      controls.start(ctx, new Manager(rex, next), watcher);
     }
     await Promise.all(stopping);
   }
 
-  pi.on("session_start", async (_event, ctx) => {
+  async function warnDuplicate(next: string, ctx: ExtensionContext) {
+    const holders = await others(next, ctx);
+    if (holders.length)
+      ctx.ui.notify(
+        `Another pane already has manager ${next} on. ${sameName(holders.length + 1, next)}`,
+        "warning",
+      );
+  }
+
+  function transferKey(file: string | undefined) {
+    const block = ownBlock();
+    if (file || block) return JSON.stringify([block, file]);
+  }
+
+  pi.on("session_start", async ({ reason }, ctx) => {
+    const key = transferKey(ctx.sessionManager.getSessionFile());
+    const transfer = reason !== "startup" && key ? transfers.get(key) : undefined;
+    if (key) transfers.delete(key);
     const entry = ctx.sessionManager
       .getEntries()
       .findLast((entry) => entry.type === "custom" && entry.customType === managerKey);
     const saved = entry?.type === "custom" ? entry.data : undefined;
-    await apply(isManagerName(saved) ? saved : undefined, ctx);
+    const inherit = transfer && (reason === "new" || reason === "fork" || !entry);
+    const next = inherit ? transfer.name : isManagerName(saved) ? saved : undefined;
+    if (inherit && (next || isManagerName(saved))) {
+      try {
+        pi.appendEntry(managerKey, next ?? false);
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        ctx.ui.notify(
+          `pi-manager: Could not save manager ${next ?? "off"} in this session: ${error.message}`,
+          "warning",
+        );
+      }
+    }
+    if (next) await warnDuplicate(next, ctx);
+    await apply(next, ctx, next === transfer?.name ? transfer?.watcher : undefined);
   });
-  pi.on("session_shutdown", async (_event, ctx) => {
+  pi.on("session_shutdown", async ({ reason, targetSessionFile }, ctx) => {
+    const current = name;
     name = undefined;
     ctx.ui.setStatus(statusKey, undefined);
     await label(undefined, ctx);
-    await controls?.stop();
+    const watcher = await controls?.stop();
+    const key = transferKey(
+      reason === "reload" || reason === "quit"
+        ? ctx.sessionManager.getSessionFile()
+        : targetSessionFile,
+    );
+    if (key) {
+      if (reason === "quit") transfers.delete(key);
+      else transfers.set(key, { name: current, watcher });
+    }
   });
   pi.registerCommand("manager", {
     description:
@@ -497,14 +559,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
           );
       } else if (action) {
         const next = action === "on" ? (requested ?? name) : undefined;
-        if (next && name !== next) {
-          const holders = await others(next, ctx);
-          if (holders.length)
-            ctx.ui.notify(
-              `Another pane already has manager ${next} on. ${sameName(holders.length + 1, next)}`,
-              "warning",
-            );
-        }
+        if (next && name !== next) await warnDuplicate(next, ctx);
         if (name !== next) {
           pi.appendEntry(managerKey, next ?? false);
           await apply(next, ctx);
@@ -526,7 +581,9 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
 }
 
 function registerManager(pi: ExtensionAPI) {
-  let active: { manager: Manager; controller: AbortController; done: Promise<void> } | undefined;
+  let active:
+    | { manager: Manager; watcher: Watcher; controller: AbortController; done: Promise<void> }
+    | undefined;
   let pending = Promise.resolve();
   const names = ["worker_new", "worker_list", "worker_send", "worker_close", "worker_reply"];
   function requireActive() {
@@ -566,7 +623,7 @@ function registerManager(pi: ExtensionAPI) {
     const statusLabel = state === "done" ? "turn ended (outcome unverified)" : state;
     const content = `Worker ${worker.n} ${worker.label}: ${statusLabel}${blocked}${worker.taskId ? ` · task ${worker.taskId}` : ""}${summary ? ` · ${summary}` : ""} · reply=${reply.source}${completion?.truncated ? " (truncated; worker_reply reads the worker's latest reply)" : ""}`;
     return {
-      id: `${checkpoint.blockId}:${digest(checkpoint.signature)}`,
+      id: checkpointId(checkpoint),
       source: "worker",
       type: `worker.${state}`,
       subject: `worker/${owner}/${worker.n}`,
@@ -576,13 +633,35 @@ function registerManager(pi: ExtensionAPI) {
     };
   }
 
-  function start(ctx: ExtensionContext, manager: Manager) {
+  function start(ctx: ExtensionContext, manager: Manager, continuing?: Watcher) {
     if (active) return;
+    const directory = join(getAgentDir(), "pi-manager", "checkpoints");
+    const path = join(directory, `${manager.owner}.jsonl`);
+    let restored: ReturnType<typeof checkpoints>;
+    try {
+      restored = checkpoints(path, manager.owner);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      ctx.ui.notify(
+        `pi-manager: Could not read worker checkpoints for ${manager.owner}: ${error.message}`,
+        "warning",
+      );
+      return;
+    }
+    function save(checkpoint: Checkpoint, report?: Report) {
+      mkdirSync(directory, { recursive: true, mode: 0o700 });
+      appendFileSync(path, `${JSON.stringify({ ...checkpoint, report })}\n`, { mode: 0o600 });
+    }
     const controller = new AbortController();
     const outbox: { report: Report; checkpoint?: Checkpoint }[] = [];
     let flushing = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     controller.signal.addEventListener("abort", () => clearTimeout(retry), { once: true });
+    function retryFlush() {
+      clearTimeout(retry);
+      retry = setTimeout(() => void flush(), retryMs);
+      retry.unref();
+    }
     async function flush() {
       if (flushing) return;
       flushing = true;
@@ -597,10 +676,21 @@ function registerManager(pi: ExtensionAPI) {
           }
           if (controller.signal.aborted) return;
           if (result === undefined || result === "refused") {
-            clearTimeout(retry);
-            retry = setTimeout(() => void flush(), retryMs);
-            retry.unref();
+            retryFlush();
             return;
+          }
+          if (next.checkpoint) {
+            try {
+              save(next.checkpoint);
+            } catch (error) {
+              if (!(error instanceof Error)) throw error;
+              ctx.ui.notify(
+                `pi-manager: Could not confirm worker checkpoint for ${manager.owner}: ${error.message}`,
+                "warning",
+              );
+              retryFlush();
+              return;
+            }
           }
           outbox.shift();
           if (result === "rejected")
@@ -608,48 +698,42 @@ function registerManager(pi: ExtensionAPI) {
               `pi-manager: mgrd rejected ${next.report.type} for ${next.report.subject} (${next.report.id}); it is not retried`,
               "warning",
             );
-          if (next.checkpoint) pi.appendEntry(checkpointKey, next.checkpoint);
         }
       } finally {
         flushing = false;
       }
     }
     function send(report: Report, checkpoint?: Checkpoint) {
-      if (checkpoint) pi.appendEntry(checkpointKey, { ...checkpoint, report });
+      if (checkpoint) save(checkpoint, report);
       outbox.push({ report, checkpoint });
       void flush();
     }
-    const restored = checkpoints(ctx);
     outbox.push(...restored.unconfirmed);
     let lastWarning: string | undefined;
-    const watcher = new Watcher(
-      manager,
-      (notice) => {
-        if (!controller.signal.aborted) {
-          lastWarning = undefined;
-          send(report(manager.owner, notice), notice.checkpoint);
-        }
-      },
-      (error) => {
-        const warning = `${watcher.connectedAt ?? "never"}\n${error}`;
-        if (lastWarning !== warning && !controller.signal.aborted) {
-          lastWarning = warning;
-          ctx.ui.notify(`pi-manager: ${error}`, "warning");
-          send({
-            id: `watcher:${watcher.connectedAt ?? "never"}:${digest(`${manager.owner}\n${error}`)}`,
-            source: "worker",
-            type: "worker.watcher.failed",
-            subject: `worker/${manager.owner}`,
-            owner: manager.owner,
-            time: new Date().toISOString(),
-            data: { content: `Worker watcher error: ${error}` },
-          });
-        }
-      },
-      restored.saved,
-    );
+    const onNotice = (notice: Notice) => {
+      lastWarning = undefined;
+      send(report(manager.owner, notice), notice.checkpoint);
+    };
+    const onWarning = (error: string) => {
+      const warning = `${watcher.connectedAt ?? "never"}\n${error}`;
+      if (lastWarning !== warning && !controller.signal.aborted) {
+        lastWarning = warning;
+        ctx.ui.notify(`pi-manager: ${error}`, "warning");
+        send({
+          id: `watcher:${watcher.connectedAt ?? "never"}:${digest(`${manager.owner}\n${error}`)}`,
+          source: "worker",
+          type: "worker.watcher.failed",
+          subject: `worker/${manager.owner}`,
+          owner: manager.owner,
+          time: new Date().toISOString(),
+          data: { content: `Worker watcher error: ${error}` },
+        });
+      }
+    };
+    const watcher = continuing ?? new Watcher(manager, onNotice, onWarning, restored.saved, save);
+    if (continuing) continuing.rebind(onNotice, onWarning, save);
     void flush();
-    active = { manager, controller, done: watcher.run(controller.signal) };
+    active = { manager, watcher, controller, done: watcher.run(controller.signal) };
     pi.setActiveTools([...new Set([...pi.getActiveTools(), ...names])]);
   }
 
@@ -660,6 +744,7 @@ function registerManager(pi: ExtensionAPI) {
     previous.controller.abort();
     pi.setActiveTools(pi.getActiveTools().filter((name) => !names.includes(name)));
     await Promise.all([previous.done, pending]);
+    return previous.watcher;
   }
 
   pi.registerTool({

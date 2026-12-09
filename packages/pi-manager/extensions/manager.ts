@@ -266,16 +266,30 @@ export class Watcher {
     private emit: (notice: Notice) => void,
     private warn: (msg: string) => void,
     checkpoints: Checkpoint[] = [],
+    private saveBaseline: (checkpoint: Checkpoint) => void = () => {},
   ) {
     for (const entry of checkpoints) {
-      this.saved.set(entry.blockId, entry);
-      if (entry.cursor) this.cursors.set(entry.blockId, entry.cursor);
+      const previous = this.saved.get(entry.blockId);
+      if (!previous || previous.at <= entry.at) {
+        this.saved.set(entry.blockId, entry);
+        if (entry.cursor) this.cursors.set(entry.blockId, entry.cursor);
+      }
       const at = terminalAt(entry.signature);
       if (at !== undefined) {
         const prev = this.turnSince.get(entry.blockId);
         if (prev === undefined || at + 1 > prev) this.turnSince.set(entry.blockId, at + 1);
       }
     }
+  }
+
+  rebind(
+    emit: (notice: Notice) => void,
+    warn: (msg: string) => void,
+    saveBaseline: (checkpoint: Checkpoint) => void,
+  ) {
+    this.emit = emit;
+    this.warn = warn;
+    this.saveBaseline = saveBaseline;
   }
 
   private add(fn: () => Promise<void>) {
@@ -306,15 +320,13 @@ export class Watcher {
       const exit = status ? undefined : await this.manager.rex.exit(block);
       const previous = this.statuses.get(block);
       const saved = this.saved.get(block);
+      const baseline =
+        !previous && !saved && status && (status.state === "done" || status.state === "error")
+          ? status
+          : undefined;
       if (status && (previous || saved || status.state === "blocked"))
         await this.transition(block, status);
-      else if (status) {
-        this.statuses.set(block, status);
-        if (!this.turnSince.has(block) && (status.state === "done" || status.state === "error")) {
-          const at = Date.parse(status.updated_at);
-          if (Number.isFinite(at)) this.turnSince.set(block, at + 1);
-        }
-      }
+      else if (status && !baseline) this.statuses.set(block, status);
       if (exit !== undefined) {
         if (previous && !this.exited.has(block)) await this.exit(block, exit);
         else this.exited.add(block);
@@ -327,6 +339,19 @@ export class Watcher {
       ) {
         const last = (await journalNames(this.manager.journal(tab))).at(-1);
         if (last) this.cursors.set(block, last);
+      }
+      if (baseline) {
+        const checkpoint = {
+          blockId: block,
+          signature: signature(baseline),
+          at: Date.now(),
+          cursor: this.cursors.get(block),
+        };
+        this.saveBaseline(checkpoint);
+        this.saved.set(block, checkpoint);
+        this.statuses.set(block, baseline);
+        const at = Date.parse(baseline.updated_at);
+        if (Number.isFinite(at) && !this.turnSince.has(block)) this.turnSince.set(block, at + 1);
       }
     }
   }
