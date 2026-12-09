@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import { appendFileSync, readFileSync } from "node:fs";
 import eventloop from "../../packages/pi-eventloop/extensions/index.ts";
 import { EventEmitter, once } from "node:events";
-import { Clock, replayName } from "./replay.mjs";
+import { Clock, replayName } from "./replay.ts";
 
 export default function fixture(pi: ExtensionAPI) {
   const clock = new Clock();

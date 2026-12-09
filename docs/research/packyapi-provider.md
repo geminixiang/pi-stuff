@@ -80,7 +80,7 @@ pi --provider packyapi --model gpt-5.5 --print "Reply with exactly: ok"
 Then run native web search from a Pi session whose active provider is PackyAPI, or explicitly override it for diagnosis:
 
 ```bash
-node skills/native-web-search/search.mjs \
+node skills/native-web-search/search.js \
   "What is the latest Node.js LTS release?" \
   --purpose "verify PackyAPI web search" \
   --provider packyapi \

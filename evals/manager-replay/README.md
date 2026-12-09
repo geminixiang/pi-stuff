@@ -4,4 +4,4 @@ Replay drives the real Pi event loop with synthetic events and virtual time. Eac
 
 Use a configured CLIProxyAPI provider. The runner loads only that provider and the replay fixture, which turns manager mode on for the event loop itself; pi-manager is not loaded, because `/manager on` would contact the running mgrd and could install or restart its service. A separate replay subscription backed by an in-memory store exercises delivery without contacting the running mgrd or consuming its events. The virtual clock advances between event groups after the previous group settles; model latency is not simulated. This measures the decisions and end-to-end delivery in these scenarios, not latency or the behavior of external systems.
 
-`node evals/manager-replay/run.mjs --model cliproxyapi/gpt-6.2-sol:low --model cliproxyapi/gpt-6-luna:low --runs 3`
+`node evals/manager-replay/run.ts --model cliproxyapi/gpt-6.2-sol:low --model cliproxyapi/gpt-6-luna:low --runs 3`

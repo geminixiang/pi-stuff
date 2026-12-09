@@ -15,18 +15,18 @@ Run the bundled script with a focused query and explain why the result is needed
 
 ```bash
 cd "<native-web-search skill directory shown by Pi>" && \
-  node search.mjs "<what to search>" --purpose "<why you need this>"
+  node search.js "<what to search>" --purpose "<why you need this>"
 ```
 
-Do not run `node search.mjs` from the project root.
+Do not run `node search.js` from the project root.
 
 Examples:
 
 ```bash
 cd "<native-web-search skill directory shown by Pi>" && \
-  node search.mjs "latest Python release" --purpose "update dependency notes"
+  node search.js "latest Python release" --purpose "update dependency notes"
 cd "<native-web-search skill directory shown by Pi>" && \
-  node search.mjs "Vite 7 breaking changes" --purpose "prepare a migration checklist"
+  node search.js "Vite 7 breaking changes" --purpose "prepare a migration checklist"
 ```
 
 Optional flags:

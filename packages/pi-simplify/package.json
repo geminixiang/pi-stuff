@@ -12,6 +12,7 @@
     "url": "https://github.com/geminixiang/pi-stuff.git",
     "directory": "packages/pi-simplify"
   },
+  "type": "module",
   "main": "index.ts",
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.0.4",

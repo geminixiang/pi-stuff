@@ -17,7 +17,7 @@
     "directory": "packages/pi-rex-snap"
   },
   "bin": {
-    "rex-snap": "bin/rex-snap.mjs"
+    "rex-snap": "bin/rex-snap.js"
   },
   "files": [
     "bin",
