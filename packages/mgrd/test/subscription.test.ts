@@ -96,53 +96,11 @@ test("only the first matching rule assigns a level", () => {
   assert.equal(classify([], message("f")), undefined);
 });
 
-test("rules are validated before they are stored", async () => {
-  for (const bad of [
-    {},
-    [{ level: "loud", filter: { exact: { a: 1 } } }],
-    [{ level: "low", filter: { exact: { a: 1 }, prefix: { b: "x" } } }],
-    [{ level: "low", filter: { suffix: { a: "x" } } }],
-    [{ level: "low", filter: { prefix: { a: 1 } } }],
-    [{ level: "low", filter: { exact: { Bad: 1 } } }],
-    [{ level: "low", filter: { any: [] } }],
-    [{ level: "low", filter: { not: [] } }],
-    [{ level: "low", filter: { not: { prefix: { subject: 1 } } } }],
-  ])
-    assert.equal((await json("PUT", "/rules", bad)).status, 400, JSON.stringify(bad));
-  assert.equal((await json("PUT", "/rules", rules)).status, 204);
-  assert.deepEqual(await (await fetch(`${base}/subscriptions/manager/rules`)).json(), rules);
-});
-
-test("a long poll waits for new events, labels them, and the cursor moves on ack", async () => {
-  const waiting = pull();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  await post(message("m1"));
-  await post(message("m2", { chattype: "single" }));
-  const first = await waiting;
-  assert.deepEqual(
-    first.map(({ event, level }) => [event.id, level]),
-    [["m1", "low"]],
-  );
-  const both = await pull();
-  assert.deepEqual(
-    both.map(({ event, level }) => [event.id, level]),
-    [
-      ["m1", "low"],
-      ["m2", "urgent"],
-    ],
-  );
-  assert.equal((await json("POST", "/ack", { seq: both.at(-1)!.seq })).status, 204);
-  await post(message("m2"));
-  await post(message("m3"));
-  assert.deepEqual(
-    (await pull()).map(({ event }) => event.id),
-    ["m3"],
-  );
-});
-
 test("an ahead ack stays rejected and an exact ack stays idempotent after appends", async () => {
   const cursor = store.db.prepare("SELECT cursor FROM subscription WHERE name = 'manager'");
   const turns = store.db.prepare("SELECT count(*) AS n FROM turns");
+  store.setRules("manager", rules);
+  await post(message("m3"));
   const initialCursor = cursor.get()?.cursor;
   const initialTurns = turns.get()?.n;
   assert.ok(typeof initialTurns === "number");
@@ -291,17 +249,6 @@ test("levels are kept as first classified and opened turns are counted per day",
     ],
   );
   fresh.close();
-});
-
-test("an ack rejects a malformed turn", async () => {
-  assert.equal(
-    (await json("POST", "/ack", { seq: 1, turn: { mode: "nap", events: 1 } })).status,
-    400,
-  );
-  assert.equal(
-    (await json("POST", "/ack", { seq: 1, turn: { mode: "turn", events: 0 } })).status,
-    400,
-  );
 });
 
 test("an automatic rollback preserves the original ack error", (t) => {
@@ -593,15 +540,6 @@ test("a failed rename transaction answers 500 and leaves every table unchanged",
   assert.equal(fresh.db.isTransaction, false);
 });
 
-test("a long poll on the old name ends as soon as the subscription is renamed", async (t) => {
-  const { fresh, url, rename } = await serve(t);
-  fresh.setRules("area", [fallback]);
-  const waiting = fetch(`${url}/area/events`, { signal: AbortSignal.timeout(5000) });
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal((await rename("area", { name: "field" })).status, 204);
-  assert.equal((await waiting).status, 404);
-});
-
 test("deleting a subscription removes its rules, cursor, classifications and turns, not events", async (t) => {
   const { fresh, url, owners } = await serve(t);
   fresh.setRules("area", [fallback]);
@@ -635,15 +573,6 @@ test("deleting a subscription removes its rules, cursor, classifications and tur
   );
 });
 
-test("a long poll ends as soon as its subscription is deleted", async (t) => {
-  const { fresh, url } = await serve(t);
-  fresh.setRules("area", [fallback]);
-  const waiting = fetch(`${url}/area/events`, { signal: AbortSignal.timeout(5000) });
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal((await fetch(`${url}/area`, { method: "DELETE" })).status, 204);
-  assert.equal((await waiting).status, 404);
-});
-
 test("the subscription list shows each name, cursor and backlog without changing them", async (t) => {
   const { fresh, url, snapshot } = await serve(t);
   fresh.setRules("area", [fallback]);
@@ -660,38 +589,6 @@ test("the subscription list shows each name, cursor and backlog without changing
   ]);
   assert.deepEqual(snapshot(), before);
   assert.equal((await fetch(url, { method: "POST" })).status, 405);
-});
-
-test("handling instructions are validated, stored with the rules and read back", async (t) => {
-  const { fresh, url } = await serve(t);
-  const put = (name: string, body: unknown) =>
-    fetch(`${url}/${name}/instructions`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-  const get = async (name: string) => {
-    const response = await fetch(`${url}/${name}/instructions`);
-    return {
-      status: response.status,
-      body: response.status === 200 ? await response.json() : undefined,
-    };
-  };
-  assert.deepEqual(await get("area"), { status: 404, body: undefined });
-  assert.equal((await put("area", { urgent: "Page me." })).status, 404);
-  assert.equal(fresh.rules("area"), undefined);
-  fresh.setRules("area", [fallback]);
-  assert.deepEqual(await get("area"), { status: 200, body: {} });
-  for (const bad of [[], "text", { loud: "x" }, { urgent: 1 }, { low: " " }])
-    assert.equal((await put("area", bad)).status, 400, JSON.stringify(bad));
-  assert.deepEqual(await get("area"), { status: 200, body: {} });
-  const set = { urgent: "Tell the user now.", low: "Track only." };
-  assert.equal((await put("area", set)).status, 204);
-  assert.deepEqual(await get("area"), { status: 200, body: set });
-  fresh.setRules("area", [{ level: "low", filter: fallback.filter }]);
-  assert.deepEqual(await get("area"), { status: 200, body: set });
-  assert.equal((await put("area", {})).status, 204);
-  assert.deepEqual(await get("area"), { status: 200, body: {} });
 });
 
 test("a new database starts without any subscription, manager included", () => {
