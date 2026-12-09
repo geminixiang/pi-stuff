@@ -57,9 +57,17 @@ test("stores model defaults only for existing subscriptions", async () => {
       body: JSON.stringify(value),
     });
   assert.equal(await (await fetch(path)).json(), null);
-  assert.equal((await put("invalid")).status, 400);
-  assert.equal((await put("provider/model:medium")).status, 204);
-  assert.equal(await (await fetch(path)).json(), "provider/model:medium");
+  for (const invalid of ["", "  ", "model\nname", "x".repeat(513)])
+    assert.equal((await put(invalid)).status, 400);
+  for (const model of [
+    "opaque-model",
+    "openrouter/~openai/gpt-sol-latest",
+    "openrouter/google/gemma:free",
+    "openrouter/openai/gpt:batch:medium",
+  ]) {
+    assert.equal((await put(model)).status, 204);
+    assert.equal(await (await fetch(path)).json(), model);
+  }
 });
 
 test("stores a structured event once per source and id", async () => {

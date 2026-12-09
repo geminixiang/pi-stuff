@@ -10,7 +10,6 @@ const maxBytes = 1 << 20;
 const constraintFailed = 19;
 const subscriptionPath =
   /^\/subscriptions\/([^/]+)\/(events|ack|rules|instructions|rename|worker-model)$/;
-const piModel = /^[\w.-]+\/[\w./-]+(?::(?:off|minimal|low|medium|high|xhigh|max))?$/;
 const subscriptionResource = /^\/subscriptions\/([^/]+)$/;
 
 function sqliteError(error: unknown): error is Error & { code: "ERR_SQLITE_ERROR" } {
@@ -148,8 +147,17 @@ async function handle(store: Store, request: IncomingMessage, response: ServerRe
   if (route === "PUT worker-model") {
     const parsed = await body(request, response, "application/json");
     if (!parsed) return;
-    if (typeof parsed.value !== "string" || !piModel.test(parsed.value))
-      return reply(response, 400, "expected a Pi provider/model[:thinking]");
+    if (
+      typeof parsed.value !== "string" ||
+      !parsed.value.trim() ||
+      parsed.value.length > 512 ||
+      /\p{Cc}/u.test(parsed.value)
+    )
+      return reply(
+        response,
+        400,
+        "expected a nonempty model string of at most 512 characters without controls",
+      );
     return reply(response, store.setWorkerModel(name, parsed.value) ? 204 : 404);
   }
   if (route === "GET events") return pull(store, name, response);

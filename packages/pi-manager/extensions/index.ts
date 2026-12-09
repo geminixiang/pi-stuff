@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseWorkerModel, workerModelCommand, workerModelName } from "./model.ts";
+import { ModelRequests, resolveWorkerModel, watchWorkerModel } from "./model.ts";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -235,10 +235,7 @@ const ownRules = (owner: string) => [
 export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   const rex = new Rex("worker");
   let name: string | undefined;
-  pi.registerCommand(workerModelName, {
-    description: "Apply a manager's exact model selection in this worker",
-    handler: async (args, ctx) => workerModelCommand(args, ctx, pi, name !== undefined),
-  });
+  let modelWatcher: ReturnType<typeof watchWorkerModel> | undefined;
   let controls: ReturnType<typeof registerManager> | undefined;
   let pane: { block: string; rex: Rex; original: string } | undefined;
 
@@ -443,6 +440,8 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   }
 
   async function apply(next: string | undefined, ctx: ExtensionContext, watcher?: Watcher) {
+    modelWatcher?.close();
+    modelWatcher = undefined;
     await controls?.stop();
     name = next;
     ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
@@ -460,6 +459,22 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       controls.start(ctx, new Manager(rex, next), watcher);
     }
     await Promise.all(stopping);
+    const block = ownBlock();
+    if (!next && block) {
+      try {
+        modelWatcher = watchWorkerModel(
+          new ModelRequests(getAgentDir(), block),
+          pi,
+          ctx,
+          async (owner, n) => {
+            const matches = tabs(await rex.snapshot(), owner).filter((item) => item.n === n);
+            return matches.length === 1 && matches[0].blockId === block && matches[0].kind === "pi";
+          },
+        );
+      } catch (error) {
+        ctx.ui.notify(`Could not watch worker model requests: ${String(error)}`, "warning");
+      }
+    }
   }
 
   async function warnDuplicate(next: string, ctx: ExtensionContext) {
@@ -500,7 +515,10 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     if (next) await warnDuplicate(next, ctx);
     await apply(next, ctx, next === transfer?.name ? transfer?.watcher : undefined);
   });
+  pi.on("agent_settled", async () => modelWatcher?.drain());
   pi.on("session_shutdown", async ({ reason, targetSessionFile }, ctx) => {
+    modelWatcher?.close();
+    modelWatcher = undefined;
     const current = name;
     name = undefined;
     ctx.ui.setStatus(statusKey, undefined);
@@ -616,8 +634,6 @@ function registerManager(pi: ExtensionAPI) {
 
   const modelPath = (manager: Manager) =>
     `/subscriptions/${encodeURIComponent(manager.owner)}/worker-model`;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let generation = 0;
 
   async function get(path: string) {
     const response = await http("GET", path, AbortSignal.timeout(5000));
@@ -643,59 +659,38 @@ function registerManager(pi: ExtensionAPI) {
     );
   }
 
-  const waiting = new Map<string, number>();
-  async function switches(manager: Manager, model: string, ctx: ExtensionContext, request: number) {
-    const current = active;
-    if (!current || current.manager !== manager || request !== generation) return;
-    const workers = await manager.list();
-    for (const [block, n] of waiting) {
-      if (active !== current) return;
-      const worker = workers.find(
-        (entry) => entry.blockId === block && entry.n === n && entry.kind === "pi",
-      );
-      if (!worker) {
-        waiting.delete(block);
-        continue;
-      }
-      if (!["idle", "done", "error"].includes(worker.state)) continue;
-      try {
-        const confirmation = await manager.setWorkerModel(
-          n,
-          block,
-          model,
-          current.controller.signal,
-        );
-        if (confirmation !== "worker_busy") waiting.delete(block);
-      } catch (error) {
-        waiting.delete(block);
-        ctx.ui.notify(`Worker ${n}: ${String(error)}`, "warning");
-      }
-    }
-    if (active !== current || !waiting.size) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      void mutate((manager) => switches(manager, model, ctx, request)).catch((error: unknown) => {
-        if (active === current) ctx.ui.notify(String(error), "warning");
-      });
-    }, 1000);
-    timer.unref();
-  }
-
   function model(requested: string | undefined, ctx: ExtensionContext) {
     return mutate(async (manager) => {
       if (requested !== undefined) {
-        if (!parseWorkerModel(requested)) throw new Error("Expected provider/model[:thinking]");
+        await resolveWorkerModel(requested, ctx.modelRegistry);
+        const workers = await manager.list();
         await put(modelPath(manager), requested);
-        clearTimeout(timer);
-        waiting.clear();
-        for (const worker of await manager.list())
-          if (worker.kind === "pi") waiting.set(worker.blockId, worker.n);
-        await switches(manager, requested, ctx, ++generation);
+        for (const worker of workers) {
+          if (worker.kind === "pi")
+            new ModelRequests(getAgentDir(), worker.blockId).submit(
+              manager.owner,
+              worker.n,
+              requested,
+            );
+        }
       }
+      const workers = await listWorkers(manager);
       return {
         model: await get(modelPath(manager)),
-        workers: await listWorkers(manager),
-        waiting: [...waiting.values()],
+        workers: workers.map((worker) => {
+          if (worker.kind !== "pi") return worker;
+          const box = new ModelRequests(getAgentDir(), worker.blockId);
+          const request = box.request();
+          const result =
+            request?.owner === manager.owner && request.n === worker.n
+              ? box.result(request.id)
+              : undefined;
+          return {
+            ...worker,
+            application: result?.error ? "rejected" : result ? "applied" : "not applied",
+            result,
+          };
+        }),
       };
     });
   }
@@ -837,10 +832,6 @@ function registerManager(pi: ExtensionAPI) {
   async function stop() {
     const previous = active;
     active = undefined;
-    generation++;
-    clearTimeout(timer);
-    timer = undefined;
-    waiting.clear();
     if (!previous) return;
     previous.controller.abort();
     pi.setActiveTools(pi.getActiveTools().filter((name) => !names.includes(name)));
@@ -864,11 +855,12 @@ function registerManager(pi: ExtensionAPI) {
       const cwd = isAbsolute(args.cwd) ? args.cwd : resolve(ctx.cwd, args.cwd);
       return mutate(async (manager) => {
         signal?.throwIfAborted();
-        if (args.model !== undefined && (args.kind !== "pi" || !parseWorkerModel(args.model)))
-          throw new Error("model requires a Pi provider/model[:thinking]");
+        if (args.model !== undefined && args.kind !== "pi")
+          throw new Error("model is only supported for Pi workers");
         const configured =
           args.kind === "pi" && args.model === undefined ? await get(modelPath(manager)) : null;
         const model = args.model ?? (typeof configured === "string" ? configured : undefined);
+        if (model !== undefined) await resolveWorkerModel(model, ctx.modelRegistry);
         const worker = await manager.create({ ...args, cwd, model });
         return result({ ...worker, owner: manager.owner });
       });

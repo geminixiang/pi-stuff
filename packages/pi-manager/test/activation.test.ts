@@ -23,6 +23,7 @@ import { dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { codeIdentity } from "../../mgrd/src/code.ts";
 import { createIngress } from "../../mgrd/src/ingress.ts";
+import { ModelRequests } from "../extensions/model.ts";
 import { openStore } from "../../mgrd/src/store.ts";
 import { Rex, tag, type View } from "../extensions/rex.ts";
 import type { Host } from "../extensions/service.ts";
@@ -78,7 +79,6 @@ const files = {
   event: join(dir, "event.json"),
   drop: join(dir, "drop"),
   resume: join(dir, "resume.json"),
-  receipt: join(dir, "receipt.txt"),
 };
 const atomicWrite = (file: string, content: string) => {
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
@@ -89,7 +89,7 @@ const atomicWrite = (file: string, content: string) => {
 writeFileSync(
   join(dir, "rex"),
   `#!/usr/bin/env node
-const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 const log = () => appendFileSync(${JSON.stringify(files.log)}, JSON.stringify(args) + "\\n");
 const refused = existsSync(${JSON.stringify(files.refuse)}) ? readFileSync(${JSON.stringify(files.refuse)}, "utf8") : "";
@@ -123,14 +123,6 @@ if (args.includes("session.view")) {
   log();
   const resume = ${JSON.stringify(files.resume)};
   process.stdout.write(existsSync(resume) ? readFileSync(resume) : JSON.stringify({ records: [] }));
-} else if (args.includes("write")) {
-  const { data } = JSON.parse(readFileSync(0, "utf8"));
-  const receipt = / ([0-9a-f]{8})/.exec(data)?.[1];
-  if (receipt) writeFileSync(${JSON.stringify(files.receipt)}, "pm:" + receipt + ":ok");
-  log();
-  process.stdout.write(JSON.stringify({ bytes_written: Buffer.byteLength(data) }));
-} else if (args.includes("capture") && existsSync(${JSON.stringify(files.receipt)})) {
-  process.stdout.write(readFileSync(${JSON.stringify(files.receipt)}));
 } else if (args.includes("format")) {
   log();
   process.stdout.write(JSON.stringify({ content: "worker output" }));
@@ -193,7 +185,7 @@ beforeEach(() => {
   rmSync(files.event, { force: true });
   rmSync(files.drop, { force: true });
   rmSync(files.resume, { force: true });
-  rmSync(files.receipt, { force: true });
+  rmSync(join(dir, "pi-manager", "model-requests"), { force: true, recursive: true });
   rmSync(join(dir, "view-manager.json"), { force: true });
   writeFileSync(files.sessions, JSON.stringify({ sessions: [{ session_id: "worker" }] }));
 });
@@ -256,6 +248,15 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
   let entries: Entry[] = [];
   const ctx = {
     hasUI: false,
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    modelRegistry: {
+      find: (provider: string, id: string) =>
+        provider === "provider" && ["available:free", "no-auth"].includes(id)
+          ? { provider, id }
+          : undefined,
+      getApiKeyAndHeaders: async ({ id }: { id: string }) => ({ ok: id !== "no-auth" }),
+    },
     sessionManager: { getEntries: () => entries, getSessionFile: () => sessionFile },
     ui: {
       select: async (_title: string, _options: string[]): Promise<string | undefined> => undefined,
@@ -279,8 +280,8 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
       getFlag: () => undefined,
       registerTool: ({ name }: { name: string }) => tools.push(name),
       registerCommand(name: string, spec: { handler: typeof command }) {
-        if (name === "manager") command = spec.handler;
-        else assert.equal(name, "worker-model");
+        assert.equal(name, "manager");
+        command = spec.handler;
       },
       appendEntry: (customType: string, data: unknown) => {
         if (appendError) throw appendError;
@@ -492,86 +493,34 @@ async function eventually(check: () => boolean, timeout = 5000) {
   }
 }
 
-test("manager model sends to a fresh worker, rereads manual switches and drops transferred workers", async (t) => {
+test("model defaults are validated and a worker without the watcher only gets a file", async (t) => {
   process.env.REX_BLOCK = block(50);
   const app = harness();
   t.after(async () => {
     await app.run("off");
     delete process.env.REX_BLOCK;
   });
-  store.db.exec("DELETE FROM events");
-  const at = (offset: number) => new Date(1700000000000 + offset).toISOString();
-  atomicWrite(files.status, JSON.stringify({ state: "idle", updated_at: at(0) }));
+  atomicWrite(
+    files.status,
+    JSON.stringify({ state: "idle", updated_at: new Date().toISOString() }),
+  );
   await app.start([]);
   await app.run("on alpha");
-  await app.run("model provider/wanted");
-  assert.equal(store.workerModel("alpha"), "provider/wanted");
-  const writes = () => calls().filter((args) => args.includes("write"));
-  assert.equal(writes().length, 1);
-  assert.match(app.messages.at(-1)!, /"model": "unknown"/);
-  const id = "00000000-0000-4000-8000-000000000012";
-  const sessionDir = mkdtempSync(join(dir, "worker-session-"));
-  atomicWrite(
-    join(sessionDir, `1_${id}.jsonl`),
-    [
-      { type: "session", id },
-      { type: "model_change", provider: "provider", modelId: "wanted" },
-      { type: "model_change", provider: "provider", modelId: "manual" },
-    ]
-      .map((entry) => JSON.stringify(entry))
-      .join("\n"),
+  await app.run("model provider/available:free");
+  assert.equal(store.workerModel("alpha"), "provider/available:free");
+  assert.match(app.messages.at(-1)!, /"application": "not applied"/);
+  const box = new ModelRequests(dir, block(1));
+  const request = box.request();
+  assert.equal(request?.model, "provider/available:free");
+  assert.equal(box.result(), undefined);
+  assert.equal(
+    calls().filter((args) => args.includes("write") || args.includes("send-key")).length,
+    0,
   );
-  atomicWrite(
-    files.resume,
-    JSON.stringify({
-      records: [
-        {
-          command: ["pi", "--session", id, "--session-dir", sessionDir],
-          owner: { pid: 1, name: "pi" },
-          reported_at: at(0),
-        },
-      ],
-    }),
-  );
-  await app.run("model");
-  assert.match(app.messages.at(-1)!, /provider\/manual/);
-  await app.run("model provider/wanted");
-  assert.equal(writes().length, 2);
-  const event = (state: string, offset: number) =>
-    JSON.stringify({
-      type: "session_event",
-      payload: {
-        event: {
-          type: "block_event",
-          payload: {
-            block_id: block(1),
-            name: "program_status_changed",
-            payload: { id: "", record: { state, updated_at: at(offset) } },
-          },
-        },
-      },
-    });
-  atomicWrite(files.event, [event("working", 1), event("done", 2)].join("\n"));
-  await eventually(() =>
-    reported("worker").some(
-      (item) => item.get("type") === "worker.done" && item.get("subject") === "worker/alpha/1",
-    ),
-  );
-  atomicWrite(files.status, JSON.stringify({ state: "working", updated_at: at(3) }));
-  await app.run("model provider/next");
-  assert.match(app.messages.at(-1)!, /"waiting": \[\s*1/);
-  const view = JSON.parse(readFileSync(files.view, "utf8"));
-  view.windows[0].layers[0].blocks[0].label = tag("other", 1, "pi", 5);
-  atomicWrite(files.view, JSON.stringify(view));
-  atomicWrite(files.status, JSON.stringify({ state: "idle", updated_at: at(4) }));
-  const views = calls().filter((args) => args.includes("session.view")).length;
-  await eventually(
-    () => calls().filter((args) => args.includes("session.view")).length > views,
-    8000,
-  );
-  await app.run("model");
-  assert.match(app.messages.at(-1)!, /"waiting": \[\]/);
-  assert.equal(writes().length, 2);
+  await assert.rejects(app.run("model provider/mistyped"), /Unknown/);
+  await assert.rejects(app.run("model provider/no-auth"), /authentication/);
+  assert.equal(store.workerModel("alpha"), "provider/available:free");
+  assert.deepEqual(box.request(), request);
 });
 
 test("a watcher failure reaches mgrd as an event owned by this manager, not only a UI notice", async (t) => {

@@ -156,44 +156,6 @@ test("creation checks tab numbers already used anywhere in the worker session", 
   );
 });
 
-test("an idle Pi worker without a resume record confirms an in-process model command", async (t) => {
-  const commands: string[] = [];
-  class ModelRex extends Scratch {
-    override async write(_block: string, command: string) {
-      commands.push(command);
-    }
-    override async screen() {
-      const id = commands.at(-1)?.match(/ ([0-9a-f]{8})\x1b/)?.[1];
-      return id ? `pm:${id}:ok Switched model` : "";
-    }
-  }
-  const rex = new ModelRex();
-  rex.view.windows[0] = window(a, "1 mine", tag(owner, 1, "pi"));
-  rex.states.set(a, record("idle", 1));
-  const manager = new Manager(rex, owner, await temp(t));
-  const controller = new AbortController();
-  assert.equal(await manager.actualModel(a), "unknown");
-  assert.equal(
-    await manager.setWorkerModel(1, a, "provider/model", controller.signal),
-    "model_applied",
-  );
-  assert.match(commands[0], /\/worker-model provider\/model [0-9a-f]{8}/);
-  assert.equal(rex.closes, 0);
-  assert.equal((await manager.list())[0].blockId, a);
-  rex.states.set(a, record("working", 2));
-  assert.equal(
-    await manager.setWorkerModel(1, a, "provider/model", controller.signal),
-    "worker_busy",
-  );
-  rex.view.windows[0] = window(a, "1 mine", tag(foreign, 1, "pi"));
-  rex.states.set(a, record("idle", 3));
-  await assert.rejects(
-    manager.setWorkerModel(1, a, "provider/model", controller.signal),
-    /not uniquely owned/,
-  );
-  assert.equal(commands.length, 1);
-});
-
 test("Pi workers start plainly and other harness flags stay invocation-local", () => {
   assert.deepEqual(launchCommand("pi", "/work", "/agent"), ["pi", "--approve"]);
   assert.deepEqual(launchCommand("pi", "/work", "/agent", "provider/model"), [

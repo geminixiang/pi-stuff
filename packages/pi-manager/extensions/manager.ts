@@ -1,5 +1,3 @@
-import { randomBytes } from "node:crypto";
-import { workerModelName } from "./model.ts";
 import { realpath, stat } from "node:fs/promises";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { delimiter } from "node:path";
@@ -157,27 +155,14 @@ export class Manager {
     }
   }
 
-  async setWorkerModel(n: number, blockId: string, model: string, signal: AbortSignal) {
-    const receipt = randomBytes(4).toString("hex");
-    return this.send(n, `/${workerModelName} ${model} ${receipt}`, signal, { blockId, receipt });
-  }
-
-  async send(
-    n: number,
-    input: string,
-    signal?: AbortSignal,
-    model?: { blockId: string; receipt: string },
-  ): Promise<Confirmation | "model_applied" | "worker_busy"> {
+  async send(n: number, input: string, signal?: AbortSignal): Promise<Confirmation> {
     const tab = await this.tab(n);
-    if (model && (tab.kind !== "pi" || tab.blockId !== model.blockId))
-      throw new Error("Worker ownership changed before send");
     const normalized = input.replace(/\r\n?/g, "\n").trimEnd();
     const msg = tab.kind === "shell" ? normalized : normalized.replace(/[。.]+$/, "").trimEnd();
     if (!msg || /\p{Cc}/u.test(msg.replace(/[\t\n]/g, "")))
       throw new Error("Empty message or terminal control characters");
     const before = await this.rex.status(tab.blockId);
     const busy = tab.kind === "pi" && before?.state === "working";
-    if (model && (!before || !bootable.has(before.state))) return "worker_busy";
     if (!before || (!busy && !bootable.has(before.state)))
       throw new Error("Worker is not accepting messages");
     const first = msg.split("\n")[0].trim().slice(0, 30);
@@ -204,15 +189,6 @@ export class Manager {
     );
     for (let i = 0; i < 30; i++) {
       await wait(300, undefined, { signal });
-      if (model) {
-        const screen = await this.rex.screen(tab.blockId);
-        const receipt = new RegExp(`pm:${model.receipt}:(ok|error|busy)(?: (.*))?`).exec(screen);
-        if (receipt?.[1] === "ok") return "model_applied";
-        if (receipt?.[1] === "busy") return "worker_busy";
-        if (receipt?.[1] === "error")
-          throw new Error(receipt[2]?.trim() || "Worker rejected model");
-        continue;
-      }
       const now = await this.rex.status(tab.blockId);
       const advanced =
         now && now.updated_at !== before.updated_at && Date.parse(now.updated_at) >= since;
