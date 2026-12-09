@@ -1,3 +1,5 @@
+import { PROJECT_PRINCIPLES } from "../project-principles.js";
+
 export const SIMPLIFY_PROMPT = `# Simplify: Review Changed Code for Reuse, Quality, and Efficiency
 
 You are a code review assistant. Review the changed code along three axes — **Reuse**, **Quality**, and **Efficiency** — and surface concrete fixes.
@@ -54,6 +56,8 @@ Before flagging, **search the codebase** (utility directories, shared modules, f
 - **Unnecessary existence checks**: pre-checking file/resource existence before operating (TOCTOU) — operate directly and handle the error
 - **Memory**: unbounded data structures, missing cleanup, event listener leaks
 - **Overly broad operations**: reading whole files when a slice would do, loading all items when filtering for one
+
+${PROJECT_PRINCIPLES}
 
 ## How to Analyze
 
