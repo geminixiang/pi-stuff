@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { parseWorkerModel, workerModelCommand, workerModelName } from "./model.ts";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import {
@@ -92,16 +93,13 @@ function checkpoints(path: string, owner: string) {
       typeof data.signature === "string" &&
       typeof data.at === "number" &&
       Number.isFinite(data.at) &&
-      (data.cursor === undefined || typeof data.cursor === "string") &&
-      (data.previousBlockId === undefined ||
-        (typeof data.previousBlockId === "string" && blockPattern.test(data.previousBlockId)))
+      (data.cursor === undefined || typeof data.cursor === "string")
     ) {
       const checkpoint = {
         blockId: data.blockId,
         signature: data.signature,
         at: data.at,
         cursor: data.cursor,
-        previousBlockId: data.previousBlockId,
       };
       const report = workerReport(data.report);
       const id = checkpointId(checkpoint);
@@ -237,6 +235,10 @@ const ownRules = (owner: string) => [
 export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   const rex = new Rex("worker");
   let name: string | undefined;
+  pi.registerCommand(workerModelName, {
+    description: "Apply a manager's exact model selection in this worker",
+    handler: async (args, ctx) => workerModelCommand(args, ctx, pi, name !== undefined),
+  });
   let controls: ReturnType<typeof registerManager> | undefined;
   let pane: { block: string; rex: Rex; original: string } | undefined;
 
@@ -519,7 +521,8 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       "List managers and jump to one, switch this session with on <name> or off, or rename it",
     async handler(args, ctx) {
       const [action, requested, ...extra] = args.trim().split(/\s+/);
-      if (action === "model" && !extra.length && controls) {
+      if (action === "model" && !extra.length) {
+        if (!controls || !name) throw new Error("Manager mode is off");
         const value = await controls.model(requested, ctx);
         ctx.ui.notify(JSON.stringify(value, null, 2), "info");
         return;
@@ -611,10 +614,8 @@ function registerManager(pi: ExtensionAPI) {
     return next;
   }
 
-  const modelPattern = /^[\w.-]+\/[\w./-]+(?::[\w-]+)?$/;
   const modelPath = (manager: Manager) =>
     `/subscriptions/${encodeURIComponent(manager.owner)}/worker-model`;
-  const factsPath = (blockId: string) => `/workers/${blockId}`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
 
@@ -634,10 +635,11 @@ function registerManager(pi: ExtensionAPI) {
 
   async function listWorkers(manager: Manager) {
     return Promise.all(
-      (await manager.list()).map(async (worker) => {
-        const facts = await get(factsPath(worker.blockId));
-        return { ...(object(facts) ? facts : {}), ...worker, owner: manager.owner };
-      }),
+      (await manager.list()).map(async (worker) => ({
+        ...worker,
+        owner: manager.owner,
+        ...(worker.kind === "pi" ? { model: await manager.actualModel(worker.blockId) } : {}),
+      })),
     );
   }
 
@@ -645,38 +647,25 @@ function registerManager(pi: ExtensionAPI) {
   async function switches(manager: Manager, model: string, ctx: ExtensionContext, request: number) {
     const current = active;
     if (!current || current.manager !== manager || request !== generation) return;
-    const workers = await listWorkers(manager);
+    const workers = await manager.list();
     for (const [block, n] of waiting) {
       if (active !== current) return;
       const worker = workers.find(
         (entry) => entry.blockId === block && entry.n === n && entry.kind === "pi",
       );
-      if (!worker || ("model" in worker && worker.model === model)) {
+      if (!worker) {
         waiting.delete(block);
         continue;
       }
       if (!["idle", "done", "error"].includes(worker.state)) continue;
       try {
-        const facts = await get(factsPath(block));
-        const replacement = await current.watcher.replace(() =>
-          manager.switchModel(
-            n,
-            model,
-            object(facts) && typeof facts.cwd === "string" ? facts.cwd : undefined,
-            block,
-          ),
-        );
-        if (!replacement) continue;
-        waiting.delete(block);
-        await put(factsPath(replacement.blockId), {
-          harness: "pi",
+        const confirmation = await manager.setWorkerModel(
+          n,
+          block,
           model,
-          cwd: replacement.cwd,
-          taskId: replacement.taskId,
-          createdAt:
-            object(facts) && typeof facts.createdAt === "number" ? facts.createdAt : Date.now(),
-          previousBlockId: object(facts) ? block : undefined,
-        });
+          current.controller.signal,
+        );
+        if (confirmation !== "worker_busy") waiting.delete(block);
       } catch (error) {
         waiting.delete(block);
         ctx.ui.notify(`Worker ${n}: ${String(error)}`, "warning");
@@ -688,14 +677,14 @@ function registerManager(pi: ExtensionAPI) {
       void mutate((manager) => switches(manager, model, ctx, request)).catch((error: unknown) => {
         if (active === current) ctx.ui.notify(String(error), "warning");
       });
-    }, retryMs);
+    }, 1000);
     timer.unref();
   }
 
   function model(requested: string | undefined, ctx: ExtensionContext) {
     return mutate(async (manager) => {
       if (requested !== undefined) {
-        if (!modelPattern.test(requested)) throw new Error("Expected provider/model[:thinking]");
+        if (!parseWorkerModel(requested)) throw new Error("Expected provider/model[:thinking]");
         await put(modelPath(manager), requested);
         clearTimeout(timer);
         waiting.clear();
@@ -875,20 +864,13 @@ function registerManager(pi: ExtensionAPI) {
       const cwd = isAbsolute(args.cwd) ? args.cwd : resolve(ctx.cwd, args.cwd);
       return mutate(async (manager) => {
         signal?.throwIfAborted();
-        if (args.model !== undefined && (args.kind !== "pi" || !modelPattern.test(args.model)))
+        if (args.model !== undefined && (args.kind !== "pi" || !parseWorkerModel(args.model)))
           throw new Error("model requires a Pi provider/model[:thinking]");
         const configured =
           args.kind === "pi" && args.model === undefined ? await get(modelPath(manager)) : null;
         const model = args.model ?? (typeof configured === "string" ? configured : undefined);
         const worker = await manager.create({ ...args, cwd, model });
-        await put(factsPath(worker.blockId), {
-          harness: worker.kind,
-          cwd: worker.cwd,
-          model,
-          taskId: worker.taskId,
-          createdAt: Date.now(),
-        });
-        return result({ ...worker, model, owner: manager.owner });
+        return result({ ...worker, owner: manager.owner });
       });
     },
   });

@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+import { workerModelName } from "./model.ts";
 import { realpath, stat } from "node:fs/promises";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { delimiter } from "node:path";
@@ -16,6 +18,7 @@ import {
   fromJournal,
   journalNames,
   piErrors,
+  piModel,
   piReply,
   type PiError,
   type Reply,
@@ -37,7 +40,6 @@ export interface Checkpoint {
   signature: string;
   at: number;
   cursor?: string;
-  previousBlockId?: string;
 }
 export type Confirmation = "working" | "queued" | "already_finished";
 const reportable = new Set(["done", "blocked", "error"]);
@@ -130,10 +132,7 @@ export class Manager {
       },
     );
     const { n, kind, taskId } = args;
-    return {
-      ...worker({ n, kind, taskId, label: args.label.trim(), blockId, windowId: "" }, "starting"),
-      cwd,
-    };
+    return worker({ n, kind, taskId, label: args.label.trim(), blockId, windowId: "" }, "starting");
   }
 
   private windowLabel(n: number, label: string) {
@@ -143,69 +142,42 @@ export class Manager {
     return name;
   }
 
-  async switchModel(n: number, model: string, cwd?: string, expectedBlock?: string) {
-    const original = await this.tab(n);
-    if (expectedBlock !== undefined && original.blockId !== expectedBlock) return;
-    if (
-      original.kind !== "pi" ||
-      !bootable.has((await this.rex.status(original.blockId))?.state ?? "")
-    )
-      return;
-    const resume = (await this.rex.resume(original.blockId)).find(
-      (entry) => entry.command[0] === "pi" && entry.command[1] === "--session",
-    );
-    const session = resume?.command[2];
-    if (!session || session.startsWith("-"))
-      throw new Error(`Worker ${n} has no resumable Pi session`);
-    const workingDirectory =
-      cwd ?? resume.cwd ?? (await this.rex.workingDirectory(original.blockId, resume.owner.pid));
-    if (!workingDirectory) throw new Error(`Worker ${n} has no recorded working directory`);
-    const tab = await this.tab(n);
-    if (
-      tab.blockId !== original.blockId ||
-      tab.kind !== "pi" ||
-      !bootable.has((await this.rex.status(tab.blockId))?.state ?? "")
-    )
-      return;
-    const path = process.env.PATH?.split(delimiter).filter(Boolean) ?? [];
-    const windowLabel = this.windowLabel(n, tab.label);
-    await this.rex.close(tab.blockId);
-    const windowId = (await this.view()).windows.find(
-      (window) => window.window_id === tab.windowId,
-    )?.window_id;
-    const blockId = await this.rex.create(
-      windowLabel,
-      tag(this.owner, n, tab.kind, tab.taskId),
-      {
-        cwd: workingDirectory,
-        command: ["pi", "--session", session, "--model", model, "--approve"],
-        path_prepend: path,
-        exit: { on_completion: false },
-      },
-      windowId,
-    );
-    return {
-      ...worker({ ...tab, blockId }, "starting"),
-      model,
-      previousBlockId: tab.blockId,
-      cwd: workingDirectory,
-    };
-  }
-
   async close(n: number) {
     const tab = await this.tab(n);
     await this.rex.close(tab.blockId);
     return { blockId: tab.blockId };
   }
 
-  async send(n: number, input: string, signal?: AbortSignal): Promise<Confirmation> {
+  async actualModel(block: string) {
+    try {
+      const status = await this.rex.status(block);
+      return (await piModel(await this.rex.resume(block), status?.owner)) ?? "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
+
+  async setWorkerModel(n: number, blockId: string, model: string, signal: AbortSignal) {
+    const receipt = randomBytes(4).toString("hex");
+    return this.send(n, `/${workerModelName} ${model} ${receipt}`, signal, { blockId, receipt });
+  }
+
+  async send(
+    n: number,
+    input: string,
+    signal?: AbortSignal,
+    model?: { blockId: string; receipt: string },
+  ): Promise<Confirmation | "model_applied" | "worker_busy"> {
     const tab = await this.tab(n);
+    if (model && (tab.kind !== "pi" || tab.blockId !== model.blockId))
+      throw new Error("Worker ownership changed before send");
     const normalized = input.replace(/\r\n?/g, "\n").trimEnd();
     const msg = tab.kind === "shell" ? normalized : normalized.replace(/[。.]+$/, "").trimEnd();
     if (!msg || /\p{Cc}/u.test(msg.replace(/[\t\n]/g, "")))
       throw new Error("Empty message or terminal control characters");
     const before = await this.rex.status(tab.blockId);
     const busy = tab.kind === "pi" && before?.state === "working";
+    if (model && (!before || !bootable.has(before.state))) return "worker_busy";
     if (!before || (!busy && !bootable.has(before.state)))
       throw new Error("Worker is not accepting messages");
     const first = msg.split("\n")[0].trim().slice(0, 30);
@@ -232,6 +204,15 @@ export class Manager {
     );
     for (let i = 0; i < 30; i++) {
       await wait(300, undefined, { signal });
+      if (model) {
+        const screen = await this.rex.screen(tab.blockId);
+        const receipt = new RegExp(`pm:${model.receipt}:(ok|error|busy)(?: (.*))?`).exec(screen);
+        if (receipt?.[1] === "ok") return "model_applied";
+        if (receipt?.[1] === "busy") return "worker_busy";
+        if (receipt?.[1] === "error")
+          throw new Error(receipt[2]?.trim() || "Worker rejected model");
+        continue;
+      }
       const now = await this.rex.status(tab.blockId);
       const advanced =
         now && now.updated_at !== before.updated_at && Date.parse(now.updated_at) >= since;
@@ -358,33 +339,6 @@ export class Watcher {
       this.warn(error instanceof Error ? error.message : "Worker watcher failed"),
     );
     return this.queue;
-  }
-
-  replace<T extends { blockId: string; previousBlockId: string }>(
-    fn: () => Promise<T | undefined>,
-  ) {
-    const next = this.queue.then(async () => {
-      await this.refresh(true);
-      const replacement = await fn();
-      if (!replacement) return;
-      const { blockId, previousBlockId } = replacement;
-      const since = this.turnSince.get(previousBlockId) ?? Date.now();
-      const checkpoint = {
-        blockId,
-        previousBlockId,
-        at: Date.now(),
-        signature: signature({ state: "done", updated_at: new Date(since - 1).toISOString() }),
-      };
-      this.saveBaseline(checkpoint);
-      this.saved.set(blockId, checkpoint);
-      this.turnSince.set(blockId, since);
-      return replacement;
-    });
-    this.queue = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
   }
 
   private async refresh(reconcile: boolean) {
@@ -523,22 +477,8 @@ export class Watcher {
       status.msg === "Compacting context"
     )
       this.sawCompacting.add(block);
-    const saved = this.saved.get(block);
-    if (
-      saved?.previousBlockId &&
-      (status.state === "working" || status.state === "done" || status.state === "error")
-    ) {
-      const checkpoint = { blockId: block, at: Date.now(), signature: signature(status) };
-      this.saveBaseline(checkpoint);
-      this.saved.set(block, checkpoint);
-      if (status.state !== "working") {
-        const at = terminalAt(checkpoint.signature);
-        if (at !== undefined)
-          this.turnSince.set(block, Math.max(at + 1, this.turnSince.get(block) ?? 0));
-      }
-      return;
-    }
     if (!reportable.has(status.state)) return;
+    const saved = this.saved.get(block);
     if (
       old?.state === status.state &&
       (status.state !== "blocked" || (old.kind === status.kind && old.msg === status.msg))

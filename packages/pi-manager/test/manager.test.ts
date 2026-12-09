@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
-import { Manager, Watcher, type Checkpoint, type Notice } from "../extensions/manager.ts";
+import { Manager, Watcher, type Notice } from "../extensions/manager.ts";
 import { piReply, recordReply } from "../extensions/replies.ts";
 import { parseEvent, Rex, tag, type RexEvent, type Status, type View } from "../extensions/rex.ts";
 import { agentsArgs, launchCommand } from "../extensions/worker.ts";
@@ -66,7 +66,7 @@ class Scratch extends Rex {
   override async exit(block: string) {
     return this.exits.get(block);
   }
-  override async resume(): ReturnType<Rex["resume"]> {
+  override async resume() {
     return [];
   }
   override async format(block: string) {
@@ -156,104 +156,52 @@ test("creation checks tab numbers already used anywhere in the worker session", 
   );
 });
 
-test("changing a Pi worker model resumes the same session without replacing busy or foreign workers", async (t) => {
-  const dir = await temp(t);
-  const busy = full(6);
-  const replacement = full(9);
-  const session = "00000000-0000-4000-8000-000000000001";
-  const operations: unknown[] = [];
+test("an idle Pi worker without a resume record confirms an in-process model command", async (t) => {
+  const commands: string[] = [];
   class ModelRex extends Scratch {
-    override async resume() {
-      return [
-        {
-          command: ["pi", "--session", session, "--approve"],
-          cwd: dir,
-          owner: { pid: 1, name: "pi" },
-          reported_at: timestamp(1),
-        },
-      ];
+    override async write(_block: string, command: string) {
+      commands.push(command);
     }
-    override async close(block?: string) {
-      operations.push(["close", block]);
-      this.view.windows = this.view.windows.filter((entry) => entry.window_id !== `w:${block}`);
-    }
-    override async create(label: string, key: string, options?: object) {
-      operations.push(["create", label, key, options]);
-      return super.create(label, key);
+    override async screen() {
+      const id = commands.at(-1)?.match(/ ([0-9a-f]{8})\x1b/)?.[1];
+      return id ? `pm:${id}:ok Switched model` : "";
     }
   }
   const rex = new ModelRex();
-  rex.view.windows = [
-    window(a, "1 mine", tag(owner, 1, "pi", 16)),
-    window(b, "2 other", tag(foreign, 2, "pi")),
-    window(busy, "3 working", tag(owner, 3, "pi")),
-  ];
-  rex.states.set(a, record("done", 1));
-  rex.states.set(b, record("idle", 1));
-  rex.states.set(busy, record("working", 1));
-  const manager = new Manager(rex, owner, dir);
-  const model = "provider/model:medium";
-  const checkpoints: Checkpoint[] = [];
-  const notices: Notice[] = [];
+  rex.view.windows[0] = window(a, "1 mine", tag(owner, 1, "pi"));
+  rex.states.set(a, record("idle", 1));
+  const manager = new Manager(rex, owner, await temp(t));
   const controller = new AbortController();
-  const watcher = new Watcher(
-    manager,
-    (notice) => notices.push(notice),
-    assert.fail,
-    [],
-    (checkpoint) => checkpoints.push(checkpoint),
-  );
-  const watching = watcher.run(controller.signal);
-  t.after(async () => {
-    controller.abort();
-    await watching;
-  });
-  await until(
-    () =>
-      watcher.connectedAt !== undefined &&
-      checkpoints.some((checkpoint) => checkpoint.blockId === a),
-  );
-  await watcher.replace(() => manager.switchModel(1, model));
-  await manager.switchModel(3, model);
-  assert.deepEqual(
-    operations.map((op) => (op as unknown[]).slice(0, 2)),
-    [
-      ["close", a],
-      ["create", "1 mine"],
-    ],
-  );
-  const create = operations[1] as [string, string, string, { command: string[] }];
-  assert.equal(create[2], tag(owner, 1, "pi", 16));
-  assert.deepEqual(create[3].command, ["pi", "--session", session, "--model", model, "--approve"]);
-  assert.deepEqual(
-    (await manager.list()).map(({ n, blockId }) => [n, blockId]),
-    [
-      [1, replacement],
-      [3, busy],
-    ],
-  );
-  assert.equal((await new Manager(rex, foreign, dir).list())[0].blockId, b);
+  assert.equal(await manager.actualModel(a), "unknown");
   assert.equal(
-    checkpoints.find((checkpoint) => checkpoint.blockId === replacement)?.previousBlockId,
-    a,
+    await manager.setWorkerModel(1, a, "provider/model", controller.signal),
+    "model_applied",
   );
-  rex.view.revision++;
-  rex.bus.emit("rex", { type: "view", revision: rex.view.revision });
-  rex.push(replacement, "done", 2);
-  await until(
-    () => checkpoints.filter((checkpoint) => checkpoint.blockId === replacement).length === 2,
+  assert.match(commands[0], /\/worker-model provider\/model [0-9a-f]{8}/);
+  assert.equal(rex.closes, 0);
+  assert.equal((await manager.list())[0].blockId, a);
+  rex.states.set(a, record("working", 2));
+  assert.equal(
+    await manager.setWorkerModel(1, a, "provider/model", controller.signal),
+    "worker_busy",
   );
-  assert.equal(notices.length, 0);
-  rex.push(replacement, "working", 3);
-  rex.push(replacement, "done", 4);
-  await until(() => notices.length === 1);
-  assert.equal(notices[0].worker.n, 1);
-  assert.equal(notices[0].worker.blockId, replacement);
-  assert.equal(notices[0].state, "done");
+  rex.view.windows[0] = window(a, "1 mine", tag(foreign, 1, "pi"));
+  rex.states.set(a, record("idle", 3));
+  await assert.rejects(
+    manager.setWorkerModel(1, a, "provider/model", controller.signal),
+    /not uniquely owned/,
+  );
+  assert.equal(commands.length, 1);
 });
 
 test("Pi workers start plainly and other harness flags stay invocation-local", () => {
   assert.deepEqual(launchCommand("pi", "/work", "/agent"), ["pi", "--approve"]);
+  assert.deepEqual(launchCommand("pi", "/work", "/agent", "provider/model"), [
+    "pi",
+    "--model",
+    "provider/model",
+    "--approve",
+  ]);
   const claude = agentsArgs("claude", ["claude", "--model", "opus"], "/work", "/journal");
   assert.ok(claude.includes("opus"));
   assert.ok(agentsArgs("claude", ["claude"], "/work", "/journal").includes("--settings"));

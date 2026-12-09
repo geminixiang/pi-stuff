@@ -48,40 +48,18 @@ const rows = () =>
     event: string;
   }[];
 
-test("stores subscription defaults separately from worker facts and rekeys a replacement", async () => {
-  const at = (path: string) => new URL(path, url);
-  const put = (path: string, value: unknown) =>
-    fetch(at(path), {
+test("stores model defaults only for existing subscriptions", async () => {
+  const path = new URL("/subscriptions/manager/worker-model", url);
+  const put = (value: string) =>
+    fetch(path, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(value),
     });
-  const model = "/subscriptions/manager/worker-model";
-  const first = "block:00000000-0000-4000-8000-000000000001";
-  const next = "block:00000000-0000-4000-8000-000000000002";
-  const facts = {
-    harness: "pi",
-    cwd: "/workspace",
-    createdAt: 1,
-    taskId: 2,
-    model: "provider/old",
-  };
-  assert.equal(await (await fetch(at(model))).json(), null);
-  assert.equal((await put(model, "bad")).status, 400);
-  assert.equal((await put(model, "provider/default:medium")).status, 204);
-  assert.equal(await (await fetch(at(model))).json(), "provider/default:medium");
-  assert.equal((await put(`/workers/${first}`, facts)).status, 204);
-  assert.equal(
-    (await put(`/workers/${next}`, { ...facts, previousBlockId: first, model: "provider/new" }))
-      .status,
-    204,
-  );
-  assert.equal((await fetch(at(`/workers/${first}`))).status, 404);
-  assert.deepEqual(await (await fetch(at(`/workers/${next}`))).json(), {
-    ...facts,
-    blockId: next,
-    model: "provider/new",
-  });
+  assert.equal(await (await fetch(path)).json(), null);
+  assert.equal((await put("invalid")).status, 400);
+  assert.equal((await put("provider/model:medium")).status, 204);
+  assert.equal(await (await fetch(path)).json(), "provider/model:medium");
 });
 
 test("stores a structured event once per source and id", async () => {

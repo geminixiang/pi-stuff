@@ -115,43 +115,6 @@ function statements(db: DatabaseSync) {
           .changes > 0
       );
     },
-    workerFacts(blockId: string) {
-      return db
-        .prepare(
-          "SELECT block_id AS blockId, harness, model, cwd, task_id AS taskId, created_at AS createdAt FROM workers WHERE block_id = ?",
-        )
-        .get(blockId);
-    },
-    putWorker(
-      facts: {
-        blockId: string;
-        harness: string;
-        model?: string;
-        cwd: string;
-        taskId?: number;
-        createdAt: number;
-      },
-      previousBlockId?: string,
-    ) {
-      if (previousBlockId) {
-        return (
-          db
-            .prepare("UPDATE workers SET block_id = ?, model = ? WHERE block_id = ?")
-            .run(facts.blockId, facts.model ?? null, previousBlockId).changes > 0
-        );
-      }
-      db.prepare(
-        "INSERT INTO workers (block_id, harness, model, cwd, task_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-      ).run(
-        facts.blockId,
-        facts.harness,
-        facts.model ?? null,
-        facts.cwd,
-        facts.taskId ?? null,
-        facts.createdAt,
-      );
-      return true;
-    },
     add(event: string, now = Date.now()) {
       const seq = insert.get(event, now)?.seq;
       if (typeof seq !== "number") return;
@@ -313,14 +276,6 @@ const schema = `
     cursor INTEGER NOT NULL,
     instructions TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(instructions)),
     pi_worker_model TEXT
-  ) STRICT;
-  CREATE TABLE workers (
-    block_id TEXT PRIMARY KEY,
-    harness TEXT NOT NULL,
-    model TEXT,
-    cwd TEXT NOT NULL,
-    task_id INTEGER,
-    created_at INTEGER NOT NULL
   ) STRICT;
   CREATE TABLE classified (
     subscription TEXT NOT NULL REFERENCES subscription (name),
