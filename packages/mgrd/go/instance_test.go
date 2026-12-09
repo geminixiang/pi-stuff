@@ -41,16 +41,7 @@ func (i *instance) start(t *testing.T) {
 	i.exit = exit
 	go func() { exit <- cmd.Wait(); close(exit) }()
 	t.Cleanup(func() { cmd.Process.Kill(); <-exit })
-	label, err := i.command("service-name").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join("/tmp", fmt.Sprintf("mgrd-%d", os.Geteuid()), strings.TrimSpace(string(label))+".sock")
-	i.path = path
-	i.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", path)
-	}}}
-	t.Cleanup(i.client.CloseIdleConnections)
+	i.connect(t)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		res, err := i.client.Get("http://instance/")
@@ -68,6 +59,20 @@ func (i *instance) start(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func (i *instance) connect(t *testing.T) {
+	t.Helper()
+	label, err := i.command("service-name").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join("/tmp", fmt.Sprintf("mgrd-%d", os.Geteuid()), strings.TrimSpace(string(label))+".sock")
+	i.path = path
+	i.client = &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+	}}}
+	t.Cleanup(i.client.CloseIdleConnections)
 }
 func (i *instance) request(t *testing.T, method, path, body string, status int) string {
 	t.Helper()
@@ -102,6 +107,43 @@ func (i *instance) code(t *testing.T) string {
 	}
 	return id.Code
 }
+func TestProfileSpelling(t *testing.T) {
+	root := t.TempDir()
+	exe := filepath.Join(root, "mgrd-bin")
+	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %s: %v", out, err)
+	}
+	a := instance{dir: filepath.Join(root, "Profile"), exe: exe}
+	b := instance{dir: filepath.Join(root, "profile"), exe: exe}
+	a.start(t)
+	a.request(t, "PUT", "/subscriptions/probe/rules", "[]", 204)
+	if err := os.MkdirAll(b.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.Stat(a.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.Stat(b.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(first, second) {
+		b.connect(t)
+		if a.path != b.path {
+			t.Fatal("same directory has two endpoints")
+		}
+		b.request(t, "GET", "/subscriptions/probe/rules", "", 200)
+		t.Log("both spellings reached the same running subscription")
+	} else {
+		b.start(t)
+		if a.path == b.path {
+			t.Fatal("distinct directories share an endpoint")
+		}
+		b.request(t, "GET", "/subscriptions/probe/rules", "", 404)
+	}
+}
+
 func TestInstancesAndInstalledUpdate(t *testing.T) {
 	root := t.TempDir()
 	var err error

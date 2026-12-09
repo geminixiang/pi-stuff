@@ -44,7 +44,7 @@ func instanceDir() (string, error) {
 	if err = os.MkdirAll(abs, 0700); err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(abs)
+	return canonicalProfile(abs)
 }
 func serviceName(dir string) string {
 	sum := sha256.Sum256([]byte(dir))
