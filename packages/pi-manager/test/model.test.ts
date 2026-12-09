@@ -13,19 +13,19 @@ const registry = (authenticated = true): Registry => ({
     if (provider === "openrouter" && models.includes(id))
       return { provider, id } as NonNullable<ReturnType<Registry["find"]>>;
   },
-  getApiKeyAndHeaders: async () => (authenticated ? { ok: true } : { ok: false, error: "test" }),
+  hasConfiguredAuth: () => authenticated,
 });
 
-test("exact lookup preserves aliases and variant suffixes and rejects unauthenticated choices", async () => {
+test("exact lookup preserves aliases and variant suffixes and rejects unauthenticated choices", () => {
   for (const id of models) {
-    assert.equal((await resolveWorkerModel(`openrouter/${id}`, registry())).model.id, id);
-    const choice = await resolveWorkerModel(`openrouter/${id}:medium`, registry());
+    assert.equal(resolveWorkerModel(`openrouter/${id}`, registry()).model.id, id);
+    const choice = resolveWorkerModel(`openrouter/${id}:medium`, registry());
     assert.equal(choice.model.id, id);
     assert.equal(choice.thinking, "medium");
   }
-  await assert.rejects(resolveWorkerModel("openrouter/mistyped", registry()), /Unknown/);
-  await assert.rejects(
-    resolveWorkerModel("openrouter/google/gemma:free", registry(false)),
+  assert.throws(() => resolveWorkerModel("openrouter/mistyped", registry()), /Unknown/);
+  assert.throws(
+    () => resolveWorkerModel("openrouter/google/gemma:free", registry(false)),
     /authentication/,
   );
 });

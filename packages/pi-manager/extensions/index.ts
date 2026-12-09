@@ -662,7 +662,7 @@ function registerManager(pi: ExtensionAPI) {
   function model(requested: string | undefined, ctx: ExtensionContext) {
     return mutate(async (manager) => {
       if (requested !== undefined) {
-        await resolveWorkerModel(requested, ctx.modelRegistry);
+        resolveWorkerModel(requested, ctx.modelRegistry);
         const workers = await manager.list();
         await put(modelPath(manager), requested);
         for (const worker of workers) {
@@ -860,7 +860,7 @@ function registerManager(pi: ExtensionAPI) {
         const configured =
           args.kind === "pi" && args.model === undefined ? await get(modelPath(manager)) : null;
         const model = args.model ?? (typeof configured === "string" ? configured : undefined);
-        if (model !== undefined) await resolveWorkerModel(model, ctx.modelRegistry);
+        if (model !== undefined) resolveWorkerModel(model, ctx.modelRegistry);
         const worker = await manager.create({ ...args, cwd, model });
         return result({ ...worker, owner: manager.owner });
       });

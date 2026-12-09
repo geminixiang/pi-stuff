@@ -7,9 +7,9 @@ import { blockPattern, isManagerName } from "./rex.ts";
 
 type Thinking = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
 const levels = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-type Registry = Pick<ExtensionContext["modelRegistry"], "find" | "getApiKeyAndHeaders">;
+type Registry = Pick<ExtensionContext["modelRegistry"], "find" | "hasConfiguredAuth">;
 
-export async function resolveWorkerModel(value: string, registry: Registry) {
+export function resolveWorkerModel(value: string, registry: Registry) {
   const separator = value.indexOf("/");
   if (separator < 1) throw new Error("Expected provider/model[:thinking]");
   const provider = value.slice(0, separator);
@@ -19,7 +19,7 @@ export async function resolveWorkerModel(value: string, registry: Registry) {
   const thinking = levels.has(level) ? (level as Thinking) : undefined;
   const model = registry.find(provider, thinking === undefined ? ref : ref.slice(0, suffix));
   if (!model || !ref) throw new Error("Unknown Pi model; model unchanged");
-  if (!(await registry.getApiKeyAndHeaders(model)).ok)
+  if (!registry.hasConfiguredAuth(model))
     throw new Error("Model has no authentication; model unchanged");
   return { model, thinking };
 }
@@ -138,7 +138,7 @@ export function watchWorkerModel(
         if (!request || box.result(request.id)) continue;
         let error: string | undefined;
         try {
-          const choice = await resolveWorkerModel(request.model, ctx.modelRegistry);
+          const choice = resolveWorkerModel(request.model, ctx.modelRegistry);
           if (!(await ownsWorker(request.owner, request.n)))
             throw new Error("Worker ownership changed");
           if (!idle() || box.request()?.id !== request.id) continue;
