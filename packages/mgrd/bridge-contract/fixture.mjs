@@ -85,7 +85,13 @@ export async function fixture(t) {
   if (binary) ingress.listen(socket);
   else ingress.listen(23380, "127.0.0.1");
   await once(ingress, "listening");
-  const beeper = { accountStatus: "connected", chatType: "group", chats: 0, ws: null, sub: null };
+  const beeper = {
+    accountStatus: "connected",
+    rooms: new Map([["room/1", { title: "General", network: "Slack", type: "group" }]]),
+    lookups: [],
+    ws: null,
+    sub: null,
+  };
   const upstream = createServer((req, res) => {
     assert.equal(req.headers.authorization, "Bearer fixture-token");
     res.setHeader("Content-Type", "application/json");
@@ -96,9 +102,11 @@ export async function fixture(t) {
         ]),
       );
     else {
-      assert.equal(req.url, "/v1/chats/room%2F1");
-      beeper.chats++;
-      res.end(JSON.stringify({ title: "General", network: "Slack", type: beeper.chatType }));
+      const [, key] = /^\/v1\/chats\/([^/]+)$/.exec(req.url);
+      const id = decodeURIComponent(key);
+      assert.ok(beeper.rooms.has(id));
+      beeper.lookups.push(id);
+      res.end(JSON.stringify(beeper.rooms.get(id)));
     }
   });
   const ws = new WebSocketServer({ server: upstream, path: "/v1/ws" });

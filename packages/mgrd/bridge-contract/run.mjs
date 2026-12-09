@@ -93,7 +93,7 @@ test("Beeper authenticates, subscribes, caches chat facts and deduplicates edits
     send(Array.from({ length: 100 }, (_, i) => ({ ...m, id: "load" + i })));
     await until(() => reports(f, ".message").length === 103);
   });
-  assert.equal(f.beeper.chats, 1);
+  assert.deepEqual(f.beeper.lookups, ["room/1"]);
   f.beeper.ws.close(1011);
   await p.failed();
   assert.equal(reports(f, ".failed").at(-1).data.reason, "WebSocket closed (1011)");
@@ -105,6 +105,34 @@ test("Beeper authenticates, subscribes, caches chat facts and deduplicates edits
   );
 });
 
+test("Beeper looks up each chat once within an interleaved message batch", async (t) => {
+  const f = await fixture(t);
+  f.beeper.rooms.set("dm/2", { title: "Sam", network: "Signal", type: "single" });
+  f.token();
+  f.start("beeper-bridge");
+  await until(() => reports(f, ".connected").length);
+  f.beeper.ws.send(
+    JSON.stringify({
+      type: "message.upserted",
+      entries: ["room/1", "dm/2", "room/1"].map((chatID, i) => ({
+        chatID,
+        id: String(i),
+        accountID: "a",
+      })),
+    }),
+  );
+  await until(() => reports(f, ".message").length === 3);
+  assert.deepEqual(
+    reports(f, ".message").map((e) => [e.id, e.subject, e.network, e.chattype]),
+    [
+      ["room/1:0", "General", "Slack", "group"],
+      ["dm/2:1", "Sam", "Signal", "single"],
+      ["room/1:2", "General", "Slack", "group"],
+    ],
+  );
+  assert.deepEqual(f.beeper.lookups, ["room/1", "dm/2"]);
+});
+
 for (const [ending, code] of [
   ["close", 1011],
   ["terminate", 1006],
@@ -112,7 +140,7 @@ for (const [ending, code] of [
   test("Beeper reports " + ending + " without waiting for outstanding delivery", async (t) => {
     const f = await fixture(t);
     f.token();
-    f.beeper.chatType = "single";
+    f.beeper.rooms.get("room/1").type = "single";
     const p = f.start("beeper-bridge");
     await until(() => reports(f, ".connected").length);
     let release;
