@@ -34,4 +34,23 @@ For a health check, use the installed `mgrd get /`. For observation without cons
 
 On first use, `/manager on <name>` installs the per-profile service. It builds the executable locally from this checkout with the toolchain in [go.mod](go/go.mod), unless a native executable is already installed in the profile's `mgrd/bin` directory. A machine without Go can use a trusted binary built elsewhere for its OS and architecture. No Go toolchain is needed at runtime.
 
-To update from source, build into the installed location from the new checkout: `go -C packages/mgrd/go build -trimpath -o /absolute/path/to/profile/mgrd/bin/mgrd .` (use `mgrd.exe` on Windows). Do not truncate a running executable. The daemon watches the installed bytes, drains writes and exits when they change; the supervisor must restart it on clean exit too. A pane does not restart the service or decide whether it needs an update. See the [service definitions](../pi-manager/extensions/service.ts) for launchd, systemd and Windows Task Scheduler.
+### Updating an installed binary
+
+On macOS/Linux, build and validate a **separate file in the installed binary's directory**, then rename it over the old path. Never build or copy directly over the live executable: Go can fall back to a non-atomic copy if its build cache is on another filesystem. From the new checkout, with the target profile selected:
+
+```sh
+set -eu
+bin="$PI_CODING_AGENT_DIR/mgrd/bin/mgrd"
+label=$("$bin" service-name)
+next=$(mktemp "${bin}.next.XXXXXXXX")
+trap 'rm -f "$next"' EXIT
+go -C packages/mgrd/go build -trimpath -o "$next" .
+chmod 700 "$next"
+new_label=$("$next" service-name)
+test "$new_label" = "$label"
+mv -f "$next" "$bin"
+```
+
+For a prebuilt binary, stage it the same way and check its SHA-256 against the trusted build before the rename. The daemon drains and exits after detecting changed bytes. Confirm `mgrd get /` reports the staged binary's SHA-256 after the supervisor restarts it.
+
+On Windows, stage and validate a complete `.exe` for the same profile (check its `service-name` and trusted build hash). Pause consumers, publishers and bridges. Disable and stop the profile's scheduled task **and confirm the daemon has exited** before replacing the installed file; stopping only the child leaves the task's restart loop active. Keep the old executable for rollback. Re-enable and start the task, check `mgrd get /` and subscriptions, then resume clients. If replacement or validation fails, restore the old binary while supervision is stopped. See the [service definitions](../pi-manager/extensions/service.ts).

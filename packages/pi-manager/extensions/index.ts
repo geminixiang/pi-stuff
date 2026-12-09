@@ -396,7 +396,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       ctx.ui.notify(
-        `pi-manager: ${error.message}. Run /manager on ${owner} again to retry.`,
+        `pi-manager: Manager role is on (${owner}). ${error.message}. Run /manager on ${owner} again to retry.`,
         "warning",
       );
     }
@@ -564,6 +564,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
         }
       }
       if (!action) return list(ctx);
+      if (name && ready !== name) return;
       ctx.ui.notify(
         name ? `Manager is on (${name}) in this session.` : "Manager is off in this session.",
         "info",

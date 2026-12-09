@@ -87,6 +87,26 @@ test("a missing executable is built; a supplied executable needs no Go", async (
   }
   assert.equal(builds, 1);
 });
+test("failed registration preserves the original error when the same service is still missing", async () => {
+  const { host } = fake("darwin");
+  const failure = Error("bootstrap failed");
+  const calls: string[][] = [];
+  host.run = async (_file, args) => {
+    calls.push(args);
+    if (args[0] === "bootstrap") throw failure;
+    throw Error("unknown service");
+  };
+  await assert.rejects(
+    install(host, service(host, "/mgrd", "/profile", label)!),
+    (error) => error === failure,
+  );
+  assert.deepEqual(
+    calls.map((args) => args[0]),
+    ["print", "bootstrap", "print"],
+  );
+  assert.deepEqual(calls[0], calls[2]);
+});
+
 test("keep an existing service definition", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mgrd-unit-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

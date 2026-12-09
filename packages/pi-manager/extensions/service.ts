@@ -137,7 +137,11 @@ async function steps(host: Host, list: Step[]) {
   for (const { command, unless } of list) {
     if (unless && (await succeeds(host, unless))) continue;
     const [file, ...args] = command;
-    await host.run(file, args);
+    try {
+      await host.run(file, args);
+    } catch (error) {
+      if (!unless || !(await succeeds(host, unless))) throw error;
+    }
   }
 }
 
@@ -160,7 +164,7 @@ export async function prepareService(host: Host, profile: string) {
       await host.run("go", ["-C", source, "build", "-trimpath", "-o", bin, "."]);
     } catch (cause) {
       throw Error(
-        "Could not build mgrd. Install the Go toolchain specified in go.mod, or place a trusted native executable at " +
+        "mgrd has not started. Could not build it. Install the Go toolchain specified in go.mod, or place a trusted executable built for this OS and architecture at " +
           bin +
           ": " +
           String(cause),
