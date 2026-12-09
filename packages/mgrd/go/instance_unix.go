@@ -11,10 +11,6 @@ import (
 	"syscall"
 )
 
-func socketPath(profile string) string {
-	return filepath.Join("/tmp", fmt.Sprintf("mgrd-%d", os.Geteuid()), serviceName(profile)+".sock")
-}
-
 func privateDir(path string) (*os.File, error) {
 	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err

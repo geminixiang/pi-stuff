@@ -100,8 +100,11 @@ func run(args []string) error {
 	started := time.Now().UTC()
 	contract := len(args) == 2 && args[0] == "contract"
 	label := len(args) == 1 && args[0] == "service-name"
-	if len(args) != 0 && !contract && !label {
-		return errors.New("usage: mgrd [service-name | contract STATE_DIR]")
+	if len(args) == 1 && (args[0] == "beeper-bridge" || args[0] == "github-bridge") {
+		return runBridge(args[0])
+	}
+	if !(len(args) == 1 && args[0] == "serve") && !contract && !label {
+		return errors.New("usage: mgrd serve | beeper-bridge | github-bridge | service-name | contract STATE_DIR")
 	}
 	var dir string
 	var listener net.Listener

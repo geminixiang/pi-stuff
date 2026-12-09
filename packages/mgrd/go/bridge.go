@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+func socketPath(profile string) string {
+	return filepath.Join("/tmp", fmt.Sprintf("mgrd-%d", os.Geteuid()), serviceName(profile)+".sock")
+}
+func ingressClient(profile string) *http.Client {
+	path := socketPath(profile)
+	return &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", path)
+	}}}
+}
+
+type bridge struct {
+	source, dir string
+	client      *http.Client
+}
+
+func iso(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z") }
+func (b bridge) read(key string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(b.dir, b.source+"-bridge-"+key))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return strings.TrimSpace(string(raw)), err
+}
+func (b bridge) write(key, value string) error {
+	if err := os.MkdirAll(b.dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(b.dir, ".bridge-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(value)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), filepath.Join(b.dir, b.source+"-bridge-"+key))
+}
+func (b bridge) post(ctx context.Context, e object) error {
+	e["source"] = b.source
+	e["specversion"] = "1.0"
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://mgrd/events", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/cloudevents+json")
+	res, err := b.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return err
+	}
+	switch res.StatusCode {
+	case 200, 201:
+		return nil
+	case 400:
+		log.Printf("mgrd rejected %v: %s", e["id"], body)
+		return nil
+	default:
+		return fmt.Errorf("mgrd answered %d: %s", res.StatusCode, body)
+	}
+}
+func (b bridge) connected(ctx context.Context, note string) error {
+	stamp := iso(time.Now())
+	if err := b.post(ctx, object{"id": "state:connected:" + stamp, "type": "com." + b.source + ".bridge.connected", "time": stamp, "data": object{"note": note}}); err != nil {
+		return err
+	}
+	return b.write("connected", stamp)
+}
+func (b bridge) failed(reason error) error {
+	id, err := b.read("connected")
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		id = "never"
+	}
+	what := "messages"
+	if b.source == "github" {
+		what = "notifications"
+	}
+	return b.post(context.Background(), object{"id": "state:failed:" + id, "type": "com." + b.source + ".bridge.failed", "time": iso(time.Now()), "data": object{"reason": reason.Error(), "note": "The bridge restarts automatically; " + what + " are not collected until a connected event follows."}})
+}
+func runBridge(name string) error {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		return errors.New("mgrd bridges require macOS or Linux")
+	}
+	profile, err := instanceDir()
+	if err != nil {
+		return err
+	}
+	b := bridge{strings.TrimSuffix(name, "-bridge"), filepath.Join(profile, "mgrd"), ingressClient(profile)}
+	defer b.client.CloseIdleConnections()
+	if b.source == "beeper" {
+		err = runBeeper(b)
+	} else {
+		err = runGitHub(b)
+	}
+	if err != nil {
+		if reportErr := b.failed(err); reportErr != nil {
+			log.Printf("reporting failure: %v", reportErr)
+		}
+	}
+	return err
+}
+func str(v any) string { s, _ := v.(string); return s }
+func obj(v any) object { o, _ := v.(object); return o }
+func copyString(dst object, key string, src object, field string) {
+	if v, ok := src[field].(string); ok {
+		dst[key] = v
+	}
+}
