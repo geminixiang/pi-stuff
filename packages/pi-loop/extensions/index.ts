@@ -159,14 +159,13 @@ export default function (pi: ExtensionAPI) {
 		pi.appendEntry(ENTRY, { jobs: fixed });
 	};
 
-	const updateStatus = () => {
+	const updateWidget = () => {
 		const ui = ctxRef?.ui;
 		if (!ui) return;
-		if (!jobs.length) return ui.setStatus("pi-loop", undefined);
-		// Absolute time, so the status needs no periodic refresh.
+		if (!jobs.length) return ui.setWidget("pi-loop", undefined);
 		const next = new Date(Math.min(...jobs.map((j) => j.nextAt)));
 		const hhmm = next.toTimeString().slice(0, 5);
-		ui.setStatus("pi-loop", `⟳ ${jobs.length} loop${jobs.length > 1 ? "s" : ""} · next ${hhmm}`);
+		ui.setWidget("pi-loop", [`⟳ ${jobs.length} loop${jobs.length > 1 ? "s" : ""} · next ${hhmm}`]);
 	};
 
 	const describe = (j: Job) => {
@@ -247,7 +246,7 @@ export default function (pi: ExtensionAPI) {
 	const schedule = (minDelay = 0) => {
 		if (timer) clearTimeout(timer);
 		timer = undefined;
-		updateStatus();
+		updateWidget();
 		if (!jobs.length) return;
 		const next = Math.min(...jobs.map((j) => j.nextAt));
 		const wait = Math.min(MAX_WAIT_MS, Math.max(minDelay, next - Date.now()));
@@ -297,7 +296,7 @@ export default function (pi: ExtensionAPI) {
 		jobs = [];
 		const ui = ctxRef?.ui;
 		ctxRef = undefined; // stale ctx must not be used by a late callback
-		ui?.setStatus("pi-loop", undefined);
+		ui?.setWidget("pi-loop", undefined);
 	});
 
 	pi.registerCommand("loop", {

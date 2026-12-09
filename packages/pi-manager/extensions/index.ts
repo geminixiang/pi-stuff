@@ -112,7 +112,7 @@ function checkpoints(path: string, owner: string) {
 }
 
 const managerKey = "pi-manager-enabled";
-const statusKey = "pi-manager";
+const statusKey = "manager";
 const usage =
   "Use /manager [on <name>|off|rename <name>]; names use lowercase letters, digits and hyphens";
 

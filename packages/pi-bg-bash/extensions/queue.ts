@@ -3,7 +3,7 @@ import { Box, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { cleanText, formatDuration } from "./lib.ts";
 
 const key = "notification-queue";
-const levels = ["urgent", "steer", "digest"] as const;
+const levels = ["urgent", "general"] as const;
 export type Level = (typeof levels)[number];
 
 export type Notice = {
@@ -13,14 +13,13 @@ export type Notice = {
   details: Record<string, unknown>;
   reference?: string;
   level: Level;
-  canSteer?: () => boolean;
-  wakeIfIdle?: boolean;
 };
 type Item = Notice & { at: number };
 
 export function createQueue(pi: ExtensionAPI, batchMs: number) {
   let ctx: ExtensionContext | undefined;
   let closed = false;
+  let running = false;
   let items: Item[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let clock: ReturnType<typeof setInterval> | undefined;
@@ -36,28 +35,28 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
     }
     if (!ctx?.hasUI) return;
     const { ui } = ctx;
-    ui.setStatus(
-      key,
-      ["urgent", "digest", "steer"]
-        .map((level) => `${level} ${items.filter((item) => item.level === level).length}`)
-        .join(" · "),
-    );
+    const counts = levels.flatMap((level) => {
+      const count = items.filter((item) => item.level === level).length;
+      return count ? [`${count} ${level}`] : [];
+    });
+    const title = ["Background notifications", ...counts].join(" · ");
     const preview = ordered().slice(0, 5);
     ui.setWidget(
       key,
       preview.length
         ? (_tui, theme) => ({
-            render: (width) =>
-              preview.map((item) =>
+            render: (width) => [
+              truncateToWidth(title, width),
+              ...preview.map((item) =>
                 theme.fg(
-                  item.level === "urgent" ? "warning" : item.level === "digest" ? "dim" : "accent",
+                  item.level === "urgent" ? "warning" : "dim",
                   truncateToWidth(line(item), width),
                 ),
               ),
+            ],
             invalidate() {},
           })
         : undefined,
-      { placement: "belowEditor" },
     );
     if (items.length && !clock) {
       clock = setInterval(update, 1000);
@@ -66,13 +65,6 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
   }
 
   function send(level: Level) {
-    if (level === "steer") {
-      for (const item of items) {
-        if (item.level === "steer" && !item.canSteer?.()) {
-          item.level = item.wakeIfIdle ? "urgent" : "digest";
-        }
-      }
-    }
     const batch = items.filter((item) => item.level === level);
     if (!batch.length) return;
     items = items.filter((item) => item.level !== level);
@@ -99,44 +91,52 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
           };
     pi.sendMessage(
       message,
-      level === "digest"
+      level === "general"
         ? { deliverAs: "nextTurn" }
-        : { deliverAs: level === "urgent" ? "followUp" : "steer", triggerTurn: true },
+        : running
+          ? { deliverAs: "steer", triggerTurn: true }
+          : { triggerTurn: true },
     );
+  }
+
+  function scheduleUrgent() {
+    if (!ctx || timer || !items.some((item) => item.level === "urgent")) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!running && ctx?.isIdle() !== true) {
+        scheduleUrgent();
+        return;
+      }
+      send("urgent");
+      update();
+    }, batchMs);
+    timer.unref();
   }
 
   function enqueue(notice: Notice) {
     if (closed) return false;
-    const level = notice.level === "steer" && !notice.wakeIfIdle && !notice.canSteer?.()
-      ? "digest"
-      : notice.level;
     items.push({
       ...notice,
       summary: cleanText(notice.summary).replace(/\s+/g, " ").slice(0, 220),
-      level,
       at: Date.now(),
     });
-    if (level !== "digest" && !timer) {
-      timer = setTimeout(() => {
-        timer = undefined;
-        send("steer");
-        send("urgent");
-        update();
-      }, batchMs);
-      timer.unref();
-    }
+    scheduleUrgent();
     update();
     return true;
   }
 
   pi.on("session_start", (_event, context) => {
     closed = false;
+    running = false;
     ctx = context;
+    scheduleUrgent();
     update();
   });
+  pi.on("agent_start", () => { running = true; });
+  pi.on("agent_settled", () => { running = false; });
   pi.on("before_agent_start", (event) => {
     if ("messageType" in event && event.messageType !== "user") return;
-    send("digest");
+    send("general");
     update();
   });
   pi.on("session_shutdown", () => {
@@ -144,7 +144,6 @@ export function createQueue(pi: ExtensionAPI, batchMs: number) {
     clearTimeout(timer);
     clearInterval(clock);
     if (ctx?.hasUI) {
-      ctx.ui.setStatus(key, undefined);
       ctx.ui.setWidget(key, undefined);
     }
     timer = clock = ctx = undefined;

@@ -88,7 +88,7 @@ test("only urgent events start a turn; general and low wait for the next natural
     ["manager-urgent", { deliverAs: "followUp", triggerTurn: true }],
   ]);
   assert.deepEqual(acks, [{ seq: 3 }, { seq: 4, turn: { mode: "turn", events: 1 } }]);
-  assert.equal(h.status.get("manager-events"), "events: 1 general · 2 low");
+  assert.equal(h.status.get("manager-events"), "· events 1 general · 2 low");
   h.hooks.emit("agent_start", {});
   assert.equal(h.status.get("manager-events"), undefined);
 });
@@ -188,7 +188,7 @@ test("a missing named subscription is shown and retried without creating it", as
   await settle();
   assert.equal(
     h.status.get("manager-mgrd"),
-    "No mgrd subscription: project receives no events until rules are PUT to /subscriptions/project/rules",
+    "· mgrd subscription missing; PUT rules to /subscriptions/project/rules to receive events",
   );
   t.mock.timers.tick(retryMs - 1);
   await settle();
@@ -280,7 +280,7 @@ test("an instruction read that fails delivers nothing and retries the pull", asy
   });
   await settle();
   assert.deepEqual(h.sent, []);
-  assert.equal(h.status.get("manager-mgrd"), "mgrd unavailable");
+  assert.equal(h.status.get("manager-mgrd"), "· mgrd unavailable");
   t.mock.timers.tick(retryMs);
   await settle();
   assert.equal(h.sent.length, 1);
@@ -317,7 +317,7 @@ test("an ack rejected with 400 stops the loop, shows the error and resumes only 
   ]);
   assert.equal(
     h.status.get("manager-mgrd"),
-    "mgrd rejected ack for manager (seq is ahead of the event log); run /manager on manager to resume",
+    "· mgrd rejected ack (seq is ahead of the event log); run /manager on to resume",
   );
   reject = false;
   h.events.emit("pi-stuff:role", { role: "manager", name: "manager" });

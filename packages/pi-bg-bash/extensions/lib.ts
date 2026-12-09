@@ -250,26 +250,14 @@ export function describeJob(job: JobInfo, now: number): string {
   return `${job.id} [${status}] ${name}${cmd}`;
 }
 
-function shortLabel(job: JobInfo, max: number): string {
-  const name = (job.label || job.command).replace(/\s+/g, " ").trim();
-  return name.length > max ? `${name.slice(0, max - 1)}…` : name;
-}
-
-export function statusText(running: (JobInfo & { notifyOn?: string })[], now: number, scheduled = 0): string {
-  const watchers = running.filter((job) => job.notifyOn);
-  const commands = running.filter((job) => !job.notifyOn);
-  const groups = [["running", commands], ["watching", watchers]] as const;
-  const parts: string[] = [];
-  for (const [state, jobs] of groups) {
-    if (jobs.length === 1) {
-      const job = jobs[0];
-      parts.push(`${state}: ${job.id} ${shortLabel(job, groups.every(([, other]) => other === jobs || !other.length) ? 32 : 16)} (${formatDuration(now - job.startedAt)} uptime)`);
-    } else if (jobs.length > 1) {
-      parts.push(`${jobs.length} ${state}`);
-    }
-  }
-  if (scheduled) parts.push(`${scheduled} scheduled`);
-  return `Background: ${parts.join(" · ")}`;
+export function jobWidgetLines(jobs: (JobInfo & { notifyOn?: string })[]): string[] {
+  const lines = jobs.slice(0, 5).map((job) => {
+    const label = cleanText(job.label || job.command).replace(/\s+/g, " ").trim();
+    const state = job.state === "scheduled" ? "scheduled" : job.notifyOn ? "watching" : "running";
+    return redact(`${job.id} · ${state} · ${label}`);
+  });
+  if (jobs.length > 5) lines.push(`${jobs.length} background jobs total`);
+  return lines;
 }
 
 function shellWords(command: string): string[] {

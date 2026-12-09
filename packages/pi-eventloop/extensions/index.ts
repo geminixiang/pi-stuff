@@ -11,10 +11,10 @@ import {
 
 function mgrdStatus(name: string, state: Availability) {
   if (state === true) return undefined;
-  if (state === false) return "mgrd unavailable";
+  if (state === false) return "· mgrd unavailable";
   if (state === "missing")
-    return `No mgrd subscription: ${name} receives no events until rules are PUT to /subscriptions/${name}/rules`;
-  return `mgrd rejected ack for ${name} (${state.rejected.trim()}); run /manager on ${name} to resume`;
+    return `· mgrd subscription missing; PUT rules to /subscriptions/${name}/rules to receive events`;
+  return `· mgrd rejected ack (${state.rejected.trim()}); run /manager on to resume`;
 }
 
 export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
@@ -28,8 +28,8 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
 
   function status() {
     const text =
-      counts.general + counts.low
-        ? `events: ${counts.general} general · ${counts.low} low`
+      name && counts.general + counts.low
+        ? `· events ${counts.general} general · ${counts.low} low`
         : undefined;
     ctx?.ui.setStatus("manager-events", text);
   }
