@@ -32,6 +32,7 @@ Run these steps for every piece of work. Each ends on a checkable criterion.
 
 ## No black holes
 
+- Use `worker_model` to switch an existing Pi worker's model in place; do not open a shell worker to run `pi --session`. A `pending` or `unconfirmed` result does not mean the model switched; check the actual model with `worker_list` before reporting success.
 - Check `worker_list` each turn before reporting who is working. Handle blocked notices first: resolve them within existing approval and ask only when the user must act.
 - Read `data.reply` in the turn-ended event before the review gate. If it is absent or marked `data.truncated`, use `worker_reply` (note that `worker_reply` reads the worker's latest reply, which may be from a later turn). Marked terminal output isn't a verified reply. A worker turn ending is evidence for review, not a reason to close the task automatically.
 - Start [pi-manager](../../packages/pi-manager/README.md) from the manager's Rex pane. After a disconnect, check the worker and transcript; Rex cannot replay missed events.

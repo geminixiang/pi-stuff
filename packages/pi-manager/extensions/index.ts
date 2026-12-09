@@ -610,7 +610,14 @@ function registerManager(pi: ExtensionAPI) {
     | { manager: Manager; watcher: Watcher; controller: AbortController; done: Promise<void> }
     | undefined;
   let pending = Promise.resolve();
-  const names = ["worker_new", "worker_list", "worker_send", "worker_close", "worker_reply"];
+  const names = [
+    "worker_new",
+    "worker_list",
+    "worker_send",
+    "worker_close",
+    "worker_reply",
+    "worker_model",
+  ];
   function requireActive() {
     if (!active) throw new Error("Manager mode is off");
     return active.manager;
@@ -655,6 +662,12 @@ function registerManager(pi: ExtensionAPI) {
     );
   }
 
+  function application(receipt: ReturnType<ModelRequests["result"]>) {
+    if (!receipt) return "not applied";
+    if (receipt.error) return "rejected";
+    return receipt.pending ? "pending" : "applied";
+  }
+
   function model(requested: string | undefined, ctx: ExtensionContext) {
     return mutate(async (manager) => {
       if (requested !== undefined) {
@@ -683,7 +696,7 @@ function registerManager(pi: ExtensionAPI) {
               : undefined;
           return {
             ...worker,
-            application: result?.error ? "rejected" : result ? "applied" : "not applied",
+            application: application(result),
             result,
           };
         }),
@@ -859,6 +872,58 @@ function registerManager(pi: ExtensionAPI) {
         if (model !== undefined) resolveWorkerModel(model, ctx.modelRegistry);
         const worker = await manager.create({ ...args, cwd, model });
         return result({ ...worker, owner: manager.owner });
+      });
+    },
+  });
+  pi.registerTool({
+    name: "worker_model",
+    label: "Change worker model",
+    description:
+      "Switch an owned Pi worker to provider/model[:thinking] in place after its current turn. Set default to save the model for future Pi workers only if this call confirms it was applied.",
+    parameters: Type.Object({
+      n: tabNumber,
+      model: Type.String(),
+      default: Type.Optional(Type.Boolean()),
+    }),
+    async execute(_id, args, signal, _update, ctx) {
+      return mutate(async (manager) => {
+        signal?.throwIfAborted();
+        const worker = await manager.tab(args.n);
+        if (worker.kind !== "pi") throw new Error("Only Pi workers can change model");
+        resolveWorkerModel(args.model, ctx.modelRegistry);
+        const box = new ModelRequests(getAgentDir(), worker.blockId);
+        const request = box.submit(manager.owner, worker.n, args.model);
+        const deadline = Date.now() + 2000;
+        let receipt = box.result(request.id);
+        while (!receipt && Date.now() < deadline) {
+          await wait(50, undefined, { signal });
+          if (box.request()?.id !== request.id)
+            throw new Error("Worker model request was superseded");
+          receipt = box.result(request.id);
+        }
+        const state = receipt ? application(receipt) : "unconfirmed";
+        const saveDefault = args.default === true && state === "applied";
+        if (saveDefault) {
+          try {
+            await put(modelPath(manager), args.model);
+          } catch (error) {
+            throw new Error(
+              `Worker request ${state}; could not save manager default: ${String(error)}`,
+            );
+          }
+        }
+        return result({
+          n: worker.n,
+          model: args.model,
+          application: state,
+          defaultUpdated: saveDefault,
+          ...(receipt
+            ? { result: receipt }
+            : {
+                reason:
+                  "No acknowledgement; the worker may not have loaded the current pi-manager extension. Use worker_list to check its actual model before retrying.",
+              }),
+        });
       });
     },
   });
