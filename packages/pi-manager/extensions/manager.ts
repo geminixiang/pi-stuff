@@ -268,14 +268,22 @@ export class Watcher {
     checkpoints: Checkpoint[] = [],
   ) {
     for (const entry of checkpoints) {
-      this.saved.set(entry.blockId, entry);
-      if (entry.cursor) this.cursors.set(entry.blockId, entry.cursor);
+      const previous = this.saved.get(entry.blockId);
+      if (!previous || previous.at <= entry.at) {
+        this.saved.set(entry.blockId, entry);
+        if (entry.cursor) this.cursors.set(entry.blockId, entry.cursor);
+      }
       const at = terminalAt(entry.signature);
       if (at !== undefined) {
         const prev = this.turnSince.get(entry.blockId);
         if (prev === undefined || at + 1 > prev) this.turnSince.set(entry.blockId, at + 1);
       }
     }
+  }
+
+  rebind(emit: (notice: Notice) => void, warn: (msg: string) => void) {
+    this.emit = emit;
+    this.warn = warn;
   }
 
   private add(fn: () => Promise<void>) {

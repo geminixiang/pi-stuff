@@ -1,8 +1,14 @@
-import type { ExtensionAPI, SessionStartEvent } from "@earendil-works/pi-coding-agent";
+import {
+  SessionManager,
+  type ExtensionAPI,
+  type SessionShutdownEvent,
+  type SessionStartEvent,
+} from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -131,11 +137,18 @@ if (args.includes("session.view")) {
 chmodSync(join(dir, "rex"), 0o755);
 writeFileSync(join(dir, "package.json"), '{"type":"commonjs"}');
 
-const saved = { path: process.env.PATH, block: process.env.REX_BLOCK };
+const saved = {
+  path: process.env.PATH,
+  block: process.env.REX_BLOCK,
+  agentDir: process.env.PI_CODING_AGENT_DIR,
+};
+process.env.PI_CODING_AGENT_DIR = dir;
 process.env.PATH = `${dir}:${dirname(process.execPath)}`;
 delete process.env.REX_BLOCK;
 after(() => {
   process.env.PATH = saved.path;
+  if (saved.agentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = saved.agentDir;
   if (saved.block !== undefined) process.env.REX_BLOCK = saved.block;
   server.close();
   store.close();
@@ -146,6 +159,7 @@ const block = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart
 const labels = [tag("alpha", 1, "pi", 5), tag("other", 2, "shell"), tag("alpha", 3, "codex")];
 
 beforeEach(() => {
+  rmSync(join(dir, "pi-manager", "checkpoints"), { recursive: true, force: true });
   store.db.exec("DELETE FROM turns; DELETE FROM classified; DELETE FROM subscription");
   store.setRules("alpha", [{ level: "general", filter: { prefix: { source: "" } } }]);
   writeFileSync(
@@ -220,7 +234,7 @@ const host: Host = {
   remove: async (file) => void created.delete(file),
 };
 
-function harness() {
+function harness(sessionFile?: string, appendError?: Error, extension: typeof activate = activate) {
   const hooks = new EventEmitter();
   const events = new EventEmitter();
   const flags: string[] = [];
@@ -232,7 +246,7 @@ function harness() {
   let entries: Entry[] = [];
   const ctx = {
     hasUI: false,
-    sessionManager: { getEntries: () => entries },
+    sessionManager: { getEntries: () => entries, getSessionFile: () => sessionFile },
     ui: {
       select: async (_title: string, _options: string[]): Promise<string | undefined> => undefined,
       notify: (message: string) => messages.push(message),
@@ -247,7 +261,7 @@ function harness() {
     roles.push(role);
     names.push(name);
   });
-  activate(
+  extension(
     {
       events,
       on: hooks.on.bind(hooks),
@@ -258,8 +272,10 @@ function harness() {
         assert.equal(name, "manager");
         command = spec.handler;
       },
-      appendEntry: (customType: string, data: unknown) =>
-        entries.push({ type: "custom", customType, data }),
+      appendEntry: (customType: string, data: unknown) => {
+        if (appendError) throw appendError;
+        entries.push({ type: "custom", customType, data });
+      },
       getActiveTools: () => [],
       setActiveTools: () => {},
     } as unknown as ExtensionAPI,
@@ -285,8 +301,9 @@ function harness() {
       return titles;
     },
     run: (args: string) => command(args, ctx),
-    stop: async () => {
-      for (const handler of hooks.listeners("session_shutdown")) await handler({}, ctx);
+    stop: async (event: Omit<SessionShutdownEvent, "type"> = { reason: "quit" }) => {
+      for (const handler of hooks.listeners("session_shutdown"))
+        await handler({ type: "session_shutdown", ...event }, ctx);
     },
     start: async (
       state: Entry[] = entries,
@@ -337,54 +354,83 @@ test("manager mode is off by default, changes in place, and follows the session 
   await assert.rejects(app.run("invalid"), /Use \/manager/);
 });
 
-test("session transitions carry the live manager name unless resume supplies a target record", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "manager-session-"));
-  t.after(() => rmSync(dir, { recursive: true }));
-  const previousSessionFile = join(dir, "source.jsonl");
-  const record = (data: unknown): Entry => ({
-    type: "custom",
-    customType: "pi-manager-enabled",
-    data,
-  });
-  const previous = harness();
-  await previous.start([record("stale"), record("alpha")]);
-  await previous.stop();
-  const save = () =>
-    writeFileSync(
-      previousSessionFile,
-      previous
-        .entries()
-        .map((entry) => JSON.stringify(entry))
-        .join("\n"),
-    );
-  save();
+const enabled = (data: unknown): Entry => ({
+  type: "custom",
+  customType: "pi-manager-enabled",
+  data,
+});
+
+test("manager transfers through consecutive unflushed sessions and only resumes into unmarked targets", async () => {
+  const sessions = join(dir, "unflushed");
+  mkdirSync(sessions, { recursive: true });
+  const fresh = () => SessionManager.create(dir, sessions).getSessionFile()!;
+  const reloaded = new URL("../extensions/index.ts", import.meta.url);
+  reloaded.searchParams.set("runtime", "replacement");
+  const { default: replacement } = (await import(reloaded.href)) as { default: typeof activate };
+  let previousSessionFile = fresh();
+  let previous = harness(previousSessionFile);
+  await previous.start([]);
+  await previous.run("on alpha");
   for (const [reason, target, expected, appended] of [
-    ["new", [], "alpha", [record("alpha")]],
-    ["fork", [record("stale")], "alpha", [record("alpha")]],
-    ["resume", [], "alpha", [record("alpha")]],
-    ["resume", [record("beta")], "beta", []],
-    ["resume", [record("beta"), record(false)], undefined, []],
-    ["reload", [record("beta")], "beta", []],
-    ["reload", [record(true)], undefined, []],
+    ["new", [], "alpha", [enabled("alpha")]],
+    ["reload", [], "alpha", [enabled("alpha")]],
+    ["new", [], "alpha", [enabled("alpha")]],
+    ["fork", [enabled("stale")], "alpha", [enabled("alpha")]],
+    ["resume", [], "alpha", [enabled("alpha")]],
+    ["resume", [enabled("beta")], "beta", []],
+    ["resume", [enabled(false)], undefined, []],
+    ["fork", [enabled("stale")], undefined, [enabled(false)]],
   ] as const) {
-    const app = harness();
-    await app.start([...target], { reason, previousSessionFile });
-    assert.deepEqual(app.names, [expected], reason);
-    assert.deepEqual(app.entries(), [...target, ...appended], reason);
-    assert.equal(app.statuses.at(-1), expected ? `manager: ${expected}` : undefined, reason);
+    assert.equal(existsSync(previousSessionFile), false);
+    const targetSessionFile = reason === "reload" ? previousSessionFile : fresh();
+    const next = harness(targetSessionFile, undefined, replacement);
+    await previous.stop({ reason, targetSessionFile });
+    await next.start([...target], { reason, previousSessionFile });
+    assert.deepEqual(next.names, [expected], reason);
+    assert.deepEqual(next.entries(), [...target, ...appended], reason);
+    assert.equal(next.statuses.at(-1), expected ? `manager: ${expected}` : undefined, reason);
+    previous = next;
+    previousSessionFile = targetSessionFile;
   }
-  await previous.start();
-  await previous.run("off");
   await previous.stop();
-  save();
-  const fork = harness();
-  await fork.start([record("stale")], { reason: "fork", previousSessionFile });
-  assert.deepEqual(fork.names, [undefined]);
-  assert.deepEqual(fork.entries(), [record("stale"), record(false)]);
-  const missing = harness();
-  await missing.start([], { reason: "new", previousSessionFile: join(dir, "missing.jsonl") });
-  assert.deepEqual(missing.names, [undefined]);
-  assert.equal(missing.statuses.at(-1), undefined);
+  const blank = harness(fresh());
+  await blank.start([]);
+  assert.deepEqual(blank.names, [undefined]);
+  const legacy = harness(fresh());
+  await legacy.start([enabled(true)], { reason: "reload" });
+  assert.deepEqual(legacy.names, [undefined]);
+});
+
+test("automatic restoration warns if another pane holds the owner", async () => {
+  managerPanes([[51, "beta"]]);
+  for (const reason of ["startup", "resume"] as const) {
+    const app = harness();
+    await app.start([enabled("beta")], { reason });
+    assert.ok(
+      app.messages.some((msg) => msg.startsWith("Another pane already has manager beta on.")),
+    );
+    await app.stop();
+  }
+});
+
+test("a target write failure is reported without dropping the live manager", async () => {
+  const previousSessionFile = join(dir, "source-not-written.jsonl");
+  const targetSessionFile = join(dir, "target-not-written.jsonl");
+  const previous = harness(previousSessionFile);
+  await previous.start([enabled("alpha")]);
+  await previous.stop({ reason: "new", targetSessionFile });
+  const next = harness(
+    targetSessionFile,
+    Object.assign(new Error("disk unavailable"), { code: "ENOENT" }),
+  );
+  await next.start([], { reason: "new", previousSessionFile });
+  assert.deepEqual(next.names, ["alpha"]);
+  assert.ok(
+    next.messages.some((msg) =>
+      /could not save manager alpha in this session: disk unavailable/i.test(msg),
+    ),
+  );
+  await next.stop();
 });
 
 test("a name persists on resume and can change in place", async (t) => {
@@ -459,12 +505,18 @@ test("a watcher failure reaches mgrd as an event owned by this manager, not only
   assert.ok(app.messages.some((message) => /pi-manager:/.test(message)));
 });
 
-const confirmed = (entries: Entry[]) =>
-  entries.filter(
-    ({ customType, data }) =>
-      customType === "pi-manager-checkpoint" &&
-      !(data && typeof data === "object" && "report" in data),
-  );
+function checkpointsFor(owner = "alpha"): { report?: { id: string } }[] {
+  const path = join(dir, "pi-manager", "checkpoints", `${owner}.jsonl`);
+  return existsSync(path)
+    ? readFileSync(path, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : [];
+}
+
+const confirmed = () => checkpointsFor().filter((checkpoint) => !checkpoint.report);
 
 async function mgrdDown(t: { after: (fn: () => Promise<void>) => void }) {
   const closed = new Promise((resolve) => server.close(resolve));
@@ -628,6 +680,7 @@ test("a first done report that mgrd missed is sent once by the rebuilt session",
   atomicWrite(files.status, JSON.stringify(working));
   await mgrdDown(t);
   const before = harness();
+  t.after(() => before.stop());
   await before.start([]);
   await before.run("on alpha");
   await eventually(() =>
@@ -650,19 +703,17 @@ test("a first done report that mgrd missed is sent once by the rebuilt session",
       },
     }),
   );
-  await eventually(() =>
-    before.entries().some(({ data }) => data && typeof data === "object" && "report" in data),
-  );
+  await eventually(() => checkpointsFor().some((checkpoint) => checkpoint.report));
   await new Promise((resolve) => setTimeout(resolve, 200));
   await before.run("off");
   assert.deepEqual(reported("worker"), []);
-  assert.deepEqual(confirmed(before.entries()), []);
+  assert.deepEqual(confirmed(), []);
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   const after = harness();
   t.after(() => after.run("off"));
   await after.start(before.entries());
   await after.run("on alpha");
-  await eventually(() => confirmed(after.entries()).length === 1);
+  await eventually(() => confirmed().length === 1);
   await after.run("off");
   await after.run("on alpha");
   await new Promise((resolve) => setTimeout(resolve, 300));
@@ -1467,7 +1518,7 @@ test("after restoring a confirmed checkpoint (/manager off then on), opening and
   );
   atomicWrite(files.status, JSON.stringify(doneA));
   atomicWrite(files.event, statusEvent(doneA));
-  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await eventually(() => reported("worker").length === 1 && confirmed().length === 1);
   await app.run("off");
   rmSync(files.event, { force: true });
   writeFileSync(files.log, "");
@@ -1579,7 +1630,7 @@ test("after restoring a confirmed checkpoint (/manager off then on), a failed ma
   );
   atomicWrite(files.status, JSON.stringify(errA));
   atomicWrite(files.event, statusEvent(errA));
-  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await eventually(() => reported("worker").length === 1 && confirmed().length === 1);
   await app.run("off");
   rmSync(files.event, { force: true });
   writeFileSync(files.log, "");
@@ -1690,7 +1741,7 @@ test("after restoring while worker is blocked (auth), closing the dialog does no
   );
   atomicWrite(files.status, JSON.stringify(blockedAuth));
   atomicWrite(files.event, [statusEvent(doneA), statusEvent(blockedAuth)].join("\n"));
-  await eventually(() => reported("worker").length === 2 && confirmed(app.entries()).length === 2);
+  await eventually(() => reported("worker").length === 2 && confirmed().length === 2);
   await app.run("off");
   rmSync(files.event, { force: true });
   writeFileSync(files.log, "");
@@ -1936,7 +1987,7 @@ test("after restoring on an idle snapshot following an aborted 429 retry, a fail
       statusEvent(idleB),
     ].join("\n"),
   );
-  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await eventually(() => reported("worker").length === 1 && confirmed().length === 1);
   await app.run("off");
   rmSync(files.event, { force: true });
   writeFileSync(files.log, "");
@@ -2070,7 +2121,7 @@ test("after restoring on an idle snapshot following an aborted stream, a failed 
       statusEvent(idleB),
     ].join("\n"),
   );
-  await eventually(() => reported("worker").length === 1 && confirmed(app.entries()).length === 1);
+  await eventually(() => reported("worker").length === 1 && confirmed().length === 1);
   await app.run("off");
   rmSync(files.event, { force: true });
   writeFileSync(files.log, "");
@@ -2102,7 +2153,39 @@ test("after restoring on an idle snapshot following an aborted stream, a failed 
   assert.doesNotMatch(String(data.get("content")), /reply=pi-transcript/);
 });
 
-test("a worker report advances the checkpoint only after mgrd stores it, and is resent next round", async (t) => {
+test("a worker finishing between same-owner sessions is reported once", async (t) => {
+  process.env.REX_BLOCK = block(50);
+  t.after(() => delete process.env.REX_BLOCK);
+  store.db.exec("DELETE FROM events");
+  const source = join(dir, "watcher-gap-source.jsonl");
+  const target = join(dir, "watcher-gap-target.jsonl");
+  writeFileSync(source, JSON.stringify(enabled("alpha")));
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "working", updated_at: "2026-12-07T00:00:00Z" }),
+  );
+  const before = harness(source);
+  const after = harness(target);
+  t.after(() => after.stop());
+  await before.start([enabled("alpha")]);
+  await eventually(() =>
+    calls().some((args) => args.includes("program_status") && args.includes(block(3))),
+  );
+  await before.stop({ reason: "new", targetSessionFile: target });
+  writeFileSync(
+    files.status,
+    JSON.stringify({ state: "done", updated_at: "2026-12-07T00:00:01Z" }),
+  );
+  await after.start([], { reason: "new", previousSessionFile: source });
+  const completed = () =>
+    reported("worker").filter(
+      (event) => event.get("subject") === "worker/alpha/3" && event.get("type") === "worker.done",
+    );
+  await eventually(() => completed().length === 1);
+  assert.equal(completed().length, 1);
+});
+
+test("a worker report advances the checkpoint only after mgrd stores it, and is resent in a new session", async (t) => {
   process.env.REX_BLOCK = block(50);
   t.after(() => delete process.env.REX_BLOCK);
   store.db.exec("DELETE FROM events");
@@ -2122,8 +2205,12 @@ test("a worker report advances the checkpoint only after mgrd stores it, and is 
     if (!server.listening)
       await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   });
-  const app = harness();
-  t.after(() => app.run("off"));
+  const source = join(dir, "worker-retry-source.jsonl");
+  const target = join(dir, "worker-retry-target.jsonl");
+  writeFileSync(source, JSON.stringify(enabled("alpha")));
+  const app = harness(source);
+  const next = harness(target);
+  t.after(() => next.stop());
   await app.start([]);
   await app.run("on alpha");
   await eventually(() =>
@@ -2131,15 +2218,23 @@ test("a worker report advances the checkpoint only after mgrd stores it, and is 
       '"block:00000000-0000-0000-0000-000000000003","format"',
     ),
   );
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  const checkpoints = () => confirmed(app.entries());
-  assert.deepEqual(checkpoints(), []);
+  await eventually(() => checkpointsFor().filter((entry) => entry.report).length === 2);
+  const ids = checkpointsFor().flatMap((entry) => (entry.report ? [entry.report.id] : []));
+  assert.deepEqual(confirmed(), []);
   assert.deepEqual(reported("worker"), []);
+  await app.stop({ reason: "new", targetSessionFile: target });
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
-  await app.run("off");
-  await app.run("on alpha");
-  await eventually(() => checkpoints().length === 2);
+  const other = harness(join(dir, "different-owner.jsonl"));
+  await other.start([enabled("beta")]);
+  await other.stop();
+  assert.deepEqual(reported("worker"), []);
+  await next.start([], { reason: "new", previousSessionFile: source });
+  await eventually(() => confirmed().length === 2);
   const events = reported("worker");
+  assert.deepEqual(
+    events.map((event) => event.get("id")),
+    ids,
+  );
   assert.deepEqual(
     events.map((event) => [event.get("type"), event.get("owner"), event.get("subject")]),
     [
