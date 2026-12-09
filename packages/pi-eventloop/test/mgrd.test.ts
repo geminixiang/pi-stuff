@@ -14,6 +14,11 @@ const pulled = (seq: number, level: Pulled["level"]): Pulled => ({
 function scripted(batches: Pulled[][], failAcks = 0, instructions?: Record<string, string>) {
   const acks: unknown[] = [];
   const transport: Transport = (method, path, signal, body) => {
+    if (path === "/subscriptions")
+      return Promise.resolve({
+        status: 200,
+        body: JSON.stringify([{ name: "manager", cursor: 0 }]),
+      });
     if (path.endsWith("/instructions"))
       return Promise.resolve({ status: 200, body: JSON.stringify(instructions ?? {}) });
     if (method === "POST") {
@@ -130,6 +135,35 @@ test("a failed ack is retried without delivering the same events again", async (
   await settle();
   assert.equal(h.sent.length, 1);
   assert.deepEqual(acks, [{ seq: 1, turn: { mode: "turn", events: 1 } }]);
+});
+
+test("a committed ack with a lost response is not posted twice or handed to Pi twice", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const sent: number[] = [];
+  const { transport } = scripted([[pulled(1, "urgent")], [pulled(2, "low")]]);
+  const h = harness(t, async (method, path, signal, body) => {
+    if (path === "/subscriptions")
+      return {
+        status: 200,
+        body: JSON.stringify([
+          { name: "other", cursor: 0 },
+          { name: "manager", cursor: 1 },
+        ]),
+      };
+    if (method === "POST") {
+      sent.push(JSON.parse(body!).seq);
+      if (sent.length === 1) throw new Error("lost response after commit");
+    }
+    return transport(method, path, signal, body);
+  });
+  await settle();
+  t.mock.timers.tick(retryMs);
+  await settle();
+  assert.deepEqual(sent, [1, 2]);
+  assert.deepEqual(
+    h.sent.map(([level]) => level),
+    ["manager-urgent", "manager-low"],
+  );
 });
 
 test("renaming a manager aborts its old poll and sends pull and ack to each matching subscription", async (t) => {
@@ -291,6 +325,11 @@ test("an ack rejected with 400 stops the loop, shows the error and resumes only 
   const calls: [string, string][] = [];
   let reject = true;
   const h = harness(t, (method, path, signal) => {
+    if (path === "/subscriptions")
+      return Promise.resolve({
+        status: 200,
+        body: JSON.stringify([{ name: "manager", cursor: 0 }]),
+      });
     if (path.endsWith("/instructions")) return Promise.resolve({ status: 200, body: "{}" });
     calls.push([method, path]);
     if (method === "POST")

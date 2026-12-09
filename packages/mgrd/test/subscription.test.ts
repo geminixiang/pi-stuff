@@ -96,7 +96,7 @@ test("only the first matching rule assigns a level", () => {
   assert.equal(classify([], message("f")), undefined);
 });
 
-test("an ahead ack stays rejected and an exact ack stays idempotent after appends", async () => {
+test("out-of-range and repeated acks do not advance the cursor or count turns", async () => {
   const cursor = store.db.prepare("SELECT cursor FROM subscription WHERE name = 'manager'");
   const turns = store.db.prepare("SELECT count(*) AS n FROM turns");
   store.setRules("manager", rules);
@@ -121,7 +121,7 @@ test("an ahead ack stays rejected and an exact ack stays idempotent after append
   const valid = { ...ahead, seq: first.seq };
   assert.equal((await json("POST", "/ack", valid)).status, 204);
   assert.equal((await post(message("m5"))).status, 201);
-  assert.equal((await json("POST", "/ack", valid)).status, 204);
+  assert.equal((await json("POST", "/ack", valid)).status, 400);
   assert.equal(cursor.get()?.cursor, first.seq);
   assert.equal(turns.get()?.n, initialTurns + 1);
   const pending = await pull();
@@ -251,11 +251,27 @@ test("levels are kept as first classified and opened turns are counted per day",
   fresh.close();
 });
 
+test("a failed pull cannot extend the acknowledgeable range", (t) => {
+  const fresh = openStore(":memory:");
+  t.after(() => fresh.close());
+  fresh.setRules("reader", [fallback]);
+  const first = fresh.add(JSON.stringify(message("first")));
+  assert.equal(typeof first, "number");
+  fresh.add(JSON.stringify(message("second")));
+  fresh.db.exec(
+    "CREATE TRIGGER fail_batch BEFORE INSERT ON classified WHEN NEW.seq = 2 BEGIN SELECT raise(ABORT, 'failed classification'); END",
+  );
+  assert.throws(() => fresh.pending("reader"), /failed classification/);
+  assert.equal(fresh.ack("reader", first!), "outside");
+  assert.equal(fresh.subscriptions()[0].cursor, 0);
+});
+
 test("an automatic rollback preserves the original ack error", (t) => {
   const fresh = openStore(":memory:");
   t.after(() => fresh.close());
   fresh.setRules("manager", [fallback]);
   fresh.add(JSON.stringify(message("a")));
+  fresh.pending("manager");
   fresh.db.exec(`
     CREATE TRIGGER rollback_turn BEFORE INSERT ON turns
     BEGIN SELECT raise(ROLLBACK, 'turn insert failed'); END;

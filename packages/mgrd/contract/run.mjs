@@ -115,7 +115,13 @@ test("invalid envelopes are client errors, not insertions", async (t) => {
     [],
     [event("x")],
     ...[
+      { specversion: undefined },
+      { specversion: 1 },
       { specversion: "0.3" },
+      { id: undefined },
+      { type: undefined },
+      { type: "" },
+      { source: "" },
       { id: "" },
       { id: 1 },
       { source: undefined },
@@ -126,6 +132,14 @@ test("invalid envelopes are client errors, not insertions", async (t) => {
       { dataschema: null },
       { time: 2470000 },
       { time: "now" },
+      { time: "1900-02-29T10:00:00Z" },
+      { time: "2024-04-31T10:00:00Z" },
+      { time: "2024-12-01T24:00:00Z" },
+      { time: "2024-12-01T12:00:00+24:00" },
+      { time: "2025-12-31T23:59:60Z" },
+      { time: "2016-12-31T23:58:60Z" },
+      { time: "2024-12-01T12:00:00.Z" },
+      { time: "2024-12-01T12:00:00.123456789012345Z" },
       { time: "2099-01-01" },
       { time: "12:00" },
       { time: "2026-12-03 10:00:00" },
@@ -134,8 +148,23 @@ test("invalid envelopes are client errors, not insertions", async (t) => {
   ])
     await s.post(value, 400);
   assert.equal((await snapshot(s))[0].backlog, 0);
-  for (const time of ["2026-12-03T10:00:00Z", "2026-12-03t10:00:00.5z"])
+  for (const time of [
+    "2026-12-03T10:00:00Z",
+    "2026-12-03t10:00:00.5z",
+    "2000-02-29T03:00:00+03:00",
+    "2024-12-01T12:00:00.12345678901234Z",
+    "2017-01-01T00:59:60+01:00",
+  ])
     await s.post(event(time, { time }));
+});
+
+test("the ingress body limit counts encoded UTF-8 bytes", async (t) => {
+  const s = await fixture(t);
+  const full = event("byte-limit", { data: "" });
+  const remaining = (1 << 20) - Buffer.byteLength(JSON.stringify(full));
+  full.data = "界".repeat(Math.floor(remaining / 3)) + "x".repeat(remaining % 3);
+  await s.post(full);
+  await s.post({ ...full, data: full.data + "x" }, 413);
 });
 
 test("a truncated HTTP upload closes without losing the listener", async (t) => {
@@ -211,10 +240,13 @@ test("only rule creation makes a subscription; configuration survives rejected u
     await s.put(manager + "/worker-model", model);
     assert.equal(await s.get(manager + "/worker-model"), model);
   }
-  for (const model of ["", " ", "a\nb", "x".repeat(513), null])
+  const byteLimit = "界".repeat(170) + "ab";
+  await s.put(manager + "/worker-model", byteLimit);
+  assert.equal(await s.get(manager + "/worker-model"), byteLimit);
+  for (const model of ["", " ", "a\nb", "x".repeat(513), byteLimit + "x", null])
     await s.put(manager + "/worker-model", model, 400);
   await s.put(manager + "/rules", []);
-  assert.equal(await s.get(manager + "/worker-model"), "provider/model:medium");
+  assert.equal(await s.get(manager + "/worker-model"), byteLimit);
   assert.deepEqual(await s.get(manager + "/instructions"), instructions);
   assert.equal((await snapshot(s))[0].instructions, true);
   await s.put(manager + "/instructions", {});
@@ -222,7 +254,44 @@ test("only rule creation makes a subscription; configuration survives rejected u
   assert.equal((await snapshot(s))[0].instructions, false);
 });
 
-test("fan-out, first match, independent cursors and cumulative retryable ack", async (t) => {
+test("exact matches JSON scalars only", async (t) => {
+  const s = await fixture(t);
+  const rules = [
+    { level: "urgent", filter: { exact: { text: "1", number: 1, flag: false, empty: null } } },
+  ];
+  await s.put(manager + "/rules", rules);
+  for (const nested of [{}, []])
+    await s.put(
+      manager + "/rules",
+      [{ level: "low", filter: { not: { exact: { field: nested } } } }],
+      400,
+    );
+  assert.deepEqual(await s.get(manager + "/rules"), rules);
+  await s.post(event("missing", { text: "1", number: 1, flag: false }));
+  await s.post(event("match", { text: "1", number: 1, flag: false, empty: null }));
+  assert.deepEqual(summary(await poll(s)), [["match", "urgent"]]);
+});
+
+test("rules and events allow 64 JSON containers, including the root", async (t) => {
+  const s = await fixture(t);
+  const rules = (count) => {
+    let filter = { exact: { source: "beeper" } };
+    for (let i = 4; i < count; i++) filter = { not: filter };
+    return [{ level: "general", filter }];
+  };
+  const data = (count) => {
+    let node = null;
+    for (let i = 1; i < count; i++) node = [node];
+    return node;
+  };
+  await s.put(manager + "/rules", rules(64));
+  await s.put(manager + "/rules", rules(65), 400);
+  await s.post(event("too-deep", { data: data(65) }), 400);
+  await s.post(event("at-limit", { data: data(64) }));
+  assert.deepEqual(summary(await poll(s)), [["at-limit", "general"]]);
+});
+
+test("fan-out, first match, independent cursors and cumulative acknowledgements", async (t) => {
   const s = await fixture(t);
   await s.post(event("before"));
   await s.put(manager + "/rules", [urgent, { ...fallback, level: "low" }]);
@@ -233,8 +302,11 @@ test("fan-out, first match, independent cursors and cumulative retryable ack", a
     ["typed", { mentionsme: "true" }],
   ])
     await s.post(event(id, extra));
-  const mine = await poll(s);
   const theirs = await poll(s, other);
+  const unread = await snapshot(s);
+  await ack(s, theirs.at(-1).seq, 400);
+  assert.deepEqual(await snapshot(s), unread);
+  const mine = await poll(s);
   assert.deepEqual(summary(mine), [
     ["mention", "urgent"],
     ["quiet", "low"],
@@ -246,7 +318,7 @@ test("fan-out, first match, independent cursors and cumulative retryable ack", a
   );
   const [a, b, c] = mine.map((row) => row.seq);
   const before = await snapshot(s);
-  for (const bad of ["x", 1.5, c + 100]) await ack(s, bad, 400);
+  for (const bad of ["x", -1, 1.5, c + 100]) await ack(s, bad, 400);
   for (const turn of [
     { mode: "nap", events: 1 },
     { mode: "turn", events: 0 },
@@ -255,14 +327,30 @@ test("fan-out, first match, independent cursors and cumulative retryable ack", a
   assert.deepEqual(await snapshot(s), before);
   await ack(s, b, 204, { mode: "turn", events: 1 });
   await s.post(event("append"));
-  await ack(s, b, 204, { mode: "turn", events: 1 });
-  await ack(s, a);
+  const afterAppend = await snapshot(s);
+  await ack(s, b, 400, { mode: "turn", events: 1 });
+  await ack(s, a, 400);
+  const appended = (await poll(s, other)).at(-1);
+  await ack(s, appended.seq, 400);
+  assert.deepEqual(await snapshot(s), afterAppend);
   assert.deepEqual(summary(await poll(s)), [
     ["typed", "low"],
     ["append", "low"],
   ]);
   assert.deepEqual(summary(await poll(s, other)), [...summary(theirs), ["append", "general"]]);
   await ack(s, c, 204, { mode: "steer", events: 1 });
+});
+
+test("the unacknowledged delivery range survives a restart without another pull", async (t) => {
+  const s = await fixture(t);
+  await s.put(manager + "/rules", [fallback]);
+  await s.put(other + "/rules", [fallback]);
+  await s.post(event("delivered"));
+  const [{ seq }] = await poll(s);
+  await s.restart();
+  await s.send("POST", other + "/ack", 400, { seq });
+  await ack(s, seq);
+  await ack(s, seq, 400);
 });
 
 test("a scan consumes only the unmatched prefix; an unclassified tail uses the new rules", async (t) => {

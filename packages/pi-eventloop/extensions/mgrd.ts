@@ -126,9 +126,27 @@ export async function subscribe(
   const path = `/subscriptions/${encodeURIComponent(name)}`;
   let handed = 0;
   let unacked: { seq: number; turn?: Turn } | undefined;
+  let rejected: string | undefined;
   while (!signal.aborted) {
     try {
-      if (!unacked) {
+      if (unacked) {
+        const response = await transport("GET", "/subscriptions", signal);
+        if (signal.aborted) return;
+        if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
+        const rows = JSON.parse(response.body) as { name: string; cursor: number }[];
+        const row = rows.find((item) => item.name === name);
+        if (!row || row.cursor >= unacked.seq) {
+          unacked = undefined;
+          rejected = undefined;
+          available(row ? true : "missing");
+          continue;
+        }
+        if (rejected !== undefined) {
+          available({ rejected });
+          return;
+        }
+        available(true);
+      } else {
         const response = await transport("GET", `${path}/events`, signal);
         if (signal.aborted) return;
         if (response.status === 404) {
@@ -140,7 +158,7 @@ export async function subscribe(
         const { events } = JSON.parse(response.body) as { events: Pulled[] };
         available(true);
         const fresh = events.filter(({ seq }) => seq > handed);
-        const seq = Math.max(...events.map((pulled) => pulled.seq));
+        const seq = events[events.length - 1].seq;
         let turn: Turn | undefined;
         if (fresh.length) {
           const found = await transport("GET", `${path}/instructions`, signal);
@@ -155,8 +173,8 @@ export async function subscribe(
       const ack = await transport("POST", `${path}/ack`, signal, JSON.stringify(unacked));
       if (signal.aborted) return;
       if (ack.status === 400) {
-        available({ rejected: ack.body });
-        return;
+        rejected = ack.body;
+        continue;
       }
       if (ack.status !== 204) throw new Error(`mgrd answered ${ack.status}`);
       unacked = undefined;

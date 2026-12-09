@@ -160,6 +160,7 @@ test("notification events carry the repository as subject and a reference as dat
   });
   assert.equal(notificationEvent({ id: "7", reason: "mention" }, {}), undefined);
   assert.equal(notificationEvent(notification("7", "yesterday"), {}), undefined);
+  assert.equal(notificationEvent(notification("7", "2023-02-29T01:02:03Z"), {}), undefined);
 });
 
 test("the first poll records a baseline, later polls forward new notifications once", async (t) => {
