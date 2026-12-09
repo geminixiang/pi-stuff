@@ -83,8 +83,8 @@ type beeper struct {
 	started  time.Time
 }
 
-func (p *beeper) get(path string, dst any) error {
-	req, err := http.NewRequest("GET", beeperOrigin+path, nil)
+func (p *beeper) get(ctx context.Context, path string, dst any) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", beeperOrigin+path, nil)
 	if err != nil {
 		return err
 	}
@@ -103,12 +103,12 @@ func (p *beeper) get(path string, dst any) error {
 	}
 	return json.Unmarshal(raw, dst)
 }
-func (p *beeper) accounts() error {
+func (p *beeper) accounts(ctx context.Context) error {
 	var rows []struct {
 		AccountID, Status string
 		User              struct{ ID string }
 	}
-	if err := p.get("/v1/accounts", &rows); err != nil {
+	if err := p.get(ctx, "/v1/accounts", &rows); err != nil {
 		return err
 	}
 	if rows == nil {
@@ -124,7 +124,7 @@ func (p *beeper) accounts() error {
 	}
 	return nil
 }
-func (p *beeper) message(m object) error {
+func (p *beeper) message(ctx context.Context, m object) error {
 	stamp, hasTime := m["timestamp"]
 	if hasTime {
 		if !validTime(stamp) {
@@ -139,7 +139,7 @@ func (p *beeper) message(m object) error {
 	chatID := str(m["chatID"])
 	chat, ok := p.chats[chatID]
 	if !ok {
-		if err := p.get("/v1/chats/"+url.PathEscape(chatID), &chat); err != nil {
+		if err := p.get(ctx, "/v1/chats/"+url.PathEscape(chatID), &chat); err != nil {
 			return err
 		}
 		p.chats[chatID] = chat
@@ -158,7 +158,7 @@ func (p *beeper) message(m object) error {
 	if m["isSender"] == true {
 		e["sender"] = "me"
 	}
-	return p.post(e)
+	return p.post(ctx, e)
 }
 
 type beeperFrame struct {
@@ -166,25 +166,42 @@ type beeperFrame struct {
 	Entries       []object
 }
 
-func readFrames(ctx context.Context, ws *websocket.Conn, frames chan<- beeperFrame, done chan<- error) {
+func readFrames(ctx context.Context, ws *websocket.Conn, frames chan<- beeperFrame) error {
 	for {
 		kind, data, err := ws.Read(ctx)
 		if err != nil {
-			done <- fmt.Errorf("WebSocket closed (%d)", websocket.CloseStatus(err))
-			return
+			code := websocket.CloseStatus(err)
+			if code == -1 {
+				code = websocket.StatusAbnormalClosure
+			}
+			return fmt.Errorf("WebSocket closed (%d)", code)
 		}
 		if kind != websocket.MessageText {
 			continue
 		}
 		var event beeperFrame
 		if err = json.Unmarshal(data, &event); err != nil {
-			done <- err
-			return
+			return err
+		}
+		switch event.Type {
+		case "ready":
+			send, stop := context.WithTimeout(ctx, 10*time.Second)
+			err = ws.Write(send, websocket.MessageText, []byte(`{"type":"subscriptions.set","requestID":"all","chatIDs":["*"]}`))
+			stop()
+			if err != nil {
+				return err
+			}
+			continue
+		case "error":
+			return fmt.Errorf("Beeper WebSocket error: %s", event.Message)
+		case "subscriptions.updated", "message.upserted":
+		default:
+			continue
 		}
 		select {
 		case frames <- event:
 		case <-ctx.Done():
-			return
+			return ctx.Err()
 		}
 	}
 }
@@ -197,7 +214,7 @@ func runBeeper(b bridge) error {
 		return errors.New("Beeper Desktop API token is missing from the login keychain")
 	}
 	p.token = strings.TrimSpace(string(raw))
-	if err = p.accounts(); err != nil {
+	if err = p.accounts(context.Background()); err != nil {
 		return err
 	}
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
@@ -208,39 +225,55 @@ func runBeeper(b bridge) error {
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(-1)
-	ctx, cancel = context.WithCancel(context.Background())
-	defer cancel()
+	ctx, fail := context.WithCancelCause(context.Background())
+	defer fail(nil)
 	frames := make(chan beeperFrame)
-	done := make(chan error, 1)
-	go readFrames(ctx, ws, frames, done)
+	jobs := make(chan beeperFrame)
+	go func() { fail(readFrames(ctx, ws, frames)) }()
+	go func() { fail(p.deliver(ctx, jobs)) }()
+	var queue []beeperFrame
+	for {
+		var send chan<- beeperFrame
+		var next beeperFrame
+		if len(queue) > 0 {
+			send = jobs
+			next = queue[0]
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case f := <-frames:
+			queue = append(queue, f)
+		case send <- next:
+			queue[0] = beeperFrame{}
+			queue = queue[1:]
+		}
+	}
+}
+
+func (p *beeper) deliver(ctx context.Context, jobs <-chan beeperFrame) error {
 	timer := time.NewTicker(time.Minute)
 	defer timer.Stop()
 	for {
 		select {
-		case err = <-done:
-			return err
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-timer.C:
-			if err = p.accounts(); err != nil {
+			if err := p.accounts(ctx); err != nil {
 				return err
 			}
-		case event := <-frames:
+		case event := <-jobs:
 			switch event.Type {
-			case "ready":
-				send, stop := context.WithTimeout(ctx, 10*time.Second)
-				err = ws.Write(send, websocket.MessageText, []byte(`{"type":"subscriptions.set","requestID":"all","chatIDs":["*"]}`))
-				stop()
-				if err != nil {
-					return err
-				}
 			case "subscriptions.updated":
-				if err = b.connected("Messages sent since the previous beeper event may be missing."); err != nil {
+				if err := p.connected(ctx, "Messages sent since the previous beeper event may be missing."); err != nil {
 					return err
 				}
-			case "error":
-				return fmt.Errorf("Beeper WebSocket error: %s", event.Message)
 			case "message.upserted":
 				for _, m := range event.Entries {
-					if err = p.message(m); err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					if err := p.message(ctx, m); err != nil {
 						return err
 					}
 				}

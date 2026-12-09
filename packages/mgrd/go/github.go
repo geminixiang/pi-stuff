@@ -116,26 +116,51 @@ func prose(markdown string) string {
 		}
 		kept = append(kept, line)
 	}
-	s := strings.Join(kept, "\n")
-	var b strings.Builder
-	for {
-		a := strings.IndexByte(s, '`')
-		if a < 0 {
-			b.WriteString(s)
+	return stripCodeSpans(strings.Join(kept, "\n"))
+}
+
+func stripCodeSpans(s string) string {
+	type run struct{ start, end, longestAfter int }
+	var runs []run
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		start := i
+		for i < len(s) && s[i] == '`' {
+			i++
+		}
+		runs = append(runs, run{start: start, end: i})
+	}
+	longest := 0
+	for i := len(runs) - 1; i >= 0; i-- {
+		runs[i].longestAfter = longest
+		longest = max(longest, runs[i].end-runs[i].start)
+	}
+	var kept strings.Builder
+	pos := 0
+	for i := 0; i < len(runs); {
+		r := runs[i]
+		if r.longestAfter == 0 {
 			break
 		}
-		b.WriteString(s[:a])
-		s = s[a:]
-		n := len(s) - len(strings.TrimLeft(s, "`"))
-		end := strings.Index(s[n:], s[:n])
-		if end > 0 {
-			s = s[2*n+end:]
-		} else {
-			b.WriteString(s[:n])
-			s = s[n:]
+		n := r.end - r.start
+		width := min(n, r.longestAfter)
+		open := max(r.start, r.end-(2*width-1))
+		kept.WriteString(s[pos:open])
+		i++
+		for runs[i].end-runs[i].start < width {
+			i++
+		}
+		pos = runs[i].start + width
+		runs[i].start = pos
+		if pos == runs[i].end {
+			i++
 		}
 	}
-	return b.String()
+	kept.WriteString(s[pos:])
+	return kept.String()
 }
 
 type gitHub struct {
@@ -258,7 +283,7 @@ func (g *gitHub) forward(since time.Time) error {
 		return a.UnixMilli() < b.UnixMilli()
 	})
 	for _, e := range events {
-		if err := g.post(e); err != nil {
+		if err := g.post(context.Background(), e); err != nil {
 			return err
 		}
 	}
@@ -268,7 +293,7 @@ func (g *gitHub) forward(since time.Time) error {
 	return nil
 }
 func (g *gitHub) announce(note string) error {
-	if err := g.connected(note); err != nil {
+	if err := g.connected(context.Background(), note); err != nil {
 		return err
 	}
 	g.announced = true

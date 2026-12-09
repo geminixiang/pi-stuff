@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixture, measure, until } from "./fixture.mjs";
@@ -96,11 +96,94 @@ test("Beeper authenticates, subscribes, caches chat facts and deduplicates edits
   assert.equal(f.beeper.chats, 1);
   f.beeper.ws.close(1011);
   await p.failed();
+  assert.equal(reports(f, ".failed").at(-1).data.reason, "WebSocket closed (1011)");
   rmSync(join(f.home, "token"));
   await f.start("beeper-bridge").failed();
   assert.deepEqual(
     reports(f, ".failed").map((e) => e.id),
     ["state:failed:never", "state:failed:" + connected.time],
+  );
+});
+
+for (const [ending, code] of [
+  ["close", 1011],
+  ["terminate", 1006],
+])
+  test("Beeper reports " + ending + " without waiting for outstanding delivery", async (t) => {
+    const f = await fixture(t);
+    f.token();
+    f.beeper.chatType = "single";
+    const p = f.start("beeper-bridge");
+    await until(() => reports(f, ".connected").length);
+    let release;
+    const blocked = new Promise((r) => (release = r));
+    f.beforeReply((e) => (e.type === "com.beeper.message" ? blocked : undefined));
+    try {
+      const send = (id) =>
+        f.beeper.ws.send(
+          JSON.stringify({
+            type: "message.upserted",
+            entries: [{ id, accountID: "a", chatID: "room/1", mentions: [{ id: "Self" }] }],
+          }),
+        );
+      send("one");
+      await until(() => reports(f, ".message").length);
+      send("two");
+      if (ending === "terminate") f.beeper.ws.terminate();
+      else f.beeper.ws.close(code);
+      await p.failed(1000);
+      const [failed] = reports(f, ".failed");
+      assert.equal(failed.id, "state:failed:" + reports(f, ".connected")[0].time);
+      assert.equal(failed.data.reason, "WebSocket closed (" + code + ")");
+      assert.deepEqual(
+        reports(f, ".message").map((e) => [e.data.message, e.chattype, e.mentionsme]),
+        [["one", "single", true]],
+      );
+    } finally {
+      release();
+    }
+  });
+
+test("GitHub observes both poll intervals, validates conditional probes and preserves an empty cursor", async (t) => {
+  const f = await fixture(t),
+    headers = { Date: mod, "Last-Modified": mod };
+  f.routes({ [probe]: ok([], { ...headers, "X-Poll-Interval": "90" }) });
+  const p = f.start("github-bridge");
+  await until(() => f.checkpointValue() === base);
+  const initial = statSync(f.checkpoint);
+  f.routes({ [probe]: ok([], headers) });
+  await until(() => f.requests().length >= 2, 100000);
+  let [first, second] = f.requests();
+  assert.equal(second.status, 304);
+  assert.equal(second.header, "If-Modified-Since: " + mod);
+  assert(second.at - first.at >= 90000);
+  const newer = "Thu, 01 Jan 2026 12:03:00 GMT";
+  f.routes({
+    [probe]: ok([], { Date: newer, "Last-Modified": newer, "X-Poll-Interval": "1" }),
+    [since]: ok([]),
+  });
+  await until(() => f.requests().length >= 3, 70000);
+  assert(f.requests()[2].at - second.at >= 60000);
+  await until(() => f.requests().length >= 5);
+  await p.stop();
+  assert.deepEqual(
+    f
+      .requests()
+      .slice(0, 5)
+      .map(({ path, header, status }) => [path, header, status]),
+    [
+      [probe, undefined, 200],
+      [probe, "If-Modified-Since: " + mod, 304],
+      [probe, "If-Modified-Since: " + mod, 200],
+      [since, undefined, 200],
+      [probe, "If-Modified-Since: " + newer, 304],
+    ],
+  );
+  assert.equal(f.checkpointValue(), base);
+  assert.equal(statSync(f.checkpoint).ino, initial.ino);
+  assert.deepEqual(
+    f.events().map((e) => e.type),
+    ["com.github.bridge.connected"],
   );
 });
 

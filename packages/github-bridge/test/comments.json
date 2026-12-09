@@ -336,5 +336,26 @@
       "bot": false,
       "mentionsme": true
     }
+  },
+  {
+    "comment": {
+      "user": { "login": "ann", "type": "User" },
+      "body": "The Markdown delimiter is ```. @me, can you check `README.md`?"
+    },
+    "want": { "bot": false, "mentionsme": false }
+  },
+  {
+    "comment": {
+      "user": { "login": "ann", "type": "User" },
+      "body": "Write ``` to open a fence; `@me` is an example."
+    },
+    "want": { "bot": false, "mentionsme": true }
+  },
+  {
+    "comment": {
+      "user": { "login": "ann", "type": "User" },
+      "body": "Use `printf '```'; echo @me` in the test."
+    },
+    "want": { "bot": false, "mentionsme": false }
   }
 ]

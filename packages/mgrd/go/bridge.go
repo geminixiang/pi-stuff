@@ -59,14 +59,19 @@ func (b bridge) write(key, value string) error {
 	}
 	return os.Rename(f.Name(), filepath.Join(b.dir, b.source+"-bridge-"+key))
 }
-func (b bridge) post(e object) error {
+func (b bridge) post(ctx context.Context, e object) error {
 	e["source"] = b.source
 	e["specversion"] = "1.0"
 	raw, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
-	res, err := b.client.Post("http://mgrd/events", "application/cloudevents+json", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://mgrd/events", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/cloudevents+json")
+	res, err := b.client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -85,9 +90,9 @@ func (b bridge) post(e object) error {
 		return fmt.Errorf("mgrd answered %d: %s", res.StatusCode, body)
 	}
 }
-func (b bridge) connected(note string) error {
+func (b bridge) connected(ctx context.Context, note string) error {
 	stamp := iso(time.Now())
-	if err := b.post(object{"id": "state:connected:" + stamp, "type": "com." + b.source + ".bridge.connected", "time": stamp, "data": object{"note": note}}); err != nil {
+	if err := b.post(ctx, object{"id": "state:connected:" + stamp, "type": "com." + b.source + ".bridge.connected", "time": stamp, "data": object{"note": note}}); err != nil {
 		return err
 	}
 	return b.write("connected", stamp)
@@ -104,7 +109,7 @@ func (b bridge) failed(reason error) error {
 	if b.source == "github" {
 		what = "notifications"
 	}
-	return b.post(object{"id": "state:failed:" + id, "type": "com." + b.source + ".bridge.failed", "time": iso(time.Now()), "data": object{"reason": reason.Error(), "note": "The bridge restarts automatically; " + what + " are not collected until a connected event follows."}})
+	return b.post(context.Background(), object{"id": "state:failed:" + id, "type": "com." + b.source + ".bridge.failed", "time": iso(time.Now()), "data": object{"reason": reason.Error(), "note": "The bridge restarts automatically; " + what + " are not collected until a connected event follows."}})
 }
 func runBridge(name string) error {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {

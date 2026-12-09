@@ -24,13 +24,13 @@ import { WebSocketServer } from "ws";
 import { openStore } from "../src/store.ts";
 
 const binary = process.argv[2];
-export async function until(check) {
-  const deadline = Date.now() + 6000;
+export async function until(check, timeout = 6000) {
+  const deadline = Date.now() + timeout;
   for (;;) {
     const val = check();
     if (val) return val;
     if (Date.now() > deadline) throw Error("timed out: " + check.toString());
-    await delay(10);
+    await delay(timeout > 6000 ? 100 : 10);
   }
 }
 export async function fixture(t) {
@@ -48,6 +48,7 @@ export async function fixture(t) {
   copyFileSync(new URL("gh.cjs", import.meta.url), join(bin, "gh"));
   chmodSync(join(bin, "gh"), 0o700);
   writeFileSync(join(bin, "calls"), "");
+  writeFileSync(join(bin, "requests"), "");
   const state = binary ? join(profile, "mgrd") : join(home, ".local", "share", "manager");
   mkdirSync(state, { recursive: true });
   const checkpoint = join(state, "github-bridge-checkpoint");
@@ -58,6 +59,7 @@ export async function fixture(t) {
       .all()
       .map((r) => JSON.parse(r.event));
   let reject = 0;
+  let beforeReply;
   const ingress = createServer(async (req, res) => {
     assert.equal(req.url, "/events");
     assert.equal(req.method, "POST");
@@ -71,6 +73,7 @@ export async function fixture(t) {
       return;
     }
     const seq = store.add(raw);
+    if (beforeReply) await beforeReply(JSON.parse(raw));
     res.writeHead(seq === undefined ? 200 : 201).end();
   });
   const runtime = join("/tmp", `mgrd-${process.getuid()}`);
@@ -82,7 +85,7 @@ export async function fixture(t) {
   if (binary) ingress.listen(socket);
   else ingress.listen(23380, "127.0.0.1");
   await once(ingress, "listening");
-  const beeper = { accountStatus: "connected", chats: 0, ws: null, sub: null };
+  const beeper = { accountStatus: "connected", chatType: "group", chats: 0, ws: null, sub: null };
   const upstream = createServer((req, res) => {
     assert.equal(req.headers.authorization, "Bearer fixture-token");
     res.setHeader("Content-Type", "application/json");
@@ -95,7 +98,7 @@ export async function fixture(t) {
     else {
       assert.equal(req.url, "/v1/chats/room%2F1");
       beeper.chats++;
-      res.end(JSON.stringify({ title: "General", network: "Slack", type: "group" }));
+      res.end(JSON.stringify({ title: "General", network: "Slack", type: beeper.chatType }));
     }
   });
   const ws = new WebSocketServer({ server: upstream, path: "/v1/ws" });
@@ -150,11 +153,11 @@ export async function fixture(t) {
     });
     return {
       pid: child.pid,
-      async failed() {
+      async failed(timeout = 6000) {
         assert.equal(
           await Promise.race([
             closed,
-            delay(6000, undefined, { ref: false }).then(() => {
+            delay(timeout, undefined, { ref: false }).then(() => {
               throw Error("no failure: " + log);
             }),
           ]),
@@ -178,6 +181,13 @@ export async function fixture(t) {
     start,
     token: () => writeFileSync(join(home, "token"), "fixture-token\n"),
     reject: (code) => (reject = code),
+    beforeReply: (fn) => (beforeReply = fn),
+    requests: () =>
+      readFileSync(join(bin, "requests"), "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
     routes: (routes) => {
       writeFileSync(join(bin, "routes.tmp"), JSON.stringify(routes));
       renameSync(join(bin, "routes.tmp"), join(bin, "routes.json"));

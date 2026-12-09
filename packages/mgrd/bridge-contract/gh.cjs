@@ -4,9 +4,14 @@ const dir = __dirname;
 const args = process.argv.slice(2);
 if (args.slice(0, 4).join(" ") !== "api --hostname github.com -i") process.exit(2);
 const path = args.at(-1);
-const modified = args.includes("-H")
-  ? args[args.indexOf("-H") + 1].slice("If-Modified-Since: ".length)
-  : "";
+const options = args.slice(4, -1);
+if (
+  options.length &&
+  (options.length !== 2 || options[0] !== "-H" || !/^If-Modified-Since: .+$/.test(options[1]))
+)
+  process.exit(2);
+const header = options[1];
+const modified = header?.slice("If-Modified-Since: ".length);
 appendFileSync(dir + "/calls", (modified ? "IMS " : "") + path + "\n");
 const routes = JSON.parse(readFileSync(dir + "/routes.json", "utf8"));
 const route = routes[path];
@@ -16,6 +21,7 @@ if (!route) {
 }
 const headers = route.headers ?? {};
 const status = modified && headers["Last-Modified"] === modified ? 304 : route.status;
+appendFileSync(dir + "/requests", JSON.stringify({ path, header, status, at: Date.now() }) + "\n");
 process.stdout.write(
   "HTTP/2.0 " +
     status +
