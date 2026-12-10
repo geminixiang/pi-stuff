@@ -44,6 +44,7 @@ function harness(
   transport: Transport,
   state = { idle: true },
   autoComplete = true,
+  branch: { type: string; customType: string; details: unknown }[] = [],
 ) {
   const hooks = new EventEmitter();
   const events = new EventEmitter();
@@ -52,6 +53,7 @@ function harness(
   const status = new Map<string, string | undefined>();
   const ctx = {
     hasUI: true,
+    sessionManager: { getBranch: () => branch },
     isIdle: () => state.idle,
     hasPendingMessages: () => false,
     ui: {
@@ -65,11 +67,12 @@ function harness(
     setActiveTools: () => {},
     on: hooks.on.bind(hooks),
     sendMessage: (
-      { customType, content }: { customType: string; content: string },
+      { customType, content, details }: { customType: string; content: string; details: unknown },
       options: unknown,
     ) => {
       sent.push([customType, options]);
       contents.push(content);
+      branch.push({ type: "custom_message", customType, details });
       if (autoComplete && customType === "manager-urgent") queueMicrotask(() => finish("stop"));
     },
   } as unknown as ExtensionAPI;
@@ -138,6 +141,90 @@ for (const resume of ["input", "successful turn"] as const) {
     assert.deepEqual(acks, [{ seq: 2, turn: { mode: "turn", events: 1 } }]);
   });
 }
+
+test("new urgent events steer into the original turn while its ack is pending", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const batches = [[pulled(1, "urgent")], [pulled(1, "urgent")]];
+  const { transport, acks } = scripted(batches);
+  const h = harness(t, transport, undefined, false);
+  await settle();
+  h.hooks.emit("agent_start", {});
+  assert.equal(h.sent.length, 1);
+  batches.push(
+    [pulled(1, "urgent"), pulled(2, "urgent"), pulled(3, "general")],
+    [pulled(1, "urgent"), pulled(2, "urgent"), pulled(3, "general")],
+  );
+  t.mock.timers.tick(100);
+  await settle();
+  assert.deepEqual(h.sent, [
+    ["manager-urgent", { deliverAs: "followUp", triggerTurn: true }],
+    ["manager-urgent", { deliverAs: "steer", triggerTurn: true }],
+    ["manager-general", { deliverAs: "followUp", triggerTurn: false }],
+  ]);
+  h.hooks.emit("agent_end", {
+    messages: [
+      ...h.contents
+        .slice(0, 2)
+        .map((content) => ({ role: "custom", customType: "manager-urgent", content })),
+      { role: "assistant", stopReason: "error" },
+    ],
+  });
+  h.hooks.emit("agent_settled", {});
+  batches.push([pulled(1, "urgent"), pulled(2, "urgent"), pulled(3, "general"), pulled(4, "low")]);
+  t.mock.timers.tick(100);
+  await settle();
+  assert.equal(h.sent.length, 4);
+  assert.equal(h.sent[3][0], "manager-low");
+  t.mock.timers.tick(10_000);
+  await settle();
+  assert.deepEqual(acks, []);
+  assert.equal(h.sent.length, 4);
+});
+
+test("reload skips delivered general and low only on the same session branch", async (t) => {
+  const batch = [pulled(1, "urgent"), pulled(2, "general"), pulled(3, "low")];
+  const { transport, acks } = scripted([batch]);
+  const branch: Parameters<typeof harness>[4] = [];
+  const h = harness(t, transport, undefined, false, branch);
+  await settle();
+  h.finish("error");
+  h.hooks.emit("session_shutdown", {});
+  assert.deepEqual(acks, []);
+  const reload = scripted([batch]);
+  const restored = harness(t, reload.transport, undefined, true, branch);
+  await settle();
+  assert.deepEqual(
+    restored.sent.map(([type]) => type),
+    ["manager-urgent"],
+  );
+  assert.equal(branch.filter(({ customType }) => customType === "manager-general").length, 1);
+  assert.equal(branch.filter(({ customType }) => customType === "manager-low").length, 1);
+  assert.deepEqual(reload.acks, [{ seq: 3, turn: { mode: "turn", events: 1 } }]);
+  restored.hooks.emit("session_shutdown", {});
+  const fresh = scripted([batch]);
+  const other = harness(t, fresh.transport);
+  await settle();
+  assert.deepEqual(
+    other.sent.map(([type]) => type),
+    ["manager-urgent", "manager-general", "manager-low"],
+  );
+  assert.deepEqual(fresh.acks, [{ seq: 3, turn: { mode: "turn", events: 1 } }]);
+});
+
+test("an urgent event already in an interrupted run still acknowledges", async (t) => {
+  const { transport, acks } = scripted([[pulled(1, "urgent")]]);
+  const h = harness(t, transport, undefined, false);
+  await settle();
+  h.hooks.emit("agent_end", {
+    messages: [
+      { role: "custom", customType: "manager-urgent", content: h.contents[0] },
+      { role: "assistant", stopReason: "aborted" },
+    ],
+  });
+  h.hooks.emit("agent_settled", { aborted: true });
+  await settle();
+  assert.deepEqual(acks, [{ seq: 1, turn: { mode: "turn", events: 1 } }]);
+});
 
 test("an urgent event during a run steers into it", async (t) => {
   const { transport, acks } = scripted([[pulled(1, "urgent")]]);

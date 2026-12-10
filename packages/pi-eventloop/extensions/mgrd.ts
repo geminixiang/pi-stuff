@@ -90,92 +90,137 @@ export async function subscribe(
     events: Pulled[],
     instructions: Instructions,
     signal: AbortSignal,
-  ) => Promise<Turn | { retry: Promise<void> } | undefined>,
+  ) => Promise<{ outcome: Promise<Turn | { retry: Promise<void> } | undefined> } | undefined>,
   available: (state: Availability) => void,
   transport: Transport = http,
 ) {
   const path = `/subscriptions/${encodeURIComponent(name)}`;
   let handed = 0;
-  let unacked: { seq: number; turn?: Turn } | undefined;
-  let retry: { seq: number; events: Pulled[]; instructions: Instructions } | undefined;
-  let rejected: string | undefined;
+  type Batch = {
+    seq: number;
+    urgent: Pulled[];
+    instructions: Instructions;
+    state: "in-flight" | "parked" | "retry" | "ready";
+    turn?: Turn;
+    check: boolean;
+    rejected?: string;
+  };
+  const pending: Batch[] = [];
+  let pull: AbortController | undefined;
+
+  async function dispatch(batch: Batch, events: Pulled[]) {
+    batch.state = "in-flight";
+    const delivery = await deliver(events, batch.instructions, signal);
+    if (signal.aborted) return;
+    void Promise.resolve(delivery?.outcome).then((result) => {
+      if (signal.aborted) return;
+      if (result && "retry" in result) {
+        batch.state = "parked";
+        void result.retry.then(() => {
+          if (signal.aborted) return;
+          batch.state = "retry";
+          pull?.abort();
+        });
+      } else {
+        batch.state = "ready";
+        batch.turn = result;
+        pull?.abort();
+      }
+    });
+  }
+
+  async function cursor() {
+    const response = await transport("GET", "/subscriptions", signal);
+    if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
+    const rows = JSON.parse(response.body) as { name: string; cursor: number }[];
+    return rows.find((row) => row.name === name)?.cursor;
+  }
+
   while (!signal.aborted) {
     try {
-      if (unacked || retry) {
-        const seqToCheck = unacked?.seq ?? retry?.seq ?? 0;
-        const response = await transport("GET", "/subscriptions", signal);
-        if (signal.aborted) return;
-        if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
-        const rows = JSON.parse(response.body) as { name: string; cursor: number }[];
-        const row = rows.find((item) => item.name === name);
-        if (!row || row.cursor >= seqToCheck) {
-          unacked = undefined;
-          retry = undefined;
-          rejected = undefined;
-          available(row ? true : "missing");
-          continue;
-        }
-        if (rejected !== undefined) {
-          available({ rejected });
-          return;
-        }
-        available(true);
-        if (retry) {
-          const { seq, events, instructions } = retry;
-          const next = await deliver(
-            events.filter((event) => event.seq > row.cursor),
-            instructions,
-            signal,
-          );
+      const first = pending[0];
+      if (first?.state === "ready") {
+        if (first.check) {
+          const current = await cursor();
           if (signal.aborted) return;
-          if (next && "retry" in next) {
-            await next.retry;
+          if (current === undefined || current >= first.seq) {
+            pending.shift();
+            available(current === undefined ? "missing" : true);
             continue;
           }
-          handed = Math.max(handed, seq);
-          retry = undefined;
-          unacked = { seq, turn: next };
+          if (first.rejected !== undefined) {
+            available({ rejected: first.rejected });
+            return;
+          }
         }
-      } else {
-        const response = await transport("GET", `${path}/events`, signal);
+        first.check = true;
+        const ack = await transport(
+          "POST",
+          `${path}/ack`,
+          signal,
+          JSON.stringify({ seq: first.seq, turn: first.turn }),
+        );
+        if (signal.aborted) return;
+        if (ack.status === 400) first.rejected = ack.body;
+        else if (ack.status === 204) pending.shift();
+        else throw new Error(`mgrd answered ${ack.status}`);
+        available(true);
+        continue;
+      }
+      const retry = pending.find((batch) => batch.state === "retry");
+      if (retry) {
+        const current = await cursor();
+        if (signal.aborted) return;
+        if (current === undefined || current >= retry.seq) {
+          pending.splice(pending.indexOf(retry), 1);
+          available(current === undefined ? "missing" : true);
+        } else {
+          await dispatch(
+            retry,
+            retry.urgent.filter((event) => event.seq > current),
+          );
+        }
+        continue;
+      }
+
+      pull = new AbortController();
+      const reading = pull;
+      const readSignal = AbortSignal.any([signal, reading.signal]);
+      try {
+        const response = await transport("GET", `${path}/events`, readSignal);
         if (signal.aborted) return;
         if (response.status === 404) {
           available("missing");
-          await pause(retryMs, signal);
+          await pause(retryMs, readSignal);
           continue;
         }
         if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
         const { events } = JSON.parse(response.body) as { events: Pulled[] };
         available(true);
         const fresh = events.filter(({ seq }) => seq > handed);
-        const seq = events[events.length - 1].seq;
-        let turn: Turn | undefined;
-        if (fresh.length) {
-          const found = await transport("GET", `${path}/instructions`, signal);
-          if (signal.aborted) return;
-          if (found.status !== 200) throw new Error(`mgrd answered ${found.status}`);
-          const instructions = instructionsFrom(found.body);
-          const next = await deliver(fresh, instructions, signal);
-          if (signal.aborted) return;
-          if (next && "retry" in next) {
-            retry = { seq, events: fresh.filter(({ level }) => level === "urgent"), instructions };
-            await next.retry;
-            continue;
-          }
-          turn = next;
+        if (!fresh.length) {
+          await pause(100, readSignal);
+          continue;
         }
+        pull = undefined;
+        const found = await transport("GET", `${path}/instructions`, signal);
         if (signal.aborted) return;
-        handed = Math.max(handed, seq);
-        unacked = { seq, turn };
+        if (found.status !== 200) throw new Error(`mgrd answered ${found.status}`);
+        const batch: Batch = {
+          seq: fresh[fresh.length - 1].seq,
+          urgent: fresh.filter(({ level }) => level === "urgent"),
+          instructions: instructionsFrom(found.body),
+          state: "in-flight",
+          check: false,
+        };
+        await dispatch(batch, fresh);
+        handed = batch.seq;
+        pending.push(batch);
+      } catch (error) {
+        if (!reading.signal.aborted) throw error;
+      } finally {
+        pull = undefined;
       }
-      const ack = await transport("POST", `${path}/ack`, signal, JSON.stringify(unacked));
-      if (signal.aborted) return;
-      if (ack.status === 400) {
-        rejected = ack.body;
-        continue;
-      }
-      if (ack.status !== 204) throw new Error(`mgrd answered ${ack.status}`);
-      unacked = undefined;
     } catch {
       if (signal.aborted) return;
       available(false);
