@@ -92,12 +92,18 @@ export async function subscribe(
     signal: AbortSignal,
     retry: boolean,
   ) => Promise<{ outcome: Promise<Turn | { retry: Promise<void> } | undefined> } | undefined>,
-  available: (state: Availability) => void,
+  reportAvailability: (state: Availability) => void,
   transport: Transport = http,
   delivered: () => ReadonlySet<number> = () => new Set(),
 ) {
   const path = `/subscriptions/${encodeURIComponent(name)}`;
   let handed = 0;
+  let unreachable = false;
+  function available(state: Availability) {
+    unreachable = state === false;
+    reportAvailability(state);
+  }
+
   type Batch = {
     seq: number;
     urgent: Pulled[];
@@ -186,6 +192,11 @@ export async function subscribe(
         continue;
       }
 
+      if (unreachable) {
+        const current = await cursor();
+        if (signal.aborted) return;
+        available(current === undefined ? "missing" : true);
+      }
       pull = new AbortController();
       const reading = pull;
       const readSignal = AbortSignal.any([signal, reading.signal]);
