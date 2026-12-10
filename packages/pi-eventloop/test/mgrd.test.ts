@@ -434,6 +434,31 @@ test("an unreachable mgrd is reported once and retried", async (t) => {
   await done;
 });
 
+test("the footer clears after reconnect even if the next event pull is still waiting", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls: string[] = [];
+  const h = harness(t, async (_method, path, signal) => {
+    calls.push(path);
+    if (calls.length === 1) throw new Error("ECONNREFUSED");
+    if (path === "/subscriptions")
+      return { status: 200, body: JSON.stringify([{ name: "manager", cursor: 0 }]) };
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  await settle();
+  assert.equal(h.status.get("manager-mgrd"), "· mgrd unavailable");
+  t.mock.timers.tick(retryMs);
+  await settle();
+  assert.equal(h.status.get("manager-mgrd"), undefined);
+  assert.deepEqual(calls, [
+    "/subscriptions/manager/events",
+    "/subscriptions",
+    "/subscriptions/manager/events",
+  ]);
+  assert.equal(h.sent.length, 0);
+});
+
 test("each level carries the subscription's own instruction before its events", async (t) => {
   const { transport } = scripted([[pulled(1, "urgent"), pulled(2, "low")]], 0, {
     urgent: "Tell the user now.",
@@ -469,6 +494,11 @@ test("an instruction read that fails delivers nothing and retries the pull", asy
   let broken = true;
   const h = harness(t, (method, path, signal) => {
     calls.push(`${method} ${path}`);
+    if (path === "/subscriptions")
+      return Promise.resolve({
+        status: 200,
+        body: JSON.stringify([{ name: "manager", cursor: 0 }]),
+      });
     if (method === "POST") return Promise.resolve({ status: 204, body: "" });
     if (path.endsWith("/instructions")) {
       if (broken) {
