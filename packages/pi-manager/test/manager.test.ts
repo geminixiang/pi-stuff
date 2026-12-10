@@ -144,7 +144,12 @@ test("creation checks tab numbers already used anywhere in the worker session", 
   const create = (n: number) => manager.create({ label: "new", cwd: dir, kind: "shell", n });
   await assert.rejects(create(7), /Tab 7 already exists/);
   await assert.rejects(create(8), /Tab 8 already exists/);
-  const created = await create(9);
+  rex.view.windows.push(
+    window(full(1), "renamed", tag(foreign, 1, "pi")),
+    window(full(2), "2 recovered", "shell"),
+  );
+  const created = await manager.create({ label: "new", cwd: dir, kind: "shell" });
+  assert.equal(created.n, 9, "a gap below the highest current number must not be reused");
   assert.equal(created.blockId, full(9));
   assert.deepEqual(
     (await manager.list()).map(({ n }) => n),
@@ -152,8 +157,49 @@ test("creation checks tab numbers already used anywhere in the worker session", 
   );
   assert.deepEqual(
     (await new Manager(rex, foreign, dir).list()).map(({ n }) => n),
-    [7],
+    [1, 7],
   );
+});
+
+test("send waits for the first status from a newly created worker", async (t) => {
+  const rex = new Scratch();
+  const dir = await temp(t);
+  const manager = new Manager(rex, owner, dir);
+  const worker = await manager.create({ label: "launching", cwd: dir, kind: "pi" });
+  const sent = manager.send(worker.n, "work");
+  await until(() => rex.reads >= 3);
+  assert.equal(rex.writes.size, 0);
+  await wait(1200);
+  assert.equal(rex.writes.size, 0);
+  rex.states.set(worker.blockId, record("idle", 1));
+  assert.equal(await sent, "working");
+  assert.deepEqual([...rex.writes], [[worker.blockId, "\x1b[200~work\x1b[201~\r"]]);
+});
+
+test("send still refuses a worker that never reports its first status", async (t) => {
+  const startup = new AbortController();
+  const deadline = Promise.withResolvers<void>();
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    assert.equal(ms, 9000);
+    deadline.resolve();
+    return startup.signal;
+  });
+  const rex = new Scratch();
+  const manager = new Manager(rex, owner, await temp(t));
+  const sent = manager.send(1, "work");
+  await deadline.promise;
+  startup.abort();
+  await assert.rejects(sent, /Worker is not accepting messages/);
+  assert.equal(rex.writes.size, 0);
+});
+
+test("a reported blocked worker is not a worker that is still starting", async (t) => {
+  const rex = new Scratch();
+  const manager = new Manager(rex, owner, await temp(t));
+  rex.states.set(a, record("blocked", 1));
+  await assert.rejects(manager.send(1, "work"), /Worker is not accepting messages/);
+  assert.equal(rex.reads, 1);
+  assert.equal(rex.writes.size, 0);
 });
 
 test("Pi workers start plainly and other harness flags stay invocation-local", () => {

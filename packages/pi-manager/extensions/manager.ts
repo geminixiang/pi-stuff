@@ -42,6 +42,8 @@ export interface Checkpoint {
 export type Confirmation = "working" | "queued" | "already_finished";
 const reportable = new Set(["done", "blocked", "error"]);
 const bootable = new Set(["idle", "done", "error"]);
+const sendPollMs = 300;
+const sendPolls = 30;
 const finalState = (code: number) => (code === 0 ? "done" : "error");
 
 function unique(tabs: Tab[]) {
@@ -101,7 +103,7 @@ export class Manager {
   }
 
   async create(args: {
-    n: number;
+    n?: number;
     label: string;
     kind: Kind;
     cwd: string;
@@ -111,25 +113,29 @@ export class Manager {
     const cwd = await realpath(args.cwd);
     if (!(await stat(cwd)).isDirectory()) throw new Error("Worker cwd must be a directory");
     const view = await this.view();
-    if (
-      tabs(view).some((tab) => tab.n === args.n) ||
-      view.windows.some((window) => window.label.startsWith(`${args.n} `))
-    )
-      throw new Error(`Tab ${args.n} already exists`);
+    const occupied = new Set(tabs(view).map(({ n }) => n));
+    for (const { label } of view.windows) {
+      const prefix = /^[1-9]\d*(?= )/.exec(label)?.[0];
+      const n = Number(prefix);
+      if (Number.isSafeInteger(n)) occupied.add(n);
+    }
+    let n = args.n;
+    if (n === undefined) {
+      let highest = 0;
+      for (const used of occupied) highest = Math.max(highest, used);
+      if (highest === Number.MAX_SAFE_INTEGER) throw new Error("No higher tab number is available");
+      n = highest + 1;
+    } else if (occupied.has(n)) throw new Error(`Tab ${n} already exists`);
     const command = launchCommand(args.kind, cwd, this.agentDir, args.model);
     const path = process.env.PATH?.split(delimiter).filter(Boolean) ?? [];
-    const windowLabel = this.windowLabel(args.n, args.label);
-    const blockId = await this.rex.create(
-      windowLabel,
-      tag(this.owner, args.n, args.kind, args.taskId),
-      {
-        cwd,
-        command,
-        path_prepend: path,
-        exit: { on_completion: false },
-      },
-    );
-    const { n, kind, taskId } = args;
+    const windowLabel = this.windowLabel(n, args.label);
+    const blockId = await this.rex.create(windowLabel, tag(this.owner, n, args.kind, args.taskId), {
+      cwd,
+      command,
+      path_prepend: path,
+      exit: { on_completion: false },
+    });
+    const { kind, taskId } = args;
     return worker({ n, kind, taskId, label: args.label.trim(), blockId, windowId: "" }, "starting");
   }
 
@@ -155,13 +161,31 @@ export class Manager {
     }
   }
 
+  private async initialStatus(block: string, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    let status = await this.rex.status(block, signal);
+    if (status) return status;
+    const timeout = AbortSignal.timeout(sendPolls * sendPollMs);
+    const waiting = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      do {
+        await wait(sendPollMs, undefined, { signal: waiting });
+        status = await this.rex.status(block, waiting);
+      } while (!status);
+      return status;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!timeout.aborted) throw error;
+    }
+  }
+
   async send(n: number, input: string, signal?: AbortSignal): Promise<Confirmation> {
     const tab = await this.tab(n);
     const normalized = input.replace(/\r\n?/g, "\n").trimEnd();
     const msg = tab.kind === "shell" ? normalized : normalized.replace(/[。.]+$/, "").trimEnd();
     if (!msg || /\p{Cc}/u.test(msg.replace(/[\t\n]/g, "")))
       throw new Error("Empty message or terminal control characters");
-    const before = await this.rex.status(tab.blockId);
+    const before = await this.initialStatus(tab.blockId, signal);
     const busy = tab.kind === "pi" && before?.state === "working";
     if (!before || (!busy && !bootable.has(before.state)))
       throw new Error("Worker is not accepting messages");
@@ -187,8 +211,8 @@ export class Manager {
       tab.blockId,
       lineWorker(tab.kind) ? `${JSON.stringify(msg)}\n` : `\x1b[200~${msg}\x1b[201~\r`,
     );
-    for (let i = 0; i < 30; i++) {
-      await wait(300, undefined, { signal });
+    for (let i = 0; i < sendPolls; i++) {
+      await wait(sendPollMs, undefined, { signal });
       const now = await this.rex.status(tab.blockId);
       const advanced =
         now && now.updated_at !== before.updated_at && Date.parse(now.updated_at) >= since;

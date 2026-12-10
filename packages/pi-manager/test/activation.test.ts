@@ -584,13 +584,14 @@ test("Pi's authentication gate preserves a valid default and rejects unauthentic
   await assert.rejects(app.run("model openai/gpt-4o"), /authentication/);
   assert.equal(store.workerModel("alpha"), "lab/model:batch:high");
   assert.deepEqual(box.request(), request);
-  const worker = { n: 8, label: "test worker", cwd: dir, kind: "pi" };
+  const worker = { label: "test worker", cwd: dir, kind: "pi" };
   await assert.rejects(
     app.tool("worker_new", { ...worker, model: "openai/gpt-4o" }),
     /authentication/,
   );
   assert.equal(calls().filter((args) => args.includes("session.new_window")).length, 0);
-  await app.tool("worker_new", worker);
+  const opened = (await app.tool("worker_new", worker)) as { details: { n: number } };
+  assert.equal(opened.details.n, 4);
   assert.equal(calls().filter((args) => args.includes("session.new_window")).length, 1);
   assert.deepEqual(JSON.parse(readFileSync(files.launch, "utf8")).layout.block.options.command, [
     "pi",

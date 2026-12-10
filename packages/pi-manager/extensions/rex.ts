@@ -135,13 +135,14 @@ export class Rex {
     private readonly binary = "rex",
   ) {}
 
-  private command(args: string[], input?: object): Promise<string> {
+  private command(args: string[], input?: object, signal?: AbortSignal): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn(
         this.binary,
         ["--timeout", "8s", ...args, ...(input === undefined ? [] : ["-"])],
         {
           stdio: ["pipe", "pipe", "pipe"],
+          signal,
         },
       );
       const out: Buffer[] = [];
@@ -163,8 +164,9 @@ export class Rex {
     schema: S,
     args: string[],
     input?: object,
+    signal?: AbortSignal,
   ): Promise<Static<S>> {
-    const output = await this.command(args, input);
+    const output = await this.command(args, input, signal);
     let value: unknown;
     try {
       value = JSON.parse(output);
@@ -180,19 +182,32 @@ export class Rex {
     return this.json(schema, ["api", "call", "-s", this.session, name], input);
   }
 
-  private method<S extends TSchema>(schema: S, block: string, name: string, input?: object) {
-    return this.json(schema, ["block", "call", "-s", this.session, "-b", block, name], input);
+  private method<S extends TSchema>(
+    schema: S,
+    block: string,
+    name: string,
+    input?: object,
+    signal?: AbortSignal,
+  ) {
+    return this.json(
+      schema,
+      ["block", "call", "-s", this.session, "-b", block, name],
+      input,
+      signal,
+    );
   }
 
   snapshot() {
     return this.api(view, "session.view");
   }
 
-  async status(block: string) {
+  async status(block: string, signal?: AbortSignal) {
     const result = await this.method(
       Type.Object({ records: Type.Array(status) }),
       block,
       "program_status",
+      undefined,
+      signal,
     );
     return result.records.find((entry) => !entry.id);
   }

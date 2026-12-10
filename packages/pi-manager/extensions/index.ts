@@ -855,9 +855,10 @@ function registerManager(pi: ExtensionAPI) {
   pi.registerTool({
     name: "worker_new",
     label: "New worker",
-    description: "Open a worker in a reviewed workspace.",
+    description:
+      "Open a worker in a reviewed workspace. Omit n to allocate above the highest current tab number.",
     parameters: Type.Object({
-      n: tabNumber,
+      n: Type.Optional(tabNumber),
       label: Type.String(),
       kind,
       cwd: Type.String(),
