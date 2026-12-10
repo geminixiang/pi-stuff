@@ -379,9 +379,19 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
 
   let ready: string | undefined;
 
+  let warnedBehind = false;
+
   async function running(ctx: ExtensionContext) {
-    if ((await probe()) !== "refused") return;
-    const definition = await prepareService(host, profileDir());
+    const online = (await probe()) !== "refused";
+    const { definition, behind } = await prepareService(host, profileDir(), online);
+    if (behind && !warnedBehind) {
+      ctx.ui.notify(
+        `mgrd is behind its source code. ${behind} Run /manager on again to retry.`,
+        "warning",
+      );
+    }
+    warnedBehind = behind !== undefined;
+    if (!definition) return;
     ctx.ui.notify(
       `mgrd is not running. Installing it as a ${definition.kind} at ${definition.file} and starting it.`,
       "info",
@@ -589,7 +599,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
         } else if (next) {
           setTitle(next, ctx);
           await label(next, ctx);
-          if (ready !== next) await prepare(next, ctx);
+          await prepare(next, ctx);
           pi.events.emit("pi-stuff:role", { role: "manager", name: next });
         } else {
           await label(undefined, ctx);
