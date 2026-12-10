@@ -1,0 +1,3 @@
+Source: https://github.com/mitsuhiko/agent-stuff/blob/8bcbea2c3b46761f8d9773a8bc7475225e51fc25/skills/commit/SKILL.md
+License: Apache-2.0 (see LICENSE).
+Modified: Shared the format across commit subjects, issue titles, and PR titles; clarified repository precedence and commit-only boundaries.
