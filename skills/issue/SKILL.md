@@ -5,7 +5,7 @@ description: Use when writing an issue that explains a bug, incident, or propose
 
 # Issue
 
-Use [commit](../commit/SKILL.md) for the title, this skill for the problem and evidence, and [pr](../pr/SKILL.md) for the argument for a change. Follow repository rules and templates first, including any required title prefix. Follow the user's writing-style skill if one is available. Use [evidence-chain](../evidence-chain/SKILL.md) to distinguish observations, inferences, and unknowns.
+Use [commit](../commit/SKILL.md) for the title (an issue that tracks a group of other issues is titled `Epic: <summary>`), this skill for the problem and evidence, and [pr](../pr/SKILL.md) for the argument for a change. Follow repository rules and templates first, including any required title prefix. Follow the user's writing-style skill if one is available. Use [evidence-chain](../evidence-chain/SKILL.md) to distinguish observations, inferences, and unknowns.
 
 1. **Lead with two sentences.** Name the affected layer and concrete impact, then explain what amplified it or made it worth fixing. For a request rather than an incident, name the gap and who it affects.
 2. **Reconstruct incidents in UTC.** Use a short table with time, event, and evidence. Link each referenced deployment, run, alert, or other external artifact. Record only what the evidence supports.
