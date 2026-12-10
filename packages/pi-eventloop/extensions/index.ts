@@ -23,6 +23,10 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   let subscription: AbortController | undefined;
   let rejected = false;
   let running = false;
+  let canSteerRetry = false;
+  let providerError = false;
+  const urgent = new Set<{ content: string; seen: boolean; finish: (settled: boolean) => void }>();
+  const waiting = new Set<() => void>();
   let name: string | undefined;
   let ctx: ExtensionContext | undefined;
 
@@ -34,28 +38,77 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     ctx?.ui.setStatus("manager-events", text);
   }
 
+  function deferred(signal: AbortSignal) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const resume = () => {
+      signal.removeEventListener("abort", resume);
+      waiting.delete(resume);
+      resolve();
+    };
+    waiting.add(resume);
+    signal.addEventListener("abort", resume, { once: true });
+    return { retry: promise };
+  }
+
+  function sessionDelivered(owner: string | undefined) {
+    const delivered = new Set<number>();
+    for (const entry of ctx?.sessionManager?.getBranch() ?? []) {
+      if (
+        entry.type !== "custom_message" ||
+        !["manager-urgent", "manager-general", "manager-low"].includes(entry.customType)
+      )
+        continue;
+      const stamp = entry.details as { subscription?: unknown; sequences?: unknown } | undefined;
+      if (stamp?.subscription === owner && Array.isArray(stamp?.sequences)) {
+        for (const seq of stamp.sequences) if (typeof seq === "number") delivered.add(seq);
+      }
+    }
+    return delivered;
+  }
+
   async function deliver(
     events: Pulled[],
     instructions: Instructions,
     signal: AbortSignal,
-  ): Promise<Turn | undefined> {
+    retry: boolean,
+  ): Promise<{ outcome: Promise<Turn | { retry: Promise<void> } | undefined> }> {
     let turn: Turn | undefined;
+    let outcome: Promise<boolean | { retry: Promise<void> }> | undefined;
+    const delivered = sessionDelivered(name);
     for (const level of ["urgent", "general", "low"] as const) {
-      if (signal.aborted) return;
-      const batch = events.filter((pulled) => pulled.level === level).map(({ event }) => event);
+      if (signal.aborted) break;
+      const batch = events.filter(
+        (pulled) => pulled.level === level && (level === "urgent" || !delivered.has(pulled.seq)),
+      );
       if (!batch.length) continue;
       const message = {
         customType: `manager-${level}`,
         display: false,
-        content: `${instructions[level] ?? `Level: ${level}`}\n${JSON.stringify(batch)}`,
+        content: `${instructions[level] ?? `Level: ${level}`}\n${JSON.stringify(batch.map(({ event }) => event))}`,
+        details: { subscription: name, sequences: batch.map(({ seq }) => seq) },
       };
       if (level === "urgent") {
+        if (retry && (!canSteerRetry || ctx?.isIdle() !== false)) {
+          outcome = Promise.resolve(deferred(signal));
+          continue;
+        }
         while (!running && ctx?.isIdle() !== true) {
-          if (signal.aborted) return;
+          if (signal.aborted) break;
           await pause(poll, signal);
         }
-        if (signal.aborted) return;
+        if (signal.aborted) break;
         turn = { mode: running ? "steer" : "turn", events: batch.length };
+        const { promise, resolve } = Promise.withResolvers<boolean | { retry: Promise<void> }>();
+        const abort = () => finish(false);
+        const finish = (settled: boolean) => {
+          signal.removeEventListener("abort", abort);
+          urgent.delete(attempt);
+          resolve(!settled ? false : providerError || !attempt.seen ? deferred(signal) : true);
+        };
+        const attempt = { content: message.content, seen: false, finish };
+        urgent.add(attempt);
+        signal.addEventListener("abort", abort, { once: true });
+        outcome = promise;
         pi.sendMessage(message, {
           deliverAs: running ? "steer" : "followUp",
           triggerTurn: true,
@@ -66,7 +119,11 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
       }
     }
     status();
-    return turn;
+    return {
+      outcome: Promise.resolve(outcome).then((result) =>
+        typeof result === "object" ? result : turn,
+      ),
+    };
   }
 
   function listen() {
@@ -82,6 +139,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
         ctx?.ui.setStatus("manager-mgrd", mgrdStatus(current, state));
       },
       transport,
+      () => sessionDelivered(current),
     );
   }
 
@@ -129,10 +187,31 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   });
   pi.on("agent_start", () => {
     running = true;
+    canSteerRetry = true;
+    providerError = false;
+    for (const resume of waiting) resume();
     counts.general = counts.low = 0;
     status();
   });
+  pi.on("agent_end", ({ messages }) => {
+    canSteerRetry = false;
+    const last = messages.findLast((message) => message.role === "assistant");
+    providerError = last?.role === "assistant" && last.stopReason === "error";
+    for (const attempt of urgent) {
+      if (
+        messages.some(
+          (message) =>
+            message.role === "custom" &&
+            message.customType === "manager-urgent" &&
+            message.content === attempt.content,
+        )
+      )
+        attempt.seen = true;
+    }
+  });
   pi.on("agent_settled", () => {
     running = false;
+    canSteerRetry = false;
+    for (const attempt of urgent) attempt.finish(true);
   });
 }
