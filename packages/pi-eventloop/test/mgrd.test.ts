@@ -43,6 +43,7 @@ function harness(
   t: { after: (fn: () => void) => void },
   transport: Transport,
   state = { idle: true },
+  autoComplete = true,
 ) {
   const hooks = new EventEmitter();
   const events = new EventEmitter();
@@ -69,6 +70,7 @@ function harness(
     ) => {
       sent.push([customType, options]);
       contents.push(content);
+      if (autoComplete && customType === "manager-urgent") queueMicrotask(() => finish("stop"));
     },
   } as unknown as ExtensionAPI;
   eventloop(pi, transport);
@@ -77,7 +79,21 @@ function harness(
   t.after(() => {
     events.emit("pi-stuff:role", { role: "worker" });
   });
-  return { events, hooks, sent, contents, status };
+  function finish(
+    stopReason: "stop" | "error",
+    content = contents[sent.findLastIndex(([type]) => type === "manager-urgent")],
+  ) {
+    hooks.emit("agent_end", {
+      messages: [
+        ...(content === undefined
+          ? []
+          : [{ role: "custom", customType: "manager-urgent", content }]),
+        { role: "assistant", stopReason },
+      ],
+    });
+    hooks.emit("agent_settled", {});
+  }
+  return { events, hooks, sent, contents, status, finish };
 }
 
 test("only urgent events start a turn; general and low wait for the next natural turn", async (t) => {
@@ -97,6 +113,31 @@ test("only urgent events start a turn; general and low wait for the next natural
   h.hooks.emit("agent_start", {});
   assert.equal(h.status.get("manager-events"), undefined);
 });
+
+for (const resume of ["input", "successful turn"] as const) {
+  test(`a provider error holds the mixed batch until ${resume}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { transport, acks } = scripted([[pulled(1, "urgent"), pulled(2, "general")]]);
+    const h = harness(t, transport, undefined, false);
+    await settle();
+    assert.equal(h.sent.length, 2);
+    h.finish("error");
+    for (let i = 0; i < 3; i++) {
+      t.mock.timers.tick(10_000);
+      await settle();
+    }
+    assert.deepEqual(acks, []);
+    assert.equal(h.sent.length, 2);
+    if (resume === "input") h.hooks.emit("input", { source: "interactive" });
+    else h.finish("stop", "unrelated");
+    await settle();
+    assert.deepEqual(h.contents, [h.contents[0], h.contents[1], h.contents[0]]);
+    assert.deepEqual(acks, []);
+    h.finish("stop");
+    await settle();
+    assert.deepEqual(acks, [{ seq: 2, turn: { mode: "turn", events: 1 } }]);
+  });
+}
 
 test("an urgent event during a run steers into it", async (t) => {
   const { transport, acks } = scripted([[pulled(1, "urgent")]]);

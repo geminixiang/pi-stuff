@@ -90,24 +90,27 @@ export async function subscribe(
     events: Pulled[],
     instructions: Instructions,
     signal: AbortSignal,
-  ) => Promise<Turn | undefined>,
+  ) => Promise<Turn | { retry: Promise<void> } | undefined>,
   available: (state: Availability) => void,
   transport: Transport = http,
 ) {
   const path = `/subscriptions/${encodeURIComponent(name)}`;
   let handed = 0;
   let unacked: { seq: number; turn?: Turn } | undefined;
+  let retry: { seq: number; events: Pulled[]; instructions: Instructions } | undefined;
   let rejected: string | undefined;
   while (!signal.aborted) {
     try {
-      if (unacked) {
+      if (unacked || retry) {
+        const seqToCheck = unacked?.seq ?? retry?.seq ?? 0;
         const response = await transport("GET", "/subscriptions", signal);
         if (signal.aborted) return;
         if (response.status !== 200) throw new Error(`mgrd answered ${response.status}`);
         const rows = JSON.parse(response.body) as { name: string; cursor: number }[];
         const row = rows.find((item) => item.name === name);
-        if (!row || row.cursor >= unacked.seq) {
+        if (!row || row.cursor >= seqToCheck) {
           unacked = undefined;
+          retry = undefined;
           rejected = undefined;
           available(row ? true : "missing");
           continue;
@@ -117,6 +120,22 @@ export async function subscribe(
           return;
         }
         available(true);
+        if (retry) {
+          const { seq, events, instructions } = retry;
+          const next = await deliver(
+            events.filter((event) => event.seq > row.cursor),
+            instructions,
+            signal,
+          );
+          if (signal.aborted) return;
+          if (next && "retry" in next) {
+            await next.retry;
+            continue;
+          }
+          handed = Math.max(handed, seq);
+          retry = undefined;
+          unacked = { seq, turn: next };
+        }
       } else {
         const response = await transport("GET", `${path}/events`, signal);
         if (signal.aborted) return;
@@ -135,7 +154,15 @@ export async function subscribe(
           const found = await transport("GET", `${path}/instructions`, signal);
           if (signal.aborted) return;
           if (found.status !== 200) throw new Error(`mgrd answered ${found.status}`);
-          turn = await deliver(fresh, instructionsFrom(found.body), signal);
+          const instructions = instructionsFrom(found.body);
+          const next = await deliver(fresh, instructions, signal);
+          if (signal.aborted) return;
+          if (next && "retry" in next) {
+            retry = { seq, events: fresh.filter(({ level }) => level === "urgent"), instructions };
+            await next.retry;
+            continue;
+          }
+          turn = next;
         }
         if (signal.aborted) return;
         handed = Math.max(handed, seq);
