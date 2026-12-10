@@ -36,7 +36,7 @@ import {
   sanitize,
   waitUntilScript,
 } from "./lib.ts";
-import { publish, retryMs, type Report } from "../../pi-eventloop/extensions/mgrd.ts";
+import { publish, retryMs, type Report } from "@geminixiang/pi-eventloop/mgrd";
 import { createQueue, type Level, type Notice } from "./queue.ts";
 
 const WIDGET_KEY = "bg-bash";

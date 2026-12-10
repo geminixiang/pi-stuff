@@ -28,6 +28,9 @@
     "check": "tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts"
   },
+  "dependencies": {
+    "@geminixiang/pi-eventloop": "0.1.0"
+  },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.0.0 <2.0.0",
     "@earendil-works/pi-tui": "*",

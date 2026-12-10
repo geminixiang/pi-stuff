@@ -20,7 +20,7 @@ import {
 import { createServer, request as proxy } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { startStore } from "./foreground.ts";
-import { endpoint } from "../../pi-eventloop/extensions/ipc.ts";
+import { endpoint } from "@geminixiang/pi-eventloop/ipc";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";

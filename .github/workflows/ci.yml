@@ -73,3 +73,6 @@ jobs:
 
       - name: Verify package contents
         run: npm run pack:check
+
+      - name: Verify installed pi-bg-bash and pi-eventloop with Pi and mgrd
+        run: node scripts/check-bg-bash-package.ts "$RUNNER_TEMP/mgrd"

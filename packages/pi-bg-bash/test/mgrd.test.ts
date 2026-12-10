@@ -5,7 +5,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
-import { endpoint } from "../../pi-eventloop/extensions/ipc.ts";
+import { endpoint } from "@geminixiang/pi-eventloop/ipc";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
