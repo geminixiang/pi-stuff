@@ -910,6 +910,50 @@ test("restoring with stale mgrd and no Go warns once, and /manager on retries", 
   await app.run("off");
 });
 
+for (const failure of ["build", "timeout", "rename"] as const) {
+  test(`an old mgrd starts and creates a subscription after ${failure} fails`, async (t) => {
+    fresh(t);
+    await mgrdDown(t);
+    const owner = `refresh-${failure}`;
+    const bin = join(dir, "mgrd", "bin", "mgrd");
+    mkdirSync(join(dir, "mgrd", "bin"), { recursive: true });
+    writeFileSync(bin, "old executable");
+    writeFileSync(`${bin}.source-sha256`, "old stamp");
+    let oldExecutableRuns = 0;
+    const failingBuild: Host = {
+      ...host,
+      async run(file, args) {
+        if (file === "go") {
+          if (failure === "build") throw Object.assign(Error("compile error"), { code: 1 });
+          if (failure === "timeout")
+            throw Object.assign(Error("build timed out"), { killed: true, signal: "SIGTERM" });
+          return "";
+        }
+        if (args[0] === "service-name") {
+          assert.equal(file, bin);
+          assert.equal(readFileSync(bin, "utf8"), "old executable");
+          oldExecutableRuns++;
+        }
+        return host.run(file, args);
+      },
+    };
+    const app = harness(undefined, undefined, (pi) => activate(pi, failingBuild));
+    await app.start([]);
+    await app.run(`on ${owner}`);
+    assert.equal(oldExecutableRuns, 1);
+    assert.equal(service.installs, 1);
+    assert.deepEqual(store.rules(owner), ownRule(owner));
+    await app.run(`on ${owner}`);
+    assert.equal(
+      app.messages.filter((message) => message.includes("mgrd is behind its source code")).length,
+      1,
+    );
+    assert.equal(readFileSync(bin, "utf8"), "old executable");
+    assert.equal(readFileSync(`${bin}.source-sha256`, "utf8"), "old stamp");
+    await app.run("off");
+  });
+}
+
 test("after a failed install, the same /manager on <name> tries again", async (t) => {
   fresh(t);
   service.refuse = 1;

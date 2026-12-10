@@ -386,11 +386,11 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     const { definition, behind } = await prepareService(host, profileDir(), online);
     if (behind && !warnedBehind) {
       ctx.ui.notify(
-        "mgrd is behind its source code. Install the Go toolchain specified in go.mod, then run /manager on again to retry.",
+        `mgrd is behind its source code. ${behind} Run /manager on again to retry.`,
         "warning",
       );
     }
-    warnedBehind = behind;
+    warnedBehind = behind !== undefined;
     if (!definition) return;
     ctx.ui.notify(
       `mgrd is not running. Installing it as a ${definition.kind} at ${definition.file} and starting it.`,

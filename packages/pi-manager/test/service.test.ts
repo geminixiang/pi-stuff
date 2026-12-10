@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,7 +86,7 @@ test("concurrent refreshes publish one build and reuse its source stamp", async 
   };
   assert.deepEqual(
     await Promise.all([prepareService(host, dir, true), prepareService(host, dir, true)]),
-    [{ behind: false }, { behind: false }],
+    [{ behind: undefined }, { behind: undefined }],
   );
   assert.equal(builds, 1);
   assert.equal(await readFile(bin, "utf8"), "new");
@@ -97,10 +99,62 @@ test("concurrent refreshes publish one build and reuse its source stamp", async 
   host.run = async () => {
     throw Object.assign(Error("missing go"), { code: "ENOENT", path: "go" });
   };
-  assert.deepEqual(await prepareService(host, dir, true), { behind: true });
+  assert.match((await prepareService(host, dir, true)).behind ?? "", /Install the Go toolchain/);
   assert.equal(await readFile(bin, "utf8"), "new");
   assert.equal(await readFile(`${bin}.source-sha256`, "utf8"), "stale");
 });
+
+test(
+  "a subsequent pane reclaims a build lock after SIGKILL",
+  { skip: process.platform === "win32", timeout: 10_000 },
+  async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), "mgrd-dead-lock-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const serviceModule = new URL("../extensions/service.ts", import.meta.url).href;
+    const child = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+    import { prepareService } from ${JSON.stringify(serviceModule)};
+    await prepareService({ platform: 'linux', async run() {
+      console.log('holding');
+      await new Promise(() => setInterval(() => {}, 1000));
+    } }, process.argv[1], true);
+  `,
+        dir,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    });
+    const exit = once(child, "exit");
+    assert.equal(
+      await Promise.race([
+        once(child.stdout!, "data").then(([data]) => String(data).trim()),
+        exit.then(() => "exited"),
+      ]),
+      "holding",
+    );
+    const bin = join(dir, "mgrd", "bin", "mgrd");
+    assert.match(await readFile(`${bin}.lock`, "utf8"), new RegExp(`\\n${child.pid}\\n$`));
+    child.kill("SIGKILL");
+    assert.deepEqual(await exit, [null, "SIGKILL"]);
+    const { host } = fake("linux");
+    host.run = async (_file, args) => {
+      await writeFile(args[args.indexOf("-o") + 1], "new");
+      return "";
+    };
+    assert.deepEqual(await prepareService(host, dir, true), { behind: undefined });
+    assert.equal(await readFile(bin, "utf8"), "new");
+    assert.deepEqual((await readdir(join(dir, "mgrd", "bin"))).sort(), [
+      "mgrd",
+      "mgrd.source-sha256",
+    ]);
+  },
+);
 
 test("a missing executable is built and its source stamp is reused", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mgrd-build-"));
