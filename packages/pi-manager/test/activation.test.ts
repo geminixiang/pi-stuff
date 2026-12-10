@@ -52,22 +52,37 @@ const store = {
   },
 };
 const failing = new Map<string, number>();
+const reportsInFlight = new Set<Promise<void>>();
 const server = createServer((req, res) => {
   const status = failing.get(req.url ?? "");
   if (status) {
     res.writeHead(status).end();
     return;
   }
+  const report = req.method === "POST" && req.url === "/events";
+  const done = report ? Promise.withResolvers<void>() : undefined;
+  if (done) {
+    reportsInFlight.add(done.promise);
+    void done.promise.then(() => reportsInFlight.delete(done.promise));
+  }
   const upstream = proxy(
     new URL(req.url!, backend.origin),
     { method: req.method, headers: req.headers },
     (r) => {
-      res.writeHead(r.statusCode!, r.headers);
-      r.pipe(res);
+      r.once("close", () => done?.resolve());
+      if (res.destroyed) r.resume();
+      else {
+        res.writeHead(r.statusCode!, r.headers);
+        r.pipe(res);
+      }
     },
   );
-  upstream.on("error", () => res.destroy());
-  res.on("close", () => upstream.destroy());
+  upstream.on("error", () => {
+    done?.resolve();
+    res.destroy();
+  });
+  req.once("aborted", () => upstream.destroy());
+  if (!report) res.on("close", () => upstream.destroy());
   req.pipe(upstream);
 });
 const listen = () => new Promise<void>((r) => server.listen(socket, r));
@@ -169,7 +184,14 @@ after(async () => {
 const block = (n: number) => `block:00000000-0000-0000-0000-${String(n).padStart(12, "0")}`;
 const labels = [tag("alpha", 1, "pi", 5), tag("other", 2, "shell"), tag("alpha", 3, "codex")];
 
-beforeEach(() => {
+const sessions = new Set<() => Promise<void>>();
+
+beforeEach(async () => {
+  await Promise.all([...sessions].map((stop) => stop()));
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+  await Promise.all(reportsInFlight);
   rmSync(join(dir, "pi-manager", "checkpoints"), { recursive: true, force: true });
   store.db.exec("DELETE FROM turns; DELETE FROM classified; DELETE FROM subscription");
   store.setRules("alpha", [{ level: "general", filter: { prefix: { source: "" } } }]);
@@ -199,6 +221,7 @@ beforeEach(() => {
   rmSync(join(dir, "pi-manager", "model-requests"), { force: true, recursive: true });
   rmSync(join(dir, "view-manager.json"), { force: true });
   writeFileSync(files.sessions, JSON.stringify({ sessions: [{ session_id: "worker" }] }));
+  await listen();
 });
 
 const renames = () =>
@@ -317,6 +340,11 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
     host,
   );
   const promptGuidelines: string[] = [];
+  const stop = async (event: Omit<SessionShutdownEvent, "type"> = { reason: "quit" }) => {
+    sessions.delete(stop);
+    for (const handler of hooks.listeners("session_shutdown"))
+      await handler({ type: "session_shutdown", ...event }, ctx);
+  };
   return {
     events,
     flags,
@@ -349,15 +377,13 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
     run: (args: string) => command(args, ctx),
     tool: (name: string, args: unknown) =>
       executors.get(name)!("test", args, undefined, undefined, ctx),
-    stop: async (event: Omit<SessionShutdownEvent, "type"> = { reason: "quit" }) => {
-      for (const handler of hooks.listeners("session_shutdown"))
-        await handler({ type: "session_shutdown", ...event }, ctx);
-    },
+    stop,
     start: async (
       state: Entry[] = entries,
       event: Omit<SessionStartEvent, "type"> = { reason: "startup" },
     ) => {
       entries = state;
+      sessions.add(stop);
       for (const handler of hooks.listeners("session_start"))
         await handler({ type: "session_start", ...event }, ctx);
     },
