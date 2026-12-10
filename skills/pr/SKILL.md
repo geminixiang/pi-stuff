@@ -9,13 +9,14 @@ A PR body is an argument. A reviewer who has never seen the issue should be able
 bottom and agree with the change before opening the diff. Each section answers one question and
 leads into the next.
 
+Use [commit](../commit/SKILL.md) for the title, [issue](../issue/SKILL.md) for the problem and evidence, and this skill for the argument for a change. Repository rules and templates take precedence.
+
 ## Sections
 
-Use these in order. Drop a section only when its question has no answer for this change.
+Use these in order when needed; for a small change, a single paragraph can answer them without headings.
 
 1. **Problem** (no heading): what is broken or missing today, with the concrete symptom
-   (error message, wrong output, missing capability). Link the issue (`Fixes #N`). One or two
-   sentences.
+   (error message, wrong output, missing capability). Link only verified issues; use a closing keyword only when the PR resolves the issue. One or two sentences.
 2. **Why this approach**: the context that makes the chosen design the right one. This is the
    section that persuades; never cut it to a bare table.
    - Upstream or external change: a short timeline table (version, date, what changed), then
@@ -31,7 +32,7 @@ Use these in order. Drop a section only when its question has no answer for this
    scenarios merged into one row. Add one before/after number when it supports the motivation
    (cost, latency, size). Label the states "Before (main)" and "After (this PR)". When the
    change is visible in a UI, add one annotated before/after screenshot (see `ui-evidence`).
-   End with what was not tested.
+   Report meaningful gaps; omit routine checks unless they explain risk or regression coverage.
 6. **Evidence** (`<details>`, optional): the full chain for reviewers who want it, such as
    source paths, measurement tables, and the matrix of setups beyond your own. It keeps the body
    short without dropping proof.
@@ -42,9 +43,9 @@ Use these in order. Drop a section only when its question has no answer for this
   Evidence `<details>`.
 - Every claim is measured or read in source (see `evidence-chain`). Verify an inferred point
   before writing it; keep "not tested" for what genuinely cannot be tested.
-- Size by content, not by habit: sections 1–5 come to roughly 300–450 words, with Evidence
-  excluded. Under ~250 usually means the reasoning was cut; over ~600 usually means repetition
-  or logs that belong in Evidence.
+- Size by content, not by habit. Use a before/after example for a changed contract, a small
+  diagram for a hard-to-follow flow, or a review starting point for a broad diff only when it
+  saves reviewer effort. Say what to notice.
 - Every "before" number must come from the base branch, not an intermediate state of the PR
   branch. If the base branch could not produce it (it failed or lacked the feature), say so.
 - Facts must be re-checked at writing time: release dates, versions, counts, error messages.
@@ -57,10 +58,10 @@ Use these in order. Drop a section only when its question has no answer for this
 
 1. Read three recently merged PRs in the repository and match their language and headings.
    When the structure is unclear, propose the section list with one line each before writing.
-2. Write a draft and show it; apply it to the PR only after approval, unless told to update
-   directly.
-3. After a correction or new evidence, rewrite the whole body around the final diff and apply
-   it with `gh pr edit --body-file`, rather than appending notes or comments.
+2. Inspect the full branch diff against the actual PR base, not just the latest commit.
+3. Write a draft and show it; apply it only after approval, unless told to publish directly.
+4. Refresh the title and body when the full diff materially changes scope, design, risk,
+   migration, or review focus. Describe the resulting change, not the sequence of revisions.
 
 ## Example skeleton
 

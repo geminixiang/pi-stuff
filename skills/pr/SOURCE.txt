@@ -1,0 +1,3 @@
+Source for selected guidance: https://github.com/getsentry/skills/tree/c2f99a5b04b4cd992ec3022d7c2c3e23e938d241/skills/pr-writer
+License of upstream material: Apache-2.0 (see LICENSE).
+Modified: Adapted full-diff inspection, refresh criteria, reviewer aids, and issue-link guidance into the existing PR skill.
