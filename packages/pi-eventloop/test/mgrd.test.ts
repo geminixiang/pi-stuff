@@ -117,30 +117,32 @@ test("only urgent events start a turn; general and low wait for the next natural
   assert.equal(h.status.get("manager-events"), undefined);
 });
 
-for (const resume of ["input", "successful turn"] as const) {
-  test(`a provider error holds the mixed batch until ${resume}`, async (t) => {
-    t.mock.timers.enable({ apis: ["setTimeout"] });
-    const { transport, acks } = scripted([[pulled(1, "urgent"), pulled(2, "general")]]);
-    const h = harness(t, transport, undefined, false);
+test("a provider error holds the mixed batch until another run can be steered", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { transport, acks } = scripted([[pulled(1, "urgent"), pulled(2, "general")]]);
+  const state = { idle: true };
+  const h = harness(t, transport, state, false);
+  await settle();
+  assert.equal(h.sent.length, 2);
+  h.finish("error");
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(10_000);
     await settle();
-    assert.equal(h.sent.length, 2);
-    h.finish("error");
-    for (let i = 0; i < 3; i++) {
-      t.mock.timers.tick(10_000);
-      await settle();
-    }
-    assert.deepEqual(acks, []);
-    assert.equal(h.sent.length, 2);
-    if (resume === "input") h.hooks.emit("input", { source: "interactive" });
-    else h.finish("stop", "unrelated");
-    await settle();
-    assert.deepEqual(h.contents, [h.contents[0], h.contents[1], h.contents[0]]);
-    assert.deepEqual(acks, []);
-    h.finish("stop");
-    await settle();
-    assert.deepEqual(acks, [{ seq: 2, turn: { mode: "turn", events: 1 } }]);
-  });
-}
+  }
+  assert.deepEqual(acks, []);
+  assert.equal(h.sent.length, 2);
+  h.hooks.emit("input", { source: "interactive" });
+  await settle();
+  assert.equal(h.sent.length, 2);
+  state.idle = false;
+  h.hooks.emit("agent_start", {});
+  await settle();
+  assert.deepEqual(h.contents, [h.contents[0], h.contents[1], h.contents[0]]);
+  assert.deepEqual(acks, []);
+  h.finish("stop");
+  await settle();
+  assert.deepEqual(acks, [{ seq: 2, turn: { mode: "steer", events: 1 } }]);
+});
 
 test("new urgent events steer into the original turn while its ack is pending", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

@@ -23,6 +23,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   let subscription: AbortController | undefined;
   let rejected = false;
   let running = false;
+  let canSteerRetry = false;
   let providerError = false;
   const urgent = new Set<{ content: string; seen: boolean; finish: (settled: boolean) => void }>();
   const waiting = new Set<() => void>();
@@ -53,6 +54,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     events: Pulled[],
     instructions: Instructions,
     signal: AbortSignal,
+    retry: boolean,
   ): Promise<{ outcome: Promise<Turn | { retry: Promise<void> } | undefined> }> {
     let turn: Turn | undefined;
     let outcome: Promise<boolean | { retry: Promise<void> }> | undefined;
@@ -76,9 +78,14 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
         customType: `manager-${level}`,
         display: false,
         content: `${instructions[level] ?? `Level: ${level}`}\n${JSON.stringify(batch.map(({ event }) => event))}`,
-        details: { subscription: name, sequences: batch.map(({ seq }) => seq) },
+        ...(level === "urgent"
+          ? {}
+          : { details: { subscription: name, sequences: batch.map(({ seq }) => seq) } }),
       };
       if (level === "urgent") {
+        if (retry && (!canSteerRetry || ctx?.isIdle() !== false)) {
+          return { outcome: Promise.resolve(deferred(signal)) };
+        }
         while (!running && ctx?.isIdle() !== true) {
           if (signal.aborted) break;
           await pause(poll, signal);
@@ -173,11 +180,14 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   });
   pi.on("agent_start", () => {
     running = true;
+    canSteerRetry = true;
     providerError = false;
+    for (const resume of waiting) resume();
     counts.general = counts.low = 0;
     status();
   });
   pi.on("agent_end", ({ messages }) => {
+    canSteerRetry = false;
     const last = messages.findLast((message) => message.role === "assistant");
     providerError = last?.role === "assistant" && last.stopReason === "error";
     for (const attempt of urgent) {
@@ -194,10 +204,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   });
   pi.on("agent_settled", () => {
     running = false;
-    if (!providerError) for (const resume of waiting) resume();
+    canSteerRetry = false;
     for (const attempt of urgent) attempt.finish(true);
-  });
-  pi.on("input", ({ source }) => {
-    if (source !== "extension") for (const resume of waiting) resume();
   });
 }

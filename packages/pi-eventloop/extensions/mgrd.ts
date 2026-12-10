@@ -90,6 +90,7 @@ export async function subscribe(
     events: Pulled[],
     instructions: Instructions,
     signal: AbortSignal,
+    retry: boolean,
   ) => Promise<{ outcome: Promise<Turn | { retry: Promise<void> } | undefined> } | undefined>,
   available: (state: Availability) => void,
   transport: Transport = http,
@@ -108,9 +109,9 @@ export async function subscribe(
   const pending: Batch[] = [];
   let pull: AbortController | undefined;
 
-  async function dispatch(batch: Batch, events: Pulled[]) {
+  async function dispatch(batch: Batch, events: Pulled[], retry: boolean) {
     batch.state = "in-flight";
-    const delivery = await deliver(events, batch.instructions, signal);
+    const delivery = await deliver(events, batch.instructions, signal, retry);
     if (signal.aborted) return;
     void Promise.resolve(delivery?.outcome).then((result) => {
       if (signal.aborted) return;
@@ -178,6 +179,7 @@ export async function subscribe(
           await dispatch(
             retry,
             retry.urgent.filter((event) => event.seq > current),
+            true,
           );
         }
         continue;
@@ -213,7 +215,7 @@ export async function subscribe(
           state: "in-flight",
           check: false,
         };
-        await dispatch(batch, fresh);
+        await dispatch(batch, fresh, false);
         handed = batch.seq;
         pending.push(batch);
       } catch (error) {
