@@ -94,6 +94,7 @@ export async function subscribe(
   ) => Promise<{ outcome: Promise<Turn | { retry: Promise<void> } | undefined> } | undefined>,
   available: (state: Availability) => void,
   transport: Transport = http,
+  delivered: () => ReadonlySet<number> = () => new Set(),
 ) {
   const path = `/subscriptions/${encodeURIComponent(name)}`;
   let handed = 0;
@@ -208,16 +209,43 @@ export async function subscribe(
         const found = await transport("GET", `${path}/instructions`, signal);
         if (signal.aborted) return;
         if (found.status !== 200) throw new Error(`mgrd answered ${found.status}`);
-        const batch: Batch = {
-          seq: fresh[fresh.length - 1].seq,
-          urgent: fresh.filter(({ level }) => level === "urgent"),
-          instructions: instructionsFrom(found.body),
-          state: "in-flight",
-          check: false,
-        };
-        await dispatch(batch, fresh, false);
-        handed = batch.seq;
-        pending.push(batch);
+        const seen = delivered();
+        const restored = fresh.some(({ level, seq }) => level === "urgent" && seen.has(seq));
+        const current = restored ? await cursor() : 0;
+        if (signal.aborted) return;
+        if (current === undefined) {
+          available("missing");
+          continue;
+        }
+        const groups: { events: Pulled[]; retry?: boolean }[] = [{ events: [] }];
+        for (const event of fresh) {
+          if (event.seq <= current) continue;
+          let group = groups[groups.length - 1];
+          if (event.level === "urgent") {
+            const retry = seen.has(event.seq);
+            if (group.retry !== undefined && group.retry !== retry) {
+              group = { events: [] };
+              groups.push(group);
+            }
+            group.retry = retry;
+          }
+          group.events.push(event);
+        }
+        const instructions = instructionsFrom(found.body);
+        handed = Math.max(handed, current);
+        for (const group of groups) {
+          if (!group.events.length) continue;
+          const batch: Batch = {
+            seq: group.events[group.events.length - 1].seq,
+            urgent: group.events.filter(({ level }) => level === "urgent"),
+            instructions,
+            state: "in-flight",
+            check: false,
+          };
+          await dispatch(batch, group.events, group.retry === true);
+          handed = batch.seq;
+          pending.push(batch);
+        }
       } catch (error) {
         if (!reading.signal.aborted) throw error;
       } finally {

@@ -45,6 +45,7 @@ function harness(
   state = { idle: true },
   autoComplete = true,
   branch: { type: string; customType: string; details: unknown }[] = [],
+  reason = "startup",
 ) {
   const hooks = new EventEmitter();
   const events = new EventEmitter();
@@ -77,7 +78,7 @@ function harness(
     },
   } as unknown as ExtensionAPI;
   eventloop(pi, transport);
-  hooks.emit("session_start", {}, ctx);
+  hooks.emit("session_start", { reason }, ctx);
   events.emit("pi-stuff:role", { role: "manager", name: "manager" });
   t.after(() => {
     events.emit("pi-stuff:role", { role: "worker" });
@@ -183,7 +184,7 @@ test("new urgent events steer into the original turn while its ack is pending", 
   assert.equal(h.sent.length, 4);
 });
 
-test("reload skips delivered general and low only on the same session branch", async (t) => {
+test("resume replays urgent only within a running session; new starts a fresh turn", async (t) => {
   const batch = [pulled(1, "urgent"), pulled(2, "general"), pulled(3, "low")];
   const { transport, acks } = scripted([batch]);
   const branch: Parameters<typeof harness>[4] = [];
@@ -192,8 +193,14 @@ test("reload skips delivered general and low only on the same session branch", a
   h.finish("error");
   h.hooks.emit("session_shutdown", {});
   assert.deepEqual(acks, []);
-  const reload = scripted([batch]);
-  const restored = harness(t, reload.transport, undefined, true, branch);
+  const resumed = scripted([batch]);
+  const state = { idle: true };
+  const restored = harness(t, resumed.transport, state, false, branch, "resume");
+  await settle();
+  assert.equal(restored.sent.length, 0);
+  assert.deepEqual(resumed.acks, []);
+  state.idle = false;
+  restored.hooks.emit("agent_start", {});
   await settle();
   assert.deepEqual(
     restored.sent.map(([type]) => type),
@@ -201,16 +208,53 @@ test("reload skips delivered general and low only on the same session branch", a
   );
   assert.equal(branch.filter(({ customType }) => customType === "manager-general").length, 1);
   assert.equal(branch.filter(({ customType }) => customType === "manager-low").length, 1);
-  assert.deepEqual(reload.acks, [{ seq: 3, turn: { mode: "turn", events: 1 } }]);
+  assert.deepEqual(resumed.acks, []);
+  restored.finish("stop");
+  await settle();
+  assert.deepEqual(resumed.acks, [{ seq: 3, turn: { mode: "steer", events: 1 } }]);
   restored.hooks.emit("session_shutdown", {});
   const fresh = scripted([batch]);
-  const other = harness(t, fresh.transport);
+  const other = harness(t, fresh.transport, undefined, true, [], "new");
   await settle();
   assert.deepEqual(
     other.sent.map(([type]) => type),
     ["manager-urgent", "manager-general", "manager-low"],
   );
   assert.deepEqual(fresh.acks, [{ seq: 3, turn: { mode: "turn", events: 1 } }]);
+});
+
+test("a new urgent in the same pull starts the run that can carry a restored urgent", async (t) => {
+  const { transport, acks } = scripted([[pulled(1, "urgent"), pulled(2, "urgent")]]);
+  const state = { idle: true };
+  const branch = [
+    {
+      type: "custom_message",
+      customType: "manager-urgent",
+      details: { subscription: "manager", sequences: [1] },
+    },
+  ];
+  const h = harness(t, transport, state, false, branch, "reload");
+  await settle();
+  assert.deepEqual(h.sent, [["manager-urgent", { deliverAs: "followUp", triggerTurn: true }]]);
+  assert.match(h.contents[0], /e2/);
+  state.idle = false;
+  h.hooks.emit("agent_start", {});
+  await settle();
+  assert.deepEqual(h.sent[1], ["manager-urgent", { deliverAs: "steer", triggerTurn: true }]);
+  assert.match(h.contents[1], /e1/);
+  assert.deepEqual(acks, []);
+  h.hooks.emit("agent_end", {
+    messages: [
+      ...h.contents.map((content) => ({ role: "custom", customType: "manager-urgent", content })),
+      { role: "assistant", stopReason: "stop" },
+    ],
+  });
+  h.hooks.emit("agent_settled", {});
+  await settle();
+  assert.deepEqual(acks, [
+    { seq: 1, turn: { mode: "steer", events: 1 } },
+    { seq: 2, turn: { mode: "turn", events: 1 } },
+  ]);
 });
 
 test("an urgent event already in an interrupted run still acknowledges", async (t) => {

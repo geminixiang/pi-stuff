@@ -50,6 +50,22 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
     return { retry: promise };
   }
 
+  function sessionDelivered(owner: string | undefined) {
+    const delivered = new Set<number>();
+    for (const entry of ctx?.sessionManager?.getBranch() ?? []) {
+      if (
+        entry.type !== "custom_message" ||
+        !["manager-urgent", "manager-general", "manager-low"].includes(entry.customType)
+      )
+        continue;
+      const stamp = entry.details as { subscription?: unknown; sequences?: unknown } | undefined;
+      if (stamp?.subscription === owner && Array.isArray(stamp?.sequences)) {
+        for (const seq of stamp.sequences) if (typeof seq === "number") delivered.add(seq);
+      }
+    }
+    return delivered;
+  }
+
   async function deliver(
     events: Pulled[],
     instructions: Instructions,
@@ -58,33 +74,23 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
   ): Promise<{ outcome: Promise<Turn | { retry: Promise<void> } | undefined> }> {
     let turn: Turn | undefined;
     let outcome: Promise<boolean | { retry: Promise<void> }> | undefined;
+    const delivered = sessionDelivered(name);
     for (const level of ["urgent", "general", "low"] as const) {
       if (signal.aborted) break;
-      const delivered = new Set<number>();
-      if (level !== "urgent") {
-        for (const entry of ctx?.sessionManager?.getBranch() ?? []) {
-          if (entry.type !== "custom_message" || entry.customType !== `manager-${level}`) continue;
-          const stamp = entry.details as
-            | { subscription?: unknown; sequences?: unknown }
-            | undefined;
-          if (stamp?.subscription === name && Array.isArray(stamp?.sequences)) {
-            for (const seq of stamp.sequences) if (typeof seq === "number") delivered.add(seq);
-          }
-        }
-      }
-      const batch = events.filter((pulled) => pulled.level === level && !delivered.has(pulled.seq));
+      const batch = events.filter(
+        (pulled) => pulled.level === level && (level === "urgent" || !delivered.has(pulled.seq)),
+      );
       if (!batch.length) continue;
       const message = {
         customType: `manager-${level}`,
         display: false,
         content: `${instructions[level] ?? `Level: ${level}`}\n${JSON.stringify(batch.map(({ event }) => event))}`,
-        ...(level === "urgent"
-          ? {}
-          : { details: { subscription: name, sequences: batch.map(({ seq }) => seq) } }),
+        details: { subscription: name, sequences: batch.map(({ seq }) => seq) },
       };
       if (level === "urgent") {
         if (retry && (!canSteerRetry || ctx?.isIdle() !== false)) {
-          return { outcome: Promise.resolve(deferred(signal)) };
+          outcome = Promise.resolve(deferred(signal));
+          continue;
         }
         while (!running && ctx?.isIdle() !== true) {
           if (signal.aborted) break;
@@ -133,6 +139,7 @@ export default function eventloop(pi: ExtensionAPI, transport?: Transport) {
         ctx?.ui.setStatus("manager-mgrd", mgrdStatus(current, state));
       },
       transport,
+      () => sessionDelivered(current),
     );
   }
 
