@@ -13,6 +13,9 @@
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts"
   },
+  "dependencies": {
+    "@geminixiang/pi-eventloop": "0.1.0"
+  },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.0.4",
     "@types/node": "^24.10.1",

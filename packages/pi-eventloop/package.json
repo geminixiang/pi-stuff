@@ -9,7 +9,11 @@
     "README.md"
   ],
   "type": "module",
-  "exports": "./extensions/mgrd.ts",
+  "exports": {
+    ".": "./extensions/mgrd.ts",
+    "./mgrd": "./extensions/mgrd.ts",
+    "./ipc": "./extensions/ipc.ts"
+  },
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts"

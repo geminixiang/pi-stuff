@@ -21,14 +21,8 @@ import {
   tag,
   type Tab,
 } from "./rex.ts";
-import {
-  http,
-  publish,
-  refused,
-  retryMs,
-  type Report,
-} from "../../pi-eventloop/extensions/mgrd.ts";
-import { profileDir } from "../../pi-eventloop/extensions/ipc.ts";
+import { http, publish, refused, retryMs, type Report } from "@geminixiang/pi-eventloop/mgrd";
+import { profileDir } from "@geminixiang/pi-eventloop/ipc";
 import { install, prepareService, systemHost, type Host } from "./service.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import {
