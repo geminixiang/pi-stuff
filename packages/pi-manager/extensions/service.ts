@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import lockfile from "proper-lockfile";
 
 export type Host = {
   platform: NodeJS.Platform;
@@ -150,31 +152,85 @@ export async function install(host: Host, definition: Service) {
   await steps(host, definition.start);
 }
 
-export async function prepareService(host: Host, profile: string) {
+function missing(error: unknown) {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
+}
+
+async function sourceHash(dir = source) {
+  const hash = createHash("sha256");
+  async function visit(relative: string) {
+    const entries = await readdir(join(dir, relative), { withFileTypes: true });
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      const path = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory() && !entry.name.startsWith(".")) await visit(path);
+      if (
+        entry.isFile() &&
+        (entry.name.endsWith(".go") || entry.name === "go.mod" || entry.name === "go.sum")
+      ) {
+        const content = await readFile(join(dir, path));
+        hash.update(JSON.stringify([path, content.length])).update(content);
+      }
+    }
+  }
+  await visit("");
+  return hash.digest("hex");
+}
+
+export async function prepareService(host: Host, profile: string, running = false) {
   if (!["win32", "darwin", "linux"].includes(host.platform))
     throw Error("Cannot install mgrd on " + host.platform);
   const bin = join(profile, "mgrd", "bin", host.platform === "win32" ? "mgrd.exe" : "mgrd");
   await mkdir(dirname(bin), { recursive: true, mode: 0o700 });
-  let label: string;
+  const release = await lockfile.lock(bin, {
+    realpath: false,
+    retries: { retries: 310, factor: 1, minTimeout: 1000, maxTimeout: 1000 },
+  });
+  let behind = false;
   try {
-    label = await host.run(bin, ["service-name"]);
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-    try {
-      await host.run("go", ["-C", source, "build", "-trimpath", "-o", bin, "."]);
-    } catch (cause) {
-      throw Error(
-        "mgrd has not started. Could not build it. Install the Go toolchain specified in go.mod, or place a trusted executable built for this OS and architecture at " +
-          bin +
-          ": " +
-          String(cause),
-      );
+    const exists = await stat(bin).then(
+      () => true,
+      (error: unknown) => {
+        if (missing(error)) return false;
+        throw error;
+      },
+    );
+    const stamp = `${bin}.source-sha256`;
+    const previous = await readFile(stamp, "utf8").catch((error: unknown) => {
+      if (missing(error)) return undefined;
+      throw error;
+    });
+    const current = await sourceHash();
+    if (!exists || previous !== current) {
+      const temporary = `${bin}.${randomUUID()}.tmp`;
+      const temporaryStamp = `${temporary}.sha256`;
+      try {
+        try {
+          await host.run("go", ["-C", source, "build", "-trimpath", "-o", temporary, "."]);
+        } catch (error) {
+          if (!missing(error)) throw error;
+          if (!exists)
+            throw Error(
+              `mgrd has not started. Install the Go toolchain specified in go.mod or place a trusted executable at ${bin}`,
+            );
+          behind = true;
+        }
+        if (!behind) {
+          if ((await sourceHash()) !== current) throw Error("mgrd source changed during the build");
+          await writeFile(temporaryStamp, current, { flag: "wx", mode: 0o600 });
+          await rename(temporary, bin);
+          await rename(temporaryStamp, stamp);
+        }
+      } finally {
+        await Promise.all([rm(temporary, { force: true }), rm(temporaryStamp, { force: true })]);
+      }
     }
-    label = await host.run(bin, ["service-name"]);
+    if (running) return { behind };
+    const label = (await host.run(bin, ["service-name"])).trim();
+    if (!/^mgrd-[0-9a-f]{32}$/.test(label)) throw Error("Invalid mgrd service name");
+    return { behind, definition: service(host, bin, profile, label)! };
+  } finally {
+    await release();
   }
-  label = label.trim();
-  if (!/^mgrd-[0-9a-f]{32}$/.test(label)) throw Error("Invalid mgrd service name");
-  return service(host, bin, profile, label)!;
 }
 export function systemHost(): Host {
   const user = userInfo().username;

@@ -13,9 +13,13 @@
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts"
   },
+  "dependencies": {
+    "proper-lockfile": "^4.1.2"
+  },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.0.4",
     "@types/node": "^24.10.1",
+    "@types/proper-lockfile": "^4.1.4",
     "tsx": "^4.20.6",
     "typebox": "^1.0.52",
     "typescript": "7.0.2"

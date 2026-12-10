@@ -218,6 +218,10 @@ const host: Host = {
   uid: 501,
   user: "someone",
   async run(file, args) {
+    if (file === "go") {
+      writeFileSync(args[args.indexOf("-o") + 1], "fake executable");
+      return "";
+    }
     if (args[0] === "service-name") return label;
     commands.push([file, ...args]);
     if (args.includes("--now")) {
@@ -820,7 +824,8 @@ for (const [platform, probe, register, start] of [
       const supervisor: Host = {
         ...host,
         platform,
-        async run(_file, args) {
+        async run(file, args) {
+          if (file === "go") return host.run(file, args);
           if (args[0] === "service-name") return label;
           if (args[0] === probe) {
             queries.push(args);
@@ -857,6 +862,7 @@ for (const [platform, probe, register, start] of [
 
 test("without Go or an executable the role stays on and the last notice explains recovery", async (t) => {
   await mgrdDown(t);
+  rmSync(join(dir, "mgrd", "bin", "mgrd"), { force: true });
   const missing: Host = {
     ...host,
     async run(file) {
@@ -872,6 +878,35 @@ test("without Go or an executable the role stays on and the last notice explains
   assert.ok(warning.includes(join(dir, "mgrd", "bin", "mgrd")));
   assert.ok(warning.includes("Run /manager on fresh again"));
   assert.equal(store.rules("fresh"), undefined);
+  await app.run("off");
+});
+
+test("restoring with stale mgrd and no Go warns once, and /manager on retries", async () => {
+  const bin = join(dir, "mgrd", "bin", "mgrd");
+  mkdirSync(join(dir, "mgrd", "bin"), { recursive: true });
+  writeFileSync(bin, "old executable");
+  writeFileSync(`${bin}.source-sha256`, "stale");
+  let attempts = 0;
+  const missing: Host = {
+    ...host,
+    async run(file, args) {
+      assert.equal(file, "go");
+      if (++attempts < 3) throw Object.assign(Error("go not found"), { code: "ENOENT" });
+      return host.run(file, args);
+    },
+  };
+  const app = harness(undefined, undefined, (pi) => activate(pi, missing));
+  await app.start([{ type: "custom", customType: "pi-manager-enabled", data: "alpha" }]);
+  await app.run("on alpha");
+  assert.equal(attempts, 2);
+  assert.equal(
+    app.messages.filter((message) => message.includes("mgrd is behind its source code")).length,
+    1,
+  );
+  assert.equal(readFileSync(bin, "utf8"), "old executable");
+  await app.run("on alpha");
+  assert.equal(attempts, 3);
+  assert.equal(readFileSync(bin, "utf8"), "fake executable");
   await app.run("off");
 });
 

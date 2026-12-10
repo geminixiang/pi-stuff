@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -64,7 +64,45 @@ for (const platform of ["darwin", "linux", "win32"] as const)
       );
     }
   });
-test("a missing executable is built; a supplied executable needs no Go", async (t) => {
+test("concurrent refreshes publish one build and reuse its source stamp", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mgrd-refresh-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bin = join(dir, "mgrd", "bin", "mgrd");
+  await mkdir(join(dir, "mgrd", "bin"), { recursive: true });
+  await writeFile(bin, "old");
+  await writeFile(`${bin}.source-sha256`, "stale");
+  const { host } = fake("linux");
+  let builds = 0;
+  host.run = async (file, args) => {
+    assert.equal(file, "go");
+    builds++;
+    const output = args[args.indexOf("-o") + 1];
+    assert.notEqual(output, bin);
+    assert.equal(await readFile(bin, "utf8"), "old");
+    await writeFile(output, "new");
+    return "";
+  };
+  assert.deepEqual(
+    await Promise.all([prepareService(host, dir, true), prepareService(host, dir, true)]),
+    [{ behind: false }, { behind: false }],
+  );
+  assert.equal(builds, 1);
+  assert.equal(await readFile(bin, "utf8"), "new");
+  assert.match(await readFile(`${bin}.source-sha256`, "utf8"), /^[a-f0-9]{64}$/);
+  assert.deepEqual((await readdir(join(dir, "mgrd", "bin"))).sort(), [
+    "mgrd",
+    "mgrd.source-sha256",
+  ]);
+  await writeFile(`${bin}.source-sha256`, "stale");
+  host.run = async () => {
+    throw Object.assign(Error("missing go"), { code: "ENOENT", path: "go" });
+  };
+  assert.deepEqual(await prepareService(host, dir, true), { behind: true });
+  assert.equal(await readFile(bin, "utf8"), "new");
+  assert.equal(await readFile(`${bin}.source-sha256`, "utf8"), "stale");
+});
+
+test("a missing executable is built and its source stamp is reused", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mgrd-build-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   let builds = 0;
@@ -74,6 +112,7 @@ test("a missing executable is built; a supplied executable needs no Go", async (
     if (file === "go") {
       assert.ok(args.includes("build"));
       builds++;
+      await writeFile(args[args.indexOf("-o") + 1], "executable");
       present = true;
       return "";
     }
@@ -83,7 +122,7 @@ test("a missing executable is built; a supplied executable needs no Go", async (
   };
   for (let i = 0; i < 2; i++) {
     const s = await prepareService(host, dir);
-    assert.ok(s.file.includes(label));
+    assert.ok(s.definition?.file.includes(label));
   }
   assert.equal(builds, 1);
 });
