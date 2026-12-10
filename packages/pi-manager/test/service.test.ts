@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { install, prepareService, service, systemHost, type Host } from "../extensions/service.ts";
@@ -155,6 +155,26 @@ test(
     ]);
   },
 );
+
+test("a lock timeout without an executable cannot start the service", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "mgrd-no-fallback-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bin = join(dir, "mgrd", "bin", "mgrd");
+  const lock = `${bin}.lock`;
+  const holder = `${hostname()}\n${process.pid}\n`;
+  await mkdir(join(dir, "mgrd", "bin"), { recursive: true });
+  await writeFile(lock, holder);
+  let now = Date.now();
+  t.mock.method(Date, "now", () => (now += 311_000));
+  const { host, calls } = fake("linux");
+  await assert.rejects(
+    prepareService(host, dir),
+    (error: Error) =>
+      error.message.includes(lock) && error.message.includes(`holder PID: ${process.pid}`),
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(await readFile(lock, "utf8"), holder);
+});
 
 test("a missing executable is built and its source stamp is reused", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "mgrd-build-"));

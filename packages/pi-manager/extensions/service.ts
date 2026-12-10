@@ -185,18 +185,23 @@ function reclaimLock(path: string, machine: string) {
   try {
     const file = fstatSync(fd);
     const [host, pid] = readFileSync(fd, "utf8").trimEnd().split("\n");
-    if (host !== machine || !/^\d+$/.test(pid ?? "")) {
+    if (!/^\d+$/.test(pid ?? "")) {
       if (!file.size && Date.now() - file.mtimeMs > 310_000) removeOwnedLock(path, file);
       return;
     }
+    if (host !== machine) return pid;
     const owner = Number(pid);
     if (!Number.isSafeInteger(owner) || owner <= 0 || owner > 0x7fffffff) return;
     try {
       process.kill(owner, 0);
     } catch (error) {
-      if (hasCode(error, "ESRCH")) removeOwnedLock(path, file);
-      else if (!hasCode(error, "EPERM")) throw error;
+      if (hasCode(error, "ESRCH")) {
+        removeOwnedLock(path, file);
+        return;
+      }
+      if (!hasCode(error, "EPERM")) throw error;
     }
+    return pid;
   } finally {
     closeSync(fd);
   }
@@ -211,8 +216,9 @@ async function buildLock(path: string) {
       fd = openSync(path, "wx", 0o600);
     } catch (error) {
       if (!hasCode(error, "EEXIST")) throw error;
-      reclaimLock(path, machine);
-      if (Date.now() >= end) throw Error("Timed out waiting for the mgrd build lock");
+      const pid = reclaimLock(path, machine);
+      if (Date.now() >= end)
+        return `Timed out waiting for the mgrd build lock at ${path} (holder PID: ${pid ?? "unknown"}).`;
       await delay(100);
       continue;
     }
@@ -256,8 +262,14 @@ export async function prepareService(host: Host, profile: string, running = fals
     throw Error("Cannot install mgrd on " + host.platform);
   const bin = join(profile, "mgrd", "bin", host.platform === "win32" ? "mgrd.exe" : "mgrd");
   await mkdir(dirname(bin), { recursive: true, mode: 0o700 });
-  const release = await buildLock(`${bin}.lock`);
+  const lock = await buildLock(`${bin}.lock`);
   let behind: string | undefined;
+  async function prepared(behind: string | undefined) {
+    if (running) return { behind };
+    const label = (await host.run(bin, ["service-name"])).trim();
+    if (!/^mgrd-[0-9a-f]{32}$/.test(label)) throw Error("Invalid mgrd service name");
+    return { behind, definition: service(host, bin, profile, label)! };
+  }
   try {
     const exists = await stat(bin).then(
       (file) => file.isFile(),
@@ -266,6 +278,10 @@ export async function prepareService(host: Host, profile: string, running = fals
         throw error;
       },
     );
+    if (typeof lock === "string") {
+      if (!exists) throw Error(lock);
+      return await prepared(lock);
+    }
     const stamp = `${bin}.source-sha256`;
     const previous = await readFile(stamp, "utf8").catch((error: unknown) => {
       if (hasCode(error, "ENOENT")) return undefined;
@@ -320,12 +336,9 @@ export async function prepareService(host: Host, profile: string, running = fals
         );
       }
     }
-    if (running) return { behind };
-    const label = (await host.run(bin, ["service-name"])).trim();
-    if (!/^mgrd-[0-9a-f]{32}$/.test(label)) throw Error("Invalid mgrd service name");
-    return { behind, definition: service(host, bin, profile, label)! };
+    return await prepared(behind);
   } finally {
-    release();
+    if (typeof lock === "function") lock();
   }
 }
 export function systemHost(): Host {

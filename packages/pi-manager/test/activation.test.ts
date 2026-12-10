@@ -5,6 +5,7 @@ import {
   type SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -953,6 +954,111 @@ for (const failure of ["build", "timeout", "rename"] as const) {
     await app.run("off");
   });
 }
+
+test(
+  "three concurrent managers receive events when one build and one lock wait time out",
+  { timeout: 15_000 },
+  async (t) => {
+    const bin = join(dir, "mgrd", "bin", "mgrd");
+    const lock = `${bin}.lock`;
+    const stamp = `${bin}.source-sha256`;
+    mkdirSync(join(dir, "mgrd", "bin"), { recursive: true });
+    writeFileSync(bin, "old executable");
+    writeFileSync(stamp, "old stamp");
+    const owners = ["pane-one", "pane-two", "pane-three"];
+    const firstBuild = Promise.withResolvers<void>();
+    const secondBuild = Promise.withResolvers<number>();
+    const failFirst = Promise.withResolvers<void>();
+    const finishSecond = Promise.withResolvers<void>();
+    const waiting = owners.map(() => Promise.withResolvers<void>());
+    const scope = new AsyncLocalStorage<number>();
+    const reading = [false, false, false];
+    const reads = [0, 0, 0];
+    const now = Date.now.bind(Date);
+    let timedOutPane: number | undefined;
+    t.mock.method(Date, "now", () => {
+      const pane = scope.getStore();
+      if (pane !== undefined && reading[pane] && ++reads[pane] === 2) waiting[pane].resolve();
+      return now() + (timedOutPane !== undefined && pane === timedOutPane ? 311_000 : 0);
+    });
+    const builders: number[] = [];
+    const apps = owners.map((_owner, i) =>
+      harness(undefined, undefined, (pi) =>
+        activate(pi, {
+          ...host,
+          get platform(): Host["platform"] {
+            reading[i] = true;
+            return "linux";
+          },
+          async run(file, args) {
+            if (file !== "go") return host.run(file, args);
+            builders.push(i);
+            if (i === 0) {
+              firstBuild.resolve();
+              await failFirst.promise;
+              throw Object.assign(Error("build timed out"), { killed: true, signal: "SIGTERM" });
+            }
+            assert.equal(builders.length, 2, "the remaining pane must not build");
+            secondBuild.resolve(i);
+            await finishSecond.promise;
+            return host.run(file, args);
+          },
+        }),
+      ),
+    );
+    t.after(() => {
+      failFirst.resolve();
+      finishSecond.resolve();
+    });
+    await Promise.all(apps.map((app) => app.start([])));
+    const on = (i: number) => scope.run(i, () => apps[i].run(`on ${owners[i]}`));
+    const one = on(0);
+    await firstBuild.promise;
+    const commands = [one, on(1), on(2)];
+    await Promise.all([waiting[1].promise, waiting[2].promise]);
+    failFirst.resolve();
+    const second = await secondBuild.promise;
+    const last = 3 - second;
+    timedOutPane = last;
+    await commands[last];
+    assert.deepEqual(builders, [0, second]);
+    assert.equal(readFileSync(bin, "utf8"), "old executable");
+    assert.equal(readFileSync(stamp, "utf8"), "old stamp");
+    assert.match(readFileSync(lock, "utf8"), new RegExp(`\\n${process.pid}\\n$`));
+    const warnings = apps[last].messages.filter((message) =>
+      message.includes("mgrd is behind its source code"),
+    );
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes(lock));
+    assert.ok(warnings[0].includes(`holder PID: ${process.pid}`));
+    async function receive(owner: string) {
+      assert.deepEqual(store.rules(owner), ownRule(owner));
+      const posted = await fetch(new URL("/events", backend.origin), {
+        method: "POST",
+        headers: { "Content-Type": "application/cloudevents+json" },
+        body: JSON.stringify({
+          specversion: "1.0",
+          id: `lock-test-${owner}`,
+          source: "worker",
+          type: "worker.done",
+          owner,
+        }),
+      });
+      assert.equal(posted.status, 201);
+      const reply = await fetch(new URL(`/subscriptions/${owner}/events`, backend.origin), {
+        signal: AbortSignal.timeout(3000),
+      });
+      assert.equal(reply.status, 200);
+      const { events } = (await reply.json()) as { events: { event: { id: string } }[] };
+      assert.ok(events.some(({ event }) => event.id === `lock-test-${owner}`));
+    }
+    await receive(owners[last]);
+    finishSecond.resolve();
+    await Promise.all(commands);
+    await Promise.all([receive(owners[0]), receive(owners[second])]);
+    await Promise.all(apps.map((app) => app.run("off")));
+  },
+);
 
 test("after a failed install, the same /manager on <name> tries again", async (t) => {
   fresh(t);
