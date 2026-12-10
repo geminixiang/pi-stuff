@@ -14,7 +14,7 @@ Run `pi config` to turn individual resources off. Each package with an npm badge
 
 `pi install` loads the extensions and skills. Each manager host runs its own [mgrd](packages/mgrd); run the [Beeper](packages/mgrd/beeper-bridge.md) and [GitHub](packages/mgrd/github-bridge.md) collectors on just one host each.
 
-Shared skills in [`skills/`](skills): `evidence-chain`, `manager-workflow`, `pr`, `rigor-mode`, `taiwan-patent`, `ui-evidence`, `upstream-pr`.
+Shared skills in [`skills/`](skills): [`arch-brief`](skills/arch-brief/SKILL.md), `evidence-chain`, `manager-workflow`, `pr`, `rigor-mode`, `taiwan-patent`, `ui-evidence`, `upstream-pr`.
 
 ## Packages
 
