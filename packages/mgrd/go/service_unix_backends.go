@@ -26,6 +26,18 @@ type launchdService struct{ serviceHost }
 
 func (h launchdService) domain() string                    { return "gui/" + h.uid }
 func (h launchdService) target(d serviceDefinition) string { return h.domain() + "/" + d.label }
+func sameLaunchdPath(reported, expected string) bool {
+	if !filepath.IsAbs(reported) || !filepath.IsAbs(expected) {
+		return false
+	}
+	a, err := filepath.EvalSymlinks(reported)
+	if err != nil {
+		return false
+	}
+	b, err := filepath.EvalSymlinks(expected)
+	return err == nil && a == b
+}
+
 func (h launchdService) inspect(ctx context.Context, d serviceDefinition) (serviceState, error) {
 	out, err := h.run(ctx, "launchctl", "print", h.target(d))
 	if err != nil {
@@ -72,7 +84,7 @@ func (h launchdService) inspect(ctx context.Context, d serviceDefinition) (servi
 			s.running = true
 		}
 	}
-	if path != d.file || program != "" && program != d.bin || len(args) != 0 && !slices.Equal(args, []string{d.bin, d.command}) {
+	if !sameLaunchdPath(path, d.file) || program != "" && !sameLaunchdPath(program, d.bin) || len(args) != 0 && (len(args) != 2 || !sameLaunchdPath(args[0], d.bin) || args[1] != d.command) {
 		return s, fmt.Errorf("loaded LaunchAgent at %q does not match expected definition %q or command %q %s", path, d.file, d.bin, d.command)
 	}
 	return s, nil

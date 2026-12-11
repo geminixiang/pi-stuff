@@ -36,7 +36,7 @@ Use `mgrd service enable daemon` or `mgrd service disable daemon` to manage the 
 
 For a health check, use the installed `mgrd get /`. For observation without consuming events, use `mgrd get /subscriptions`: it prints the daemon’s JSON, including each cursor and backlog. Both commands use the selected profile’s local transport and exit nonzero when the daemon cannot answer; no service is installed or started. Do not poll a subscription’s `/events` endpoint as a health check: it is a delivery operation.
 
-On first use, `/manager on <name>` installs the per-profile service. It builds the executable locally from this checkout with the toolchain in [go.mod](go/go.mod), unless a native executable is already installed in the profile's `mgrd/bin` directory. A machine without Go can use a trusted binary built elsewhere for its OS and architecture. No Go toolchain is needed at runtime.
+The first session loading the personal suite verifies the native executable against the checkout pin and prepares only the daemon. A development checkout without a matching pin can build with the toolchain in [go.mod](go/go.mod). A checksum mismatch is never permission to execute the download. To opt out before starting Pi, exclude the `pi-manager/extensions/mgrd.ts` resource in `pi config`. To uninstall, disable the resource, stop any enabled bridges, then run `mgrd service disable daemon` before removing the suite. `/manager on` remains an explicit request to start the service.
 
 ### Publishing and pinning a native build
 

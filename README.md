@@ -12,7 +12,9 @@ pi install git:github.com/geminixiang/pi-stuff
 
 Run `pi config` to turn individual resources off. Each package with an npm badge in the table below can also be installed on its own, for example `pi install npm:@geminixiang/pi-simplify`. Remove the standalone entry when you switch to the suite, so tools are not registered twice.
 
-`pi install` loads the extensions and skills. Each manager host runs its own [mgrd](packages/mgrd); run the [Beeper](packages/mgrd/beeper-bridge.md) and [GitHub](packages/mgrd/github-bridge.md) collectors on just one host each.
+Open Pi. On first load it verifies this checkout’s native [mgrd](packages/mgrd), starts your profile’s daemon and makes the terminal command available. No Go, manager role or manual link is required for a pinned release. If your login shell has no safe writable bin directory on PATH, Pi prints the exact command to add one.
+
+After configuring an upstream, run `mgrd service enable github-bridge`, `beeper-bridge` or `mail-bridge` (one host per source).
 
 Shared skills in [`skills/`](skills): [`arch-brief`](skills/arch-brief/SKILL.md), [`commit`](skills/commit/SKILL.md), `evidence-chain`, [`issue`](skills/issue/SKILL.md), `manager-workflow`, [`pr`](skills/pr/SKILL.md), `rigor-mode`, `taiwan-patent`, `ui-evidence`, `upstream-pr`.
 

@@ -49,6 +49,7 @@
       "./packages/pi-gpt-image/extensions/index.ts",
       "./packages/pi-loop/extensions/index.ts",
       "./packages/pi-manager/extensions/index.ts",
+      "./packages/pi-manager/extensions/mgrd.ts",
       "./packages/pi-packyapi/extensions/index.ts",
       "./packages/pi-simplify/index.ts",
       "./packages/pi-tasks/extensions/index.ts"
