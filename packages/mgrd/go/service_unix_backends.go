@@ -113,8 +113,20 @@ func (h launchdService) adopt(ctx context.Context, d serviceDefinition, raw stri
 		return d, err
 	}
 	env := p.EnvironmentVariables
-	if p.Label != d.label || !p.KeepAlive || !slices.Equal(p.ProgramArguments, []string{d.bin, d.command}) || env["PI_CODING_AGENT_DIR"] != d.profile || p.ThrottleInterval != nil && *p.ThrottleInterval != 60 || !path.IsAbs(p.StandardErrorPath) || p.StandardOutPath != "" && (d.role != "github-bridge" || !path.IsAbs(p.StandardOutPath)) {
+	if p.Label != d.label || !p.KeepAlive || !slices.Equal(p.ProgramArguments, []string{d.bin, d.command}) || env["PI_CODING_AGENT_DIR"] != d.profile || p.ThrottleInterval != nil && *p.ThrottleInterval != 60 {
 		return d, fmt.Errorf("LaunchAgent %s does not match a managed profile, command, restart policy, or log path", d.file)
+	}
+	legacyName := d.role
+	if d.role == "daemon" {
+		legacyName = d.label
+	}
+	legacyLog := filepath.Join(h.home, "Library", "Logs", legacyName+".log")
+	managedLog := filepath.Join(d.profile, "mgrd", d.label+".log")
+	miniLog := filepath.Join(h.home, "Library", "Logs", "pi-stuff", "github-bridge.log")
+	known := p.StandardOutPath == "" && (p.StandardErrorPath == legacyLog || p.StandardErrorPath == managedLog)
+	known = known || d.role == "github-bridge" && p.StandardErrorPath == miniLog && p.StandardOutPath == miniLog
+	if !known {
+		return d, fmt.Errorf("custom LaunchAgent log configuration (StandardErrorPath=%q, StandardOutPath=%q); leaving it untouched", p.StandardErrorPath, p.StandardOutPath)
 	}
 	for key, value := range env {
 		switch key {

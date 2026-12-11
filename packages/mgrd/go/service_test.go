@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,7 +31,7 @@ func TestLaunchdServiceUpgradesRecognizedBridgeDefinition(t *testing.T) {
 	host.run = func(_ context.Context, cmd string, args ...string) (string, error) {
 		calls = append(calls, cmd+" "+args[0])
 		if cmd == "/usr/bin/plutil" {
-			return fmt.Sprintf(`{"Label":%q,"ProgramArguments":[%q,"mail-bridge"],"EnvironmentVariables":{"PI_CODING_AGENT_DIR":%q,"PATH":"/opt/example/bin:/usr/bin:/bin"},"KeepAlive":true,"ThrottleInterval":60,"StandardErrorPath":"/tmp/legacy-mail.log"}`, d.label, d.bin, d.profile), nil
+			return fmt.Sprintf(`{"Label":%q,"ProgramArguments":[%q,"mail-bridge"],"EnvironmentVariables":{"PI_CODING_AGENT_DIR":%q,"PATH":"/opt/example/bin:/usr/bin:/bin"},"KeepAlive":true,"ThrottleInterval":60,"StandardErrorPath":%q}`, d.label, d.bin, d.profile, filepath.Join(host.home, "Library", "Logs", "mail-bridge.log")), nil
 		}
 		switch args[0] {
 		case "bootstrap":
@@ -57,7 +58,7 @@ func TestLaunchdServiceUpgradesRecognizedBridgeDefinition(t *testing.T) {
 	}
 	running = true
 	adopted, err := (launchdService{host}).adopt(t.Context(), d, "legacy plist")
-	if err != nil || !strings.Contains(adopted.content, "/opt/example/bin:/usr/bin:/bin") || !strings.Contains(adopted.content, "/tmp/legacy-mail.log") {
+	if err != nil || !strings.Contains(adopted.content, "/opt/example/bin:/usr/bin:/bin") || !strings.Contains(adopted.content, filepath.Join(host.home, "Library", "Logs", "mail-bridge.log")) {
 		t.Fatal("legacy bridge environment or log not preserved", err)
 	}
 	d = adopted
@@ -262,7 +263,7 @@ func TestLaunchdRollsBackFailedBootstrap(t *testing.T) {
 	starts := 0
 	h.run = func(_ context.Context, cmd string, args ...string) (string, error) {
 		if cmd == "/usr/bin/plutil" {
-			return fmt.Sprintf(`{"Label":%q,"ProgramArguments":[%q,"serve"],"EnvironmentVariables":{"PI_CODING_AGENT_DIR":%q},"KeepAlive":true,"StandardErrorPath":"/tmp/daemon-old.log"}`, d.label, d.bin, d.profile), nil
+			return fmt.Sprintf(`{"Label":%q,"ProgramArguments":[%q,"serve"],"EnvironmentVariables":{"PI_CODING_AGENT_DIR":%q},"KeepAlive":true,"StandardErrorPath":%q}`, d.label, d.bin, d.profile, filepath.Join(h.home, "Library", "Logs", d.label+".log")), nil
 		}
 		switch args[0] {
 		case "print":
@@ -402,5 +403,118 @@ func TestBridgeHealthDistinguishesPendingFailureAndConnected(t *testing.T) {
 	}
 	if healthy, err := waitService(t.Context(), backend, d, b, 0, time.Second); err != nil || !healthy {
 		t.Fatalf("expected healthy: %v, %v", healthy, err)
+	}
+	after, err := bridgeServiceSequence(t.Context(), b.dir)
+	if err != nil || after == 0 {
+		t.Fatalf("baseline: %d, %v", after, err)
+	}
+	if healthy, err := waitService(t.Context(), backend, d, b, after, 50*time.Millisecond); err != nil || healthy {
+		t.Fatalf("stale event reported health: %v, %v", healthy, err)
+	}
+	inspect := h.run
+	calls := 0
+	h.run = func(ctx context.Context, cmd string, args ...string) (string, error) {
+		calls++
+		if calls == 2 {
+			<-ctx.Done()
+			return "", fmt.Errorf("no GUI domain: %w", ctx.Err())
+		}
+		return inspect(ctx, cmd, args...)
+	}
+	backend, err = defineService(h, &d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if healthy, err := waitService(t.Context(), backend, d, b, after, time.Second); err != nil || healthy || calls != 2 {
+		t.Fatalf("deadline during supervisor inspection: %v, %v, calls=%d", healthy, err, calls)
+	}
+}
+
+func TestLaunchdAdoptsOnlyKnownLogTemplates(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, env, logDir string
+		stdout                  bool
+	}{
+		{"primary daemon", "daemon", "", "", false},
+		{"primary GitHub", "github-bridge", "PATH", "", false},
+		{"primary Beeper", "beeper-bridge", "USER", "", false},
+		{"primary Mail", "mail-bridge", "PATH", "", false},
+		{"mini daemon", "daemon", "", "", false},
+		{"mini GitHub", "github-bridge", "PATH", "pi-stuff", true},
+		{"custom daemon", "daemon", "", "custom-service", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, d := serviceFixture(t, "darwin")
+			if tc.role != "daemon" {
+				d.role, d.command = tc.role, tc.role
+				d.label += "." + d.role
+			}
+			name := d.role
+			if d.role == "daemon" {
+				name = d.label
+			}
+			if tc.name == "custom daemon" {
+				name = "daemon-diagnostics"
+			}
+			log := filepath.Join(h.home, "Library", "Logs", tc.logDir, name+".log")
+			env := map[string]string{"PI_CODING_AGENT_DIR": d.profile}
+			if tc.env == "PATH" {
+				env[tc.env] = "/opt/example/bin:/usr/bin:/bin"
+			}
+			if tc.env == "USER" {
+				env[tc.env] = h.user
+			}
+			p := map[string]any{"Label": d.label, "ProgramArguments": []string{d.bin, d.command}, "KeepAlive": true, "EnvironmentVariables": env, "StandardErrorPath": log}
+			if tc.stdout {
+				p["StandardOutPath"] = log
+			}
+			if tc.env == "PATH" {
+				p["ThrottleInterval"] = 60
+			}
+			raw, err := json.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stopped := false
+			h.run = func(_ context.Context, command string, args ...string) (string, error) {
+				if command == "/usr/bin/plutil" {
+					return string(raw), nil
+				}
+				if args[0] == "print" {
+					if args[1] == "gui/501" {
+						return "domain", nil
+					}
+					if stopped {
+						return "", errors.New("Could not find service")
+					}
+					return "path = " + d.file + "\nstate = running", nil
+				}
+				if args[0] == "bootout" {
+					stopped = true
+					return "", nil
+				}
+				t.Fatalf("unexpected %v", args)
+				return "", nil
+			}
+			if _, err := defineService(h, &d); err != nil {
+				t.Fatal(err)
+			}
+			old := d
+			old.content = string(raw)
+			if err := putServiceFile(old, false); err != nil {
+				t.Fatal(err)
+			}
+			err = manageService(t.Context(), h, d, false)
+			if tc.name == "custom daemon" {
+				if err == nil || !strings.Contains(err.Error(), "custom LaunchAgent log configuration") || stopped {
+					t.Fatalf("custom definition changed: %v, stopped=%v", err, stopped)
+				}
+				if kept, err := os.ReadFile(d.file); err != nil || string(kept) != string(raw) {
+					t.Fatalf("custom definition not kept: %v", err)
+				}
+			} else if err != nil || !stopped {
+				t.Fatalf("known definition not stopped: %v", err)
+			}
+		})
 	}
 }

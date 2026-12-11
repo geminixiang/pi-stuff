@@ -227,7 +227,6 @@ func manageService(ctx context.Context, h serviceHost, d serviceDefinition, enab
 		return nil
 	}
 	changed := !hasFile || string(old) != d.content
-	fresh := !s.running || changed
 	var after int64
 	remote := bridge{dir: filepath.Join(d.profile, "mgrd"), client: ingressClient(socketPath(serviceName(d.profile)), filepath.Join(d.profile, "mgrd"))}
 	defer remote.client.CloseIdleConnections()
@@ -235,11 +234,9 @@ func manageService(ctx context.Context, h serviceHost, d serviceDefinition, enab
 		if err := serviceDaemonOK(ctx, remote); err != nil {
 			return errors.New("Start mgrd first with mgrd service enable daemon.")
 		}
-		if fresh {
-			after, err = bridgeServiceSequence(ctx, remote.dir)
-			if err != nil {
-				return fmt.Errorf("read bridge health baseline: %w", err)
-			}
+		after, err = bridgeServiceSequence(ctx, remote.dir)
+		if err != nil {
+			return fmt.Errorf("read bridge health baseline: %w", err)
 		}
 	}
 	if changed {
@@ -260,7 +257,7 @@ func manageService(ctx context.Context, h serviceHost, d serviceDefinition, enab
 	if healthy {
 		fmt.Printf("Enabled %s. Health check passed.\n", d.label)
 	} else {
-		fmt.Printf("Enabled %s. The process is running; waiting for its first connected event.\n", d.label)
+		fmt.Printf("Enabled %s. Waiting for a connected event from this enable attempt.\n", d.label)
 	}
 	return nil
 }
@@ -321,8 +318,11 @@ func waitService(parent context.Context, backend serviceBackend, d serviceDefini
 	var last error
 	var pending bool
 	for {
-		pending = false
 		s, err := backend.inspect(ctx, d)
+		if ctx.Err() != nil {
+			break
+		}
+		pending = false
 		last = err
 		if err == nil {
 			switch {
@@ -332,6 +332,9 @@ func waitService(parent context.Context, backend serviceBackend, d serviceDefini
 				last = serviceDaemonOK(ctx, b)
 			default:
 				healthy, err := bridgeServiceHealthy(ctx, b.dir, strings.TrimSuffix(d.role, "-bridge"), after)
+				if ctx.Err() != nil && parent.Err() == nil {
+					return false, nil
+				}
 				last = err
 				pending = err == nil && !healthy
 			}
@@ -341,16 +344,21 @@ func waitService(parent context.Context, backend serviceBackend, d serviceDefini
 		}
 		select {
 		case <-ctx.Done():
-			if pending && parent.Err() == nil {
-				return false, nil
-			}
-			if last == nil {
-				last = ctx.Err()
-			}
-			return false, fmt.Errorf("%s did not become healthy: %w", d.label, last)
 		case <-tick.C:
+			continue
 		}
+		break
 	}
+	if parent.Err() != nil {
+		return false, parent.Err()
+	}
+	if d.role != "daemon" && (pending || last == nil) {
+		return false, nil
+	}
+	if last == nil {
+		last = ctx.Err()
+	}
+	return false, fmt.Errorf("%s did not become healthy: %w", d.label, last)
 }
 
 func lockService(ctx context.Context, path string) (*os.File, error) {
