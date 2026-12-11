@@ -23,7 +23,7 @@ import {
 } from "./rex.ts";
 import { http, publish, refused, retryMs, type Report } from "@geminixiang/pi-eventloop/mgrd";
 import { profileDir } from "@geminixiang/pi-eventloop/ipc";
-import { install, prepareService, systemHost, type Host } from "./service.ts";
+import { prepareService, systemHost, type Host } from "./service.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   listing,
@@ -377,7 +377,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
 
   async function running(ctx: ExtensionContext) {
     const online = (await probe()) !== "refused";
-    const { definition, behind } = await prepareService(host, profileDir(), online);
+    const { binary, behind } = await prepareService(host, profileDir(), online);
     if (behind && !warnedBehind) {
       ctx.ui.notify(
         `mgrd is behind its source code. ${behind} Run /manager on again to retry.`,
@@ -385,13 +385,11 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       );
     }
     warnedBehind = behind !== undefined;
-    if (!definition) return;
-    ctx.ui.notify(
-      `mgrd is not running. Installing it as a ${definition.kind} at ${definition.file} and starting it.`,
-      "info",
-    );
-    await install(host, definition);
-    if (!(await settled())) throw new Error(`mgrd did not start; see ${definition.log}`);
+    if (!binary) return;
+    ctx.ui.notify("mgrd is not running. Enabling its login service.", "info");
+    const output = (await host.run(binary, ["service", "enable", "daemon"])).trim();
+    if (output) ctx.ui.notify(output, "info");
+    if (!(await settled())) throw new Error("mgrd did not answer after enabling its login service");
   }
 
   async function prepare(owner: string, ctx: ExtensionContext) {

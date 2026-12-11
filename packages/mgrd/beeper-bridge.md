@@ -12,23 +12,6 @@ Translates [Beeper Desktop API](https://developers.beeper.com/desktop-api/) mess
 - `mentionsme` compares the message's `mentions` with the user IDs of the connected accounts.
 - The token is read from the login keychain (service `beeper-desktop-api`, account `$USER`).
 
-## Run as a launch agent (macOS)
+## Enable the bridge
 
-Run this bridge on one host only, even when several hosts run a manager and their own [mgrd](README.md); otherwise every host collects the same notifications. pi-manager does not install bridges. Use the executable and profile selected for mgrd.
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>SERVICE_NAME.beeper-bridge</string>
-  <key>ProgramArguments</key>
-  <array><string>MGRD</string><string>beeper-bridge</string></array>
-  <key>EnvironmentVariables</key><dict><key>PI_CODING_AGENT_DIR</key><string>PROFILE</string></dict>
-  <key>KeepAlive</key><true/>
-  <key>StandardErrorPath</key><string>LOG_FILE</string>
-</dict>
-</plist>
-```
-
-Replace `SERVICE_NAME` with the output of `mgrd service-name`. Replace `MGRD`, `PROFILE` and `LOG_FILE` with absolute paths, save it under `~/Library/LaunchAgents/`, then `launchctl bootstrap gui/$(id -u) <plist>`.
+Open Beeper Desktop on macOS first and make its local API credential available in your login Keychain. Run `mgrd service enable beeper-bridge`. To stop and remove the service without deleting its state, run `mgrd service disable beeper-bridge`.

@@ -140,6 +140,7 @@ const mgrdUsage = `Usage: mgrd COMMAND
 
   serve                 Start the profile event service.
   get PATH              Read a resource from the running service.
+  service               Manage profile login services.
   service-name          Print the profile service name.
   beeper-bridge         Forward Beeper messages.
   github-bridge         Forward GitHub notifications.
@@ -168,6 +169,9 @@ func run(args []string) error {
 	if len(args) == 0 || len(args) == 1 && helpArg(args[0]) {
 		fmt.Print(mgrdUsage)
 		return nil
+	}
+	if args[0] == "service" {
+		return runService(args[1:])
 	}
 	if len(args) >= 2 && args[0] == "mail-bridge" {
 		if len(args) == 2 && helpArg(args[1]) {
@@ -262,7 +266,7 @@ func run(args []string) error {
 func main() {
 	args := os.Args[1:]
 	if err := run(args); err != nil {
-		if errors.Is(err, errMgrdUsage) || len(args) >= 2 && args[0] == "mail-bridge" {
+		if errors.Is(err, errMgrdUsage) || len(args) > 0 && args[0] == "service" || len(args) >= 2 && args[0] == "mail-bridge" {
 			fmt.Fprintln(os.Stderr, strings.TrimRight(err.Error(), "\n"))
 			os.Exit(1)
 		}
