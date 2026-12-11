@@ -112,7 +112,12 @@ export async function terminalEntry(bin: string, profile: string) {
     join(home, ".bin"),
     join(home, "local", "bin"),
   ];
-  for (const dir of dirs.filter((d) => candidates.includes(d))) {
+  for (const loginDir of dirs) {
+    const dir = candidates.find(
+      (candidate) =>
+        candidate === loginDir || join(homedir(), relative(home, candidate)) === loginDir,
+    );
+    if (!dir) continue;
     try {
       const rel = relative(home, resolve(dir));
       if (!rel || rel.startsWith(".." + sep) || isAbsolute(rel)) continue;

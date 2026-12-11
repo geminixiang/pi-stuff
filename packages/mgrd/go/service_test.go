@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -62,12 +63,12 @@ func TestLaunchdServiceUpgradesRecognizedBridgeDefinition(t *testing.T) {
 		t.Fatal("legacy bridge environment or log not preserved", err)
 	}
 	d = adopted
+	if err := putServiceFile(d, false); err != nil {
+		t.Fatal(err)
+	}
 	state, err := backend.inspect(t.Context(), d)
 	if err != nil || !state.running {
 		t.Fatal(state, err)
-	}
-	if err := putServiceFile(d, false); err != nil {
-		t.Fatal(err)
 	}
 	if err := backend.enable(t.Context(), d, state, true); err != nil {
 		t.Fatal(err)
@@ -84,6 +85,85 @@ func TestLaunchdServiceUpgradesRecognizedBridgeDefinition(t *testing.T) {
 	}
 	if _, err := os.Stat(d.file); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+func TestLaunchdServiceWithSymlinkHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix home symlinks")
+	}
+	h, d := serviceFixture(t, "darwin")
+	alias := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(h.home, alias); err != nil {
+		t.Fatal(err)
+	}
+	d.bin = filepath.Join(alias, "mgrd")
+	h.home = alias
+	if err := os.WriteFile(d.bin, []byte("fixture"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var loaded bool
+	var out string
+	h.run = func(_ context.Context, _ string, args ...string) (string, error) {
+		switch args[0] {
+		case "print":
+			if args[1] == "gui/501" {
+				return "domain", nil
+			}
+			if loaded {
+				return out, nil
+			}
+			return "", errors.New("Could not find service")
+		case "bootstrap":
+			loaded = true
+		case "bootout":
+			loaded = false
+		default:
+			t.Fatalf("unexpected command %v", args)
+		}
+		return "", nil
+	}
+	backend, err := defineService(h, &d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := putServiceFile(d, false); err != nil {
+		t.Fatal(err)
+	}
+	canonical := func(path string) string {
+		t.Helper()
+		p, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	file, bin := canonical(d.file), canonical(d.bin)
+	print := func(file, program, arg, command string) string {
+		return fmt.Sprintf("path = %s\nprogram = %s\narguments = {\n%s\n%s\n}\nstate = running", file, program, arg, command)
+	}
+	if err := backend.enable(t.Context(), d, serviceState{}, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, foreign := range []string{print(bin, bin, bin, d.command), print(file, file, bin, d.command), print(file, bin, file, d.command), print(file, bin, bin, "other"), print(file+".missing", bin, bin, d.command)} {
+		out = foreign
+		if _, err := backend.inspect(t.Context(), d); err == nil {
+			t.Fatal("accepted foreign or unresolved job", out)
+		}
+	}
+	out = print(file, bin, bin, d.command)
+	s, err := backend.inspect(t.Context(), d)
+	if err != nil || !s.running {
+		t.Fatal(s, err)
+	}
+	if err := backend.disable(t.Context(), d, s); err != nil {
+		t.Fatal(err)
+	}
+	if loaded {
+		t.Fatal("job is still loaded")
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("plist still present", err)
 	}
 }
 

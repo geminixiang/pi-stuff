@@ -62,22 +62,35 @@ async function setup(retry: boolean, notify: (text: string, warning?: boolean) =
   const target = `${current}:${pin?.sha ?? "local"}`;
   const path = join(profile, "mgrd", "first-load.json");
   const bin = join(profile, "mgrd", "bin", host.platform === "win32" ? "mgrd.exe" : "mgrd");
-  async function ready(s: Setup | undefined) {
-    if (s?.target !== target) return false;
-    if (s.failed) return !retry && Date.now() - s.failed < 60000;
-    return Boolean(
-      s.code &&
-      s.identity &&
-      (await identity(bin)) === s.identity &&
-      (!s.entry || (await identity(s.entry))) &&
-      (await active()) === s.code,
-    );
-  }
-  if (await ready(await state(path))) return;
+  const coolingDown = (s?: Setup) =>
+    s?.target === target && s.failed && !retry && Date.now() - s.failed < 60000;
+  const healthy = async (s?: Setup) =>
+    s?.target === target &&
+    !s.failed &&
+    s.code &&
+    s.identity &&
+    (await identity(bin)) === s.identity &&
+    (await active()) === s.code;
+  const cached = await state(path);
+  if (
+    coolingDown(cached) ||
+    (cached?.entry && (await identity(cached.entry)) && (await healthy(cached)))
+  )
+    return;
   await withServiceLock(host, profile, async (binary, timeout) => {
     const before = await state(path);
-    if (await ready(before)) return;
+    if (coolingDown(before)) return;
     if (timeout) throw Error(timeout);
+    if (before && (await healthy(before))) {
+      if (before.entry && (await identity(before.entry))) return;
+      const cli = await terminalEntry(bin, profile);
+      const message = cli.warning ?? `mgrd is running. Terminal command: ${cli.entry}`;
+      if (cli.entry !== before.entry || message !== before.message) {
+        await save(path, { ...before, entry: cli.entry, message });
+        if (cli.warning && before.entry) notify(message, true);
+      }
+      return;
+    }
     try {
       const { behind } = await prepareLocked(host, binary, false);
       if (behind) throw Error(`Installed mgrd was retained. ${behind}`);
