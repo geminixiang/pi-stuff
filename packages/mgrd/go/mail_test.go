@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,7 +118,20 @@ func mailTestBridge(t *testing.T, handle func(http.ResponseWriter, object)) mail
 func TestMailUIDCheckpointAndBoundedPeek(t *testing.T) {
 	received := make(map[string]object)
 	code := http.StatusCreated
+	var mu sync.Mutex
+	setCode := func(status int) {
+		mu.Lock()
+		defer mu.Unlock()
+		code = status
+	}
+	snapshot := func() map[string]object {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(received)
+	}
 	m := mailTestBridge(t, func(w http.ResponseWriter, e object) {
+		mu.Lock()
+		defer mu.Unlock()
 		id := str(e["id"])
 		if e["type"] != "com.mail.message" {
 			w.WriteHeader(201)
@@ -160,29 +175,30 @@ func TestMailUIDCheckpointAndBoundedPeek(t *testing.T) {
 		t.Fatal(err)
 	}
 	cursor(`{"Validity":7,"UID":9}`)
-	if len(received) != 0 {
+	if len(snapshot()) != 0 {
 		t.Fatal("forwarded old mail")
 	}
-	code = 400
+	setCode(http.StatusBadRequest)
 	if err := poll(append([]mailWireStep{examineMail(7, 42), searchMail(10, 41, "41 21")}, fetchMail(21)...)...); err == nil {
 		t.Fatal("HTTP 400 was accepted")
 	}
 	cursor(`{"Validity":7,"UID":9}`)
-	code = 0
+	setCode(0)
 	if err := poll(append([]mailWireStep{examineMail(7, 42), searchMail(10, 41, "41 21")}, fetchMail(21)...)...); err == nil {
 		t.Fatal("lost reply was accepted")
 	}
 	cursor(`{"Validity":7,"UID":9}`)
-	code = 201
+	setCode(http.StatusCreated)
 	steps := append([]mailWireStep{examineMail(7, 42), searchMail(10, 41, "41 21")}, fetchMail(21)...)
 	if err := poll(append(steps, fetchMail(41)...)...); err != nil {
 		t.Fatal(err)
 	}
 	cursor(`{"Validity":7,"UID":41}`)
-	if len(received) != 2 {
-		t.Fatal("duplicate or missing mail", received)
+	mail := snapshot()
+	if len(mail) != 2 {
+		t.Fatal("duplicate or missing mail", mail)
 	}
-	for _, e := range received {
+	for _, e := range mail {
 		data := obj(e["data"])
 		if e["from"] != "sender@example.invalid" || e["directto"] != true || data["snippet"] != strings.Repeat("é", 160) {
 			t.Fatalf("unexpected event: %v", e)
@@ -192,7 +208,7 @@ func TestMailUIDCheckpointAndBoundedPeek(t *testing.T) {
 		t.Fatal(err)
 	}
 	cursor(`{"Validity":8,"UID":21}`)
-	if len(received) != 2 {
+	if len(snapshot()) != 2 {
 		t.Fatal("forwarded old mail after generation reset")
 	}
 }
