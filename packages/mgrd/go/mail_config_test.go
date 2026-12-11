@@ -50,7 +50,7 @@ func TestInteractiveMailAccountInput(t *testing.T) {
 		input, host string
 		wantPrompts []string
 	}{
-		{"Gmail default", nil, "work\nwork@gmail.com\n\n", "imap.gmail.com:993", []string{"Account label:", "Email address:", "[imap.gmail.com:993]"}},
+		{"Gmail default", nil, "work\nwork@gmail.com\n\n", "imap.gmail.com:993", []string{"Account label (a short name such as work or personal):", "Email address:", "[imap.gmail.com:993]"}},
 		{"iCloud override", []string{"work"}, "work@icloud.com\nmail.example.invalid:993\n", "mail.example.invalid:993", []string{"Email address:", "[imap.mail.me.com:993]"}},
 		{"custom host", []string{"work", "work@example.invalid"}, "mail.example.invalid:993\n", "mail.example.invalid:993", []string{"IMAP host:port:"}},
 		{"arguments", []string{"work", "work@example.invalid", "mail.example.invalid:993", "alias@example.invalid"}, "", "mail.example.invalid:993", nil},

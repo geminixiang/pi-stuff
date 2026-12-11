@@ -144,7 +144,6 @@ const mgrdUsage = `Usage: mgrd COMMAND
   beeper-bridge         Forward Beeper messages.
   github-bridge         Forward GitHub notifications.
   mail-bridge           Forward new INBOX mail.
-  contract STATE_DIR    Start an isolated contract test listener.
   help                  Show this help.
 `
 

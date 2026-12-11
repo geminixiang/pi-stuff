@@ -94,6 +94,9 @@ func mailAccountInput(args []string, input io.Reader, output io.Writer) (mailAcc
 	fields := []string{"Account label", "Email address", "IMAP host:port"}
 	for len(args) < len(fields) {
 		prompt, fallback := fields[len(args)], ""
+		if len(args) == 0 {
+			prompt += " (a short name such as work or personal)"
+		}
 		if len(args) == 2 {
 			_, domain, _ := strings.Cut(args[1], "@")
 			switch strings.ToLower(domain) {
