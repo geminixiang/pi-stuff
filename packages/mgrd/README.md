@@ -36,6 +36,12 @@ For a health check, use the installed `mgrd get /`. For observation without cons
 
 On first use, `/manager on <name>` installs the per-profile service. It builds the executable locally from this checkout with the toolchain in [go.mod](go/go.mod), unless a native executable is already installed in the profile's `mgrd/bin` directory. A machine without Go can use a trusted binary built elsewhere for its OS and architecture. No Go toolchain is needed at runtime.
 
+### Publishing and pinning a native build
+
+The [release workflow](../../.github/workflows/mgrd-release.yml) publishes from `main` after a change to the Go sources used by mgrd. For the first release or a compiler security fix, dispatch **Publish package** with `package=mgrd` on `main`; select an exact Go patch version to override `go.mod`. On another branch the same dispatch produces a `mgrd-release` Actions artifact, never a release or a checkout pin. The run suffix in the tag distinguishes rebuilds of identical sources. Each asset has been exercised as a real daemon and contract server on its target, not merely cross-compiled.
+
+[The checkout pin](releases.json) is empty until the first production release. After publication, download `releases.json` and the other assets from that **published tag**, verify `SHA256SUMS` and the binary attestations with `gh attestation verify <file> --repo geminixiang/pi-stuff`, then submit the downloaded `releases.json` as a separate reviewed change. Check its commit, that its key still matches `sourceHash()` on the branch being pinned, and that a newer compiler build has not superseded it. The pin describes the build for this checkout; older checkouts retain their own pin. Do not promote a draft or a preview artifact, or point to a release that does not yet exist. Treat an absent or nonmatching pin as no prebuilt binary for that source, not permission to use `latest`.
+
 ### Updating an installed binary
 
 On macOS/Linux, build and validate a **separate file in the installed binary's directory**, then rename it over the old path. Never build or copy directly over the live executable: Go can fall back to a non-atomic copy if its build cache is on another filesystem. From the new checkout, with the target profile selected:

@@ -1,0 +1,151 @@
+name: Release mgrd
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/mgrd/go/**/*.go'
+      - '!packages/mgrd/go/**/*_test.go'
+      - 'packages/mgrd/go/**/go.mod'
+      - 'packages/mgrd/go/**/go.sum'
+  workflow_call:
+    inputs:
+      go_version:
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-amd64 }
+          - { runner: ubuntu-24.04, target: linux-amd64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: windows-2025, target: windows-amd64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Select the exact compiler
+        id: compiler
+        shell: bash
+        env:
+          OVERRIDE: ${{ inputs.go_version }}
+        run: |
+          version=${OVERRIDE:-$(awk '$1 == "go" {print $2}' packages/mgrd/go/go.mod)}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ steps.compiler.outputs.version }}
+          cache-dependency-path: packages/mgrd/go/go.sum
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Build and exercise the release executable natively
+        shell: bash
+        env:
+          VERSION: ${{ steps.compiler.outputs.version }}
+        run: |
+          test "$(go env GOHOSTOS)-$(go env GOHOSTARCH)" = "$TARGET"
+          test "$(go env GOOS)-$(go env GOARCH)" = "$TARGET"
+          test "$(go env GOVERSION)" = "go$VERSION"
+          mkdir dist
+          name="mgrd-$TARGET$(go env GOEXE)"
+          go -C packages/mgrd/go build -trimpath -buildvcs=false -o "../../../dist/$name" .
+          node packages/mgrd/contract/ipc.ts "./dist/$name"
+          node packages/mgrd/contract/run.ts "./dist/$name" contract
+          cd dist
+          node --input-type=module -e 'import {hash} from "node:crypto"; import {readFileSync} from "node:fs"; const name=process.argv[1]; console.log(hash("sha256",readFileSync(name))+"  "+name)' "$name" > "$name.sha256"
+          echo "go$VERSION" > "$name.compiler"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+
+  assemble:
+    needs: native
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.map.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          path: dist
+          merge-multiple: true
+      - name: Verify native receipts and create the checkout mapping
+        id: map
+        working-directory: dist
+        run: |
+          source=$(node --input-type=module -e 'import {sourceHash} from "../packages/pi-manager/extensions/service.ts"; console.log(await sourceHash())')
+          tag="mgrd-${source:0:12}-${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          for name in mgrd-darwin-{amd64,arm64} mgrd-linux-{amd64,arm64} mgrd-windows-amd64.exe; do
+            test -s "$name" && test -s "$name.compiler" && test -s "$name.sha256" || exit 1
+          done
+          cat *.sha256 > SHA256SUMS
+          sha256sum --strict -c SHA256SUMS
+          compiler=$(sort -u *.compiler)
+          [[ "$compiler" =~ ^go[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          jq -Rn --arg source "$source" --arg tag "$tag" --arg commit "$GITHUB_SHA" --arg go "$compiler" \
+            '{($source): {tag: $tag, commit: $commit, go: $go, sha256: ([inputs | split("  ") | {(.[1]): .[0]}] | add)}}' < SHA256SUMS > releases.json
+          rm -- *.compiler *.sha256
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          jq . releases.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mgrd-release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: assemble
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.assemble.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mgrd-release
+          path: dist
+      - run: cd dist && sha256sum --strict -c SHA256SUMS
+      - uses: actions/attest@v4
+        with:
+          subject-checksums: dist/SHA256SUMS
+          create-storage-record: false
+      - name: Publish only after GitHub has stored every expected binary
+        working-directory: dist
+        run: |
+          gh release create "$TAG" --target "$GITHUB_SHA" --draft --title "$TAG" --notes-file releases.json mgrd-* SHA256SUMS releases.json
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq '.[] | [.digest, .name] | @tsv' | sed 's/^sha256://; s/\t/  /' | sort -k2 > remote.sums
+          diff -u <(sha256sum mgrd-* SHA256SUMS releases.json | sort -k2) remote.sums
+          gh release edit "$TAG" --draft=false --latest=false
