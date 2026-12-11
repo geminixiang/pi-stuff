@@ -32,18 +32,62 @@ func (o *ghOutput) Write(p []byte) (int, error) {
 	}
 	return o.buf.Write(p)
 }
+
+const ghTimeout = 25 * time.Second
+
+type ghStderr struct{ tail []byte }
+
+func (s *ghStderr) Write(p []byte) (int, error) {
+	const limit = 4096
+	n := len(p)
+	switch {
+	case n >= limit:
+		s.tail = append(s.tail[:0], p[n-limit:]...)
+	case len(s.tail)+n > limit:
+		drop := len(s.tail) + n - limit
+		s.tail = append(s.tail[:copy(s.tail, s.tail[drop:])], p...)
+	default:
+		s.tail = append(s.tail, p...)
+	}
+	return n, nil
+}
+
+func (s *ghStderr) reason(ctx context.Context, timeout time.Duration, runErr error) string {
+	var reason string
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason = fmt.Sprintf("timed out after %s", timeout)
+	} else if runErr != nil {
+		reason = runErr.Error()
+	} else {
+		reason = "no HTTP status in gh output"
+	}
+	lines := strings.Split(strings.TrimSpace(string(s.tail)), "\n")
+	if len(lines) > 4 {
+		lines = lines[len(lines)-4:]
+	}
+	if detail := strings.TrimSpace(strings.Join(lines, "\n")); detail != "" {
+		reason += ": " + detail
+	}
+	return reason
+}
+
 func ghGet(path, modified string) (ghResponse, error) {
+	return ghGetWithTimeout(path, modified, ghTimeout)
+}
+
+func ghGetWithTimeout(path, modified string, timeout time.Duration) (ghResponse, error) {
 	var r ghResponse
 	args := []string{"api", "--hostname", "github.com", "-i"}
 	if modified != "" {
 		args = append(args, "-H", "If-Modified-Since: "+modified)
 	}
 	args = append(args, path)
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	var out ghOutput
-	cmd.Stdout = &out
+	var stderr ghStderr
+	cmd.Stdout, cmd.Stderr = &out, &stderr
 	runErr := cmd.Run()
 	head, body, _ := strings.Cut(strings.ReplaceAll(out.buf.String(), "\r\n", "\n"), "\n\n")
 	lines := strings.Split(head, "\n")
@@ -52,7 +96,7 @@ func ghGet(path, modified string) (ghResponse, error) {
 		r.status, _ = strconv.Atoi(fields[1])
 	}
 	if r.status == 0 {
-		return r, fmt.Errorf("GitHub request failed (network, timeout or authentication) (%s)", path)
+		return r, fmt.Errorf("GitHub request failed (%s): %s", path, stderr.reason(ctx, timeout, runErr))
 	}
 	r.headers = make(http.Header)
 	for _, line := range lines[1:] {
@@ -63,7 +107,7 @@ func ghGet(path, modified string) (ghResponse, error) {
 	}
 	if r.status >= 200 && r.status < 300 {
 		if runErr != nil {
-			return r, fmt.Errorf("GitHub request did not complete (%s)", path)
+			return r, fmt.Errorf("GitHub request did not complete (%s): %s", path, stderr.reason(ctx, timeout, runErr))
 		}
 		if err := json.Unmarshal([]byte(body), &r.body); err != nil {
 			return r, fmt.Errorf("Invalid JSON in GitHub response (%s)", path)
