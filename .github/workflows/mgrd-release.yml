@@ -82,6 +82,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.map.outputs.tag }}
+      pin_sha256: ${{ steps.map.outputs.pin_sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -95,6 +96,8 @@ jobs:
           pattern: native-*
           path: dist
           merge-multiple: true
+      - name: Test pin promotion against a local remote
+        run: node --test scripts/pin-mgrd.test.ts
       - name: Verify native receipts and create the checkout mapping
         id: map
         working-directory: dist
@@ -112,7 +115,13 @@ jobs:
             '{($source): {tag: $tag, commit: $commit, go: $go, sha256: ([inputs | split("  ") | {(.[1]): .[0]}] | add)}}' < SHA256SUMS > releases.json
           rm -- *.compiler *.sha256
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "pin_sha256=$(sha256sum releases.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           jq . releases.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Preview the main pin decision without write permissions
+        if: github.ref != 'refs/heads/main'
+        env:
+          TAG: ${{ steps.map.outputs.tag }}
+        run: bash scripts/pin-mgrd.sh dist/releases.json
       - uses: actions/upload-artifact@v4
         with:
           name: mgrd-release
@@ -149,3 +158,34 @@ jobs:
           gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq '.[] | [.digest, .name] | @tsv' | sed 's/^sha256://; s/\t/  /' | sort -k2 > remote.sums
           diff -u <(sha256sum mgrd-* SHA256SUMS releases.json | sort -k2) remote.sums
           gh release edit "$TAG" --draft=false --latest=false
+
+  pin:
+    if: github.ref == 'refs/heads/main'
+    needs: [assemble, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.assemble.outputs.tag }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Check the published asset against the attested build's mapping
+        env:
+          PIN_SHA256: ${{ needs.assemble.outputs.pin_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" --json isDraft,isPrerelease,tagName | jq -e --arg tag "$TAG" '.tagName == $tag and (.isDraft or .isPrerelease | not)'
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release download "$TAG" --pattern releases.json --dir "$RUNNER_TEMP"
+          (cd "$RUNNER_TEMP" && echo "$PIN_SHA256  releases.json" | sha256sum --strict -c -)
+      - name: Commit only the published pin if main still expects it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/pin-mgrd.sh "$RUNNER_TEMP/releases.json"
