@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -138,7 +139,7 @@ func removeMailAccount(b bridge, scope string, a mailAccount) error {
 	return os.Remove(filepath.Join(b.dir, "mail-bridge-account-"+a.Label))
 }
 
-func runMail(b bridge, profile string) error {
+func runMail(ctx context.Context, b bridge, profile string) error {
 	entries, err := os.ReadDir(b.dir)
 	if err != nil {
 		return err
@@ -158,5 +159,5 @@ func runMail(b bridge, profile string) error {
 	if len(accounts) == 0 {
 		return errors.New("no mail accounts configured")
 	}
-	return runMailAccounts(b, accounts, func(a mailAccount) (string, error) { return keyring.Get(profile+".mail-bridge", a.Registration) })
+	return runMailAccounts(ctx, b, accounts, func(a mailAccount) (string, error) { return keyring.Get(profile+".mail-bridge", a.Registration) })
 }

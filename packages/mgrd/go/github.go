@@ -71,18 +71,18 @@ func (s *ghStderr) reason(ctx context.Context, timeout time.Duration, runErr err
 	return reason
 }
 
-func ghGet(path, modified string) (ghResponse, error) {
-	return ghGetWithTimeout(path, modified, ghTimeout)
+func ghGet(ctx context.Context, path, modified string) (ghResponse, error) {
+	return ghGetWithTimeout(ctx, path, modified, ghTimeout)
 }
 
-func ghGetWithTimeout(path, modified string, timeout time.Duration) (ghResponse, error) {
+func ghGetWithTimeout(ctx context.Context, path, modified string, timeout time.Duration) (ghResponse, error) {
 	var r ghResponse
 	args := []string{"api", "--hostname", "github.com", "-i"}
 	if modified != "" {
 		args = append(args, "-H", "If-Modified-Since: "+modified)
 	}
 	args = append(args, path)
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	var out ghOutput
@@ -216,12 +216,12 @@ type gitHub struct {
 
 var loginPattern = regexp.MustCompile(`^[a-zA-Z0-9-]+$`)
 
-func (g *gitHub) facts(subject object, e object) error {
+func (g *gitHub) facts(ctx context.Context, subject object, e object) error {
 	path := apiPath(subject["latest_comment_url"])
 	if path == "" {
 		return nil
 	}
-	r, err := ghGet(path, "")
+	r, err := ghGet(ctx, path, "")
 	if err != nil {
 		return err
 	}
@@ -238,7 +238,7 @@ func (g *gitHub) facts(subject object, e object) error {
 		return fmt.Errorf("Unexpected GitHub content (%s)", strings.SplitN(path, "?", 2)[0])
 	}
 	if g.login == "" {
-		who, err := ghGet("/user", "")
+		who, err := ghGet(ctx, "/user", "")
 		if err != nil {
 			return err
 		}
@@ -258,7 +258,7 @@ func (g *gitHub) facts(subject object, e object) error {
 
 var targetURL = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/(pulls|issues)/(\d+)$`)
 
-func (g *gitHub) notification(item object) (object, error) {
+func (g *gitHub) notification(ctx context.Context, item object) (object, error) {
 	sub := obj(item["subject"])
 	id, stamp, reason, repo := str(item["id"]), str(item["updated_at"]), str(item["reason"]), str(obj(item["repository"])["full_name"])
 	if _, err := time.Parse(time.RFC3339Nano, strings.ToUpper(stamp)); err != nil || !validTime(stamp) || id == "" || repo == "" || reason == "" {
@@ -275,7 +275,7 @@ func (g *gitHub) notification(item object) (object, error) {
 		data["url"] = "https://github.com/" + m[1] + "/" + kind + "/" + m[3]
 	}
 	e := object{"id": id + ":" + stamp, "time": stamp, "type": "com.github.notification", "subject": repo, "reason": reason, "data": data}
-	return e, g.facts(sub, e)
+	return e, g.facts(ctx, sub, e)
 }
 
 var nextPage = regexp.MustCompile(`(?i)<([^>]+)>\s*;\s*rel="next"`)
@@ -289,7 +289,7 @@ func parseDate(s string) (time.Time, bool) {
 	t, err := http.ParseTime(s)
 	return t, err == nil
 }
-func (g *gitHub) forward(since time.Time) error {
+func (g *gitHub) forward(ctx context.Context, since time.Time) error {
 	next := notifications + "&per_page=100&since=" + url.QueryEscape(iso(since.Add(-time.Second)))
 	seen := map[string]bool{}
 	var events []object
@@ -298,7 +298,7 @@ func (g *gitHub) forward(since time.Time) error {
 			return errors.New("GitHub pagination repeats a page")
 		}
 		seen[next] = true
-		r, err := ghGet(next, "")
+		r, err := ghGet(ctx, next, "")
 		if err != nil {
 			return err
 		}
@@ -310,7 +310,7 @@ func (g *gitHub) forward(since time.Time) error {
 			return errors.New("Unexpected GitHub notifications response")
 		}
 		for _, item := range list {
-			e, err := g.notification(obj(item))
+			e, err := g.notification(ctx, obj(item))
 			if err != nil {
 				return err
 			}
@@ -327,7 +327,7 @@ func (g *gitHub) forward(since time.Time) error {
 		return a.UnixMilli() < b.UnixMilli()
 	})
 	for _, e := range events {
-		if err := g.post(context.Background(), e); err != nil {
+		if err := g.post(ctx, e); err != nil {
 			return err
 		}
 	}
@@ -336,14 +336,14 @@ func (g *gitHub) forward(since time.Time) error {
 	}
 	return nil
 }
-func (g *gitHub) announce(note string) error {
-	if err := g.connected(context.Background(), note); err != nil {
+func (g *gitHub) announce(ctx context.Context, note string) error {
+	if err := g.connected(ctx, note); err != nil {
 		return err
 	}
 	g.announced = true
 	return nil
 }
-func (g *gitHub) poll() (time.Duration, error) {
+func (g *gitHub) poll(ctx context.Context) (time.Duration, error) {
 	since, err := g.read("checkpoint")
 	if err != nil {
 		return 0, err
@@ -353,7 +353,7 @@ func (g *gitHub) poll() (time.Duration, error) {
 		g.modified = ""
 	}
 	path := notifications + "&per_page=1"
-	probe, err := ghGet(path, g.modified)
+	probe, err := ghGet(ctx, path, g.modified)
 	if err != nil {
 		return 0, err
 	}
@@ -362,7 +362,7 @@ func (g *gitHub) poll() (time.Duration, error) {
 			return 0, err
 		}
 		if valid {
-			if err = g.forward(stamp); err != nil {
+			if err = g.forward(ctx, stamp); err != nil {
 				return 0, err
 			}
 		} else {
@@ -370,7 +370,7 @@ func (g *gitHub) poll() (time.Duration, error) {
 			if since == "" {
 				why = "missing"
 			}
-			if err = g.announce("The checkpoint was " + why + ": a new baseline starts now and earlier notifications were not forwarded."); err != nil {
+			if err = g.announce(ctx, "The checkpoint was "+why+": a new baseline starts now and earlier notifications were not forwarded."); err != nil {
 				return 0, err
 			}
 			now, ok := parseDate(probe.headers.Get("Date"))
@@ -384,7 +384,7 @@ func (g *gitHub) poll() (time.Duration, error) {
 		g.modified = probe.headers.Get("Last-Modified")
 	}
 	if !g.announced {
-		if err = g.announce("Notifications read on GitHub while the bridge was down are not collected."); err != nil {
+		if err = g.announce(ctx, "Notifications read on GitHub while the bridge was down are not collected."); err != nil {
 			return 0, err
 		}
 	}
@@ -401,14 +401,19 @@ func (p *bridgePollInterval) gitHubDelay(b bridge, minimum time.Duration, announ
 	return max(p.read(b, gitHubDefaultPollInterval, announce), minimum)
 }
 
-func runGitHub(b bridge) error {
+func runGitHub(ctx context.Context, b bridge) error {
 	g := gitHub{bridge: b}
 	var config bridgePollInterval
 	for {
-		interval, err := g.poll()
+		interval, err := g.poll(ctx)
 		if err != nil {
 			return err
 		}
-		time.Sleep(config.gitHubDelay(b, interval, g.announce))
+		delay := config.gitHubDelay(b, interval, func(note string) error { return g.announce(ctx, note) })
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
 	}
 }

@@ -140,8 +140,8 @@ export async function fixture(t) {
     );
     rmSync(home, { recursive: true, force: true });
   });
-  function start(name) {
-    const child = spawn(binary, [name], {
+  function start(name, executable = binary) {
+    const child = spawn(executable, [name], {
       env: { HOME: home, USER: "fixture", PATH: bin, PI_CODING_AGENT_DIR: profile },
       stdio: ["ignore", "ignore", "pipe"],
     });
@@ -154,6 +154,7 @@ export async function fixture(t) {
     });
     return {
       pid: child.pid,
+      closed,
       async failed(timeout = 6000) {
         assert.equal(
           await Promise.race([

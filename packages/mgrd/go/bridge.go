@@ -162,7 +162,7 @@ func (b bridge) failed(reason error) error {
 	}
 	return b.post(context.Background(), object{"id": "state:failed:" + id, "type": "com." + b.source + ".bridge.failed", "time": iso(time.Now()), "data": object{"reason": reason.Error(), "note": "The bridge restarts automatically; " + what + " are not collected until a connected event follows."}})
 }
-func runBridge(name string) error {
+func runBridge(ctx context.Context, name string) error {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && !(runtime.GOOS == "windows" && name != "beeper-bridge") {
 		return errors.New("bridge not supported on this platform")
 	}
@@ -175,12 +175,15 @@ func runBridge(name string) error {
 	b := bridge{strings.TrimSuffix(name, "-bridge"), dir, ingressClient(path, dir)}
 	defer b.client.CloseIdleConnections()
 	if b.source == "mail" {
-		return runMail(b, serviceName(profile))
+		return runMail(ctx, b, serviceName(profile))
 	}
 	if b.source == "beeper" {
-		err = runBeeper(b)
+		err = runBeeper(ctx, b)
 	} else {
-		err = runGitHub(b)
+		err = runGitHub(ctx, b)
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 	if err != nil {
 		if reportErr := b.failed(err); reportErr != nil {

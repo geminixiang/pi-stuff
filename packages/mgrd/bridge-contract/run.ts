@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  copyFileSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixture, measure, until } from "./fixture.ts";
@@ -362,6 +370,50 @@ test("GitHub retries an incomplete batch from the old cursor without duplicating
   );
   await p.stop();
 });
+
+test(
+  "replacing the bridge executable closes the stream and replays an interrupted batch",
+  { timeout: 25000 },
+  async (t) => {
+    const f = await fixture(t);
+    const installed = join(f.home, "mgrd"),
+      next = installed + ".next";
+    copyFileSync(process.argv[2], installed);
+    copyFileSync(installed, next);
+    appendFileSync(next, "update");
+    const stamp = "2026-01-01T12:01:00Z";
+    writeFileSync(f.checkpoint, base);
+    f.routes({
+      [probe]: ok([]),
+      [since]: ok([note("a", stamp), note("b", stamp)]),
+      [commentPath("a")]: { status: 404 },
+      [commentPath("b")]: { status: 404 },
+    });
+    f.token();
+    const beeper = f.start("beeper-bridge", installed);
+    await until(() => reports(f, ".connected").some((e) => e.source === "beeper"));
+    const reply = Promise.withResolvers<void>();
+    f.beforeReply((e) => (e.type === "com.github.notification" ? reply.promise : undefined));
+    const github = f.start("github-bridge", installed);
+    try {
+      await until(() => reports(f, ".notification").length === 1);
+      renameSync(next, installed);
+      assert.deepEqual(await Promise.all([beeper.closed, github.closed]), [0, 0]);
+      assert.equal(f.checkpointValue(), base);
+      assert.equal(reports(f, ".notification").length, 1);
+      assert.deepEqual(reports(f, ".failed"), []);
+    } finally {
+      reply.resolve();
+    }
+    const replacement = f.start("github-bridge", installed);
+    await until(() => f.checkpointValue() === stamp);
+    assert.deepEqual(
+      reports(f, ".notification").map((e) => e.data.notification),
+      ["a", "b"],
+    );
+    await replacement.stop();
+  },
+);
 
 test("GitHub never checkpoints an incomplete post and reports command failures once", async (t) => {
   const f = await fixture(t);

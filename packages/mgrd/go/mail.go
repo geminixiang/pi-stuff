@@ -32,52 +32,59 @@ type mailBridge struct {
 	connectedID string
 }
 
-func runMailAccounts(b bridge, accounts []mailAccount, secret func(mailAccount) (string, error)) error {
+func runMailAccounts(ctx context.Context, b bridge, accounts []mailAccount, secret func(mailAccount) (string, error)) error {
 	var workers sync.WaitGroup
 	for _, a := range accounts {
 		workers.Go(func() {
 			m := mailBridge{bridge: b, account: a, scope: a.identity()}
-			m.run(secret)
+			m.run(ctx, secret)
 		})
 	}
 	workers.Wait()
 	return nil
 }
 
-func (m *mailBridge) run(secret func(mailAccount) (string, error)) {
+func (m *mailBridge) run(ctx context.Context, secret func(mailAccount) (string, error)) {
 	delay := 5 * time.Second
-	for {
+	for ctx.Err() == nil {
 		password, err := secret(m.account)
 		slow := err != nil
 		if err != nil {
 			err = errors.New("app password unavailable; unlock the system credential store or add the password again")
 		} else {
 			started := time.Now()
-			slow, err = m.connect(password)
+			slow, err = m.connect(ctx, password)
 			if time.Since(started) > time.Minute {
 				delay = 5 * time.Second
 			}
 		}
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
-			if reportErr := m.failure(err); reportErr != nil {
+			if reportErr := m.failure(ctx, err); reportErr != nil {
 				log.Printf("mail account %s: could not report failure: %v", m.account.Label, reportErr)
 			}
 		}
 		if slow {
 			delay = 10 * time.Minute
 		}
-		time.Sleep(delay + time.Duration(rand.Int64N(int64(delay/4))))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay + time.Duration(rand.Int64N(int64(delay/4)))):
+		}
 		delay = min(delay*2, 10*time.Minute)
 	}
 }
 
-func (m *mailBridge) status(kind, id string, data object) error {
-	return m.postEvent(context.Background(), object{"id": "state:" + kind + ":" + m.account.Registration + ":" + id, "type": "com.mail.bridge." + kind, "account": m.account.Label, "time": iso(time.Now()), "data": data}, true)
+func (m *mailBridge) status(ctx context.Context, kind, id string, data object) error {
+	return m.postEvent(ctx, object{"id": "state:" + kind + ":" + m.account.Registration + ":" + id, "type": "com.mail.bridge." + kind, "account": m.account.Label, "time": iso(time.Now()), "data": data}, true)
 }
 
-func (m *mailBridge) announce(note string) error {
+func (m *mailBridge) announce(ctx context.Context, note string) error {
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
-	if err := m.status("connected", stamp, object{"note": note}); err != nil {
+	if err := m.status(ctx, "connected", stamp, object{"note": note}); err != nil {
 		return err
 	}
 	if err := m.write("connected-"+m.account.Registration, stamp); err != nil {
@@ -87,7 +94,7 @@ func (m *mailBridge) announce(note string) error {
 	return nil
 }
 
-func (m *mailBridge) failure(reason error) error {
+func (m *mailBridge) failure(ctx context.Context, reason error) error {
 	if m.connectedID == "" {
 		stamp, err := m.read("connected-" + m.account.Registration)
 		if err != nil {
@@ -98,20 +105,23 @@ func (m *mailBridge) failure(reason error) error {
 		}
 		m.connectedID = stamp
 	}
-	return m.status("failed", m.connectedID, object{"reason": reason.Error(), "note": "This account will retry independently and resume from its checkpoint."})
+	return m.status(ctx, "failed", m.connectedID, object{"reason": reason.Error(), "note": "This account will retry independently and resume from its checkpoint."})
 }
 
-func (m *mailBridge) connect(password string) (bool, error) {
+func (m *mailBridge) connect(ctx context.Context, password string) (bool, error) {
 	host, _, _ := net.SplitHostPort(m.account.Server)
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 25 * time.Second}, "tcp", m.account.Server, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 25 * time.Second}, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
+	conn, err := dialer.DialContext(ctx, "tcp", m.account.Server)
 	if err != nil {
 		return false, errors.New("IMAP TLS connection failed; check network, server name, time and certificate")
 	}
 	defer conn.Close()
-	return m.session(conn, password)
+	return m.session(ctx, conn, password)
 }
 
-func (m *mailBridge) session(conn net.Conn, password string) (bool, error) {
+func (m *mailBridge) session(ctx context.Context, conn net.Conn, password string) (bool, error) {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	wake := make(chan struct{}, 1)
 	c := imapclient.New(conn, &imapclient.Options{UnilateralDataHandler: &imapclient.UnilateralDataHandler{
 		Mailbox: func(data *imapclient.UnilateralDataMailbox) {
@@ -141,7 +151,7 @@ func (m *mailBridge) session(conn net.Conn, password string) (bool, error) {
 	idle := caps.Has(imap.CapIdle) || caps.Has(imap.CapIMAP4rev2)
 	announced := false
 	for {
-		if err := m.sync(c, &announced, idle); err != nil {
+		if err := m.sync(ctx, c, &announced, idle); err != nil {
 			return false, err
 		}
 		if idle {
@@ -152,7 +162,7 @@ func (m *mailBridge) session(conn net.Conn, password string) (bool, error) {
 					return false, errors.New("IMAP connection interrupted entering IDLE")
 				}
 				idle = false
-				if err := m.announce("IMAP rejected IDLE; using polling for this connection."); err != nil {
+				if err := m.announce(ctx, "IMAP rejected IDLE; using polling for this connection."); err != nil {
 					return false, err
 				}
 			} else {
@@ -176,11 +186,16 @@ func (m *mailBridge) session(conn net.Conn, password string) (bool, error) {
 				continue
 			}
 		}
-		time.Sleep(m.interval.read(m.bridge, 10*time.Minute, m.announce))
+		delay := m.interval.read(m.bridge, 10*time.Minute, func(note string) error { return m.announce(ctx, note) })
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(delay):
+		}
 	}
 }
 
-func (m *mailBridge) sync(c *imapclient.Client, announced *bool, idle bool) error {
+func (m *mailBridge) sync(ctx context.Context, c *imapclient.Client, announced *bool, idle bool) error {
 	box, err := c.Select(mailInbox, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if err != nil || box.UIDValidity == 0 || box.UIDNext == 0 {
 		return errors.New("could not examine INBOX or obtain UID metadata")
@@ -212,7 +227,7 @@ func (m *mailBridge) sync(c *imapclient.Client, announced *bool, idle bool) erro
 			note = "INBOX UIDVALIDITY changed; tracking starts at the new baseline and mail may have been missed; using " + mode + "."
 		}
 		marker := fmt.Sprintf("baseline:%d", box.UIDValidity)
-		if err := m.status("connected", marker, object{"note": note}); err != nil {
+		if err := m.status(ctx, "connected", marker, object{"note": note}); err != nil {
 			return err
 		}
 		if err := m.write("connected-"+m.account.Registration, marker); err != nil {
@@ -223,12 +238,12 @@ func (m *mailBridge) sync(c *imapclient.Client, announced *bool, idle bool) erro
 		return save(upper)
 	}
 	if upper > cursor.UID {
-		if err := m.catchUp(c, cursor, upper, save); err != nil {
+		if err := m.catchUp(ctx, c, cursor, upper, save); err != nil {
 			return err
 		}
 	}
 	if !*announced {
-		if err := m.announce("INBOX connected; using " + mode + "."); err != nil {
+		if err := m.announce(ctx, "INBOX connected; using "+mode+"."); err != nil {
 			return err
 		}
 		*announced = true
@@ -236,7 +251,7 @@ func (m *mailBridge) sync(c *imapclient.Client, announced *bool, idle bool) erro
 	return nil
 }
 
-func (m *mailBridge) catchUp(c *imapclient.Client, cursor mailCursor, upper imap.UID, save func(imap.UID) error) error {
+func (m *mailBridge) catchUp(ctx context.Context, c *imapclient.Client, cursor mailCursor, upper imap.UID, save func(imap.UID) error) error {
 	var span imap.UIDSet
 	span.AddRange(cursor.UID+1, upper)
 	search, err := c.UIDSearch(&imap.SearchCriteria{UID: []imap.UIDSet{span}}, nil).Wait()
@@ -253,7 +268,7 @@ func (m *mailBridge) catchUp(c *imapclient.Client, cursor mailCursor, upper imap
 		if err != nil {
 			return err
 		}
-		if err := m.postEvent(context.Background(), event, true); err != nil {
+		if err := m.postEvent(ctx, event, true); err != nil {
 			return err
 		}
 		if err := save(uid); err != nil {
