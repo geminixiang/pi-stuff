@@ -13,6 +13,12 @@ Translates [GitHub notifications](https://docs.github.com/en/rest/activity/notif
 - On any failure, including mgrd being unreachable, the bridge posts one `failed` event if it can and exits; restarting is the service manager's job. As in [beeper-bridge](beeper-bridge.md), the failed event ID is the time of the last `connected` event, so a restart loop during one outage produces one event. The checkpoint and the last connection live in `PROFILE/mgrd/`.
 - An event that mgrd rejects as invalid (400) is logged and skipped.
 
+## Change the polling interval
+
+Put a positive [Go duration](https://pkg.go.dev/time#ParseDuration), such as `10m`, in `PROFILE/mgrd/github-bridge-poll-interval`. Remove the file to restore the five-minute default. GitHub's `X-Poll-Interval` remains the minimum. Invalid values fall back to the default and are reported in a `connected` event note once until the file becomes valid or is removed.
+
+The bridge reads the file after each successful poll before choosing the next delay. Changes do not interrupt a sleep already in progress and require no restart. The setting lives with the profile, not in the service definition or the daemon-owned database.
+
 ## Run as a launch agent (macOS)
 
 Run this bridge on one host only, even when several hosts run a manager and their own [mgrd](README.md); otherwise every host collects the same notifications. pi-manager does not install bridges. Use the executable and profile selected for mgrd.
