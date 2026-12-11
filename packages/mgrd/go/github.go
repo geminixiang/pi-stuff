@@ -394,13 +394,21 @@ func (g *gitHub) poll() (time.Duration, error) {
 	}
 	return time.Duration(n) * time.Second, nil
 }
+
+const gitHubDefaultPollInterval = 5 * time.Minute
+
+func (p *bridgePollInterval) gitHubDelay(b bridge, minimum time.Duration, announce func(string) error) time.Duration {
+	return max(p.read(b, gitHubDefaultPollInterval, announce), minimum)
+}
+
 func runGitHub(b bridge) error {
 	g := gitHub{bridge: b}
+	var config bridgePollInterval
 	for {
 		interval, err := g.poll()
 		if err != nil {
 			return err
 		}
-		time.Sleep(interval)
+		time.Sleep(config.gitHubDelay(b, interval, g.announce))
 	}
 }

@@ -40,6 +40,47 @@ func (b bridge) read(key string) (string, error) {
 	}
 	return strings.TrimSpace(string(raw)), err
 }
+
+type bridgePollInterval struct {
+	warned bool
+}
+
+func (p *bridgePollInterval) read(b bridge, fallback time.Duration, announce func(string) error) time.Duration {
+	path := filepath.Join(b.dir, b.source+"-bridge-poll-interval")
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		p.warned = false
+		return fallback
+	}
+	if err == nil {
+		interval, parseErr := time.ParseDuration(strings.TrimSpace(string(raw)))
+		if parseErr == nil && interval > 0 {
+			p.warned = false
+			return interval
+		}
+		err = errors.New("expected a positive duration such as 5m")
+	}
+	if !p.warned {
+		var detail string
+		if raw != nil {
+			value := strings.TrimSpace(string(raw))
+			if len(value) > 128 {
+				value = value[:128] + "…"
+			}
+			detail = fmt.Sprintf("invalid value %q", value)
+		} else {
+			detail = err.Error()
+		}
+		note := fmt.Sprintf("Poll interval file %s: %s; using default %s.", path, detail, fallback)
+		if err := announce(note); err != nil {
+			log.Printf("%s Could not announce: %v", note, err)
+		} else {
+			p.warned = true
+		}
+	}
+	return fallback
+}
+
 func (b bridge) write(key, value string) error {
 	if err := os.MkdirAll(b.dir, 0700); err != nil {
 		return err
@@ -91,7 +132,7 @@ func (b bridge) post(ctx context.Context, e object) error {
 	}
 }
 func (b bridge) connected(ctx context.Context, note string) error {
-	stamp := iso(time.Now())
+	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	if err := b.post(ctx, object{"id": "state:connected:" + stamp, "type": "com." + b.source + ".bridge.connected", "time": stamp, "data": object{"note": note}}); err != nil {
 		return err
 	}

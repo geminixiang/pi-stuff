@@ -172,19 +172,20 @@ for (const [ending, code] of [
     }
   });
 
-test("GitHub observes both poll intervals, validates conditional probes and preserves an empty cursor", async (t) => {
+test("GitHub uses the longer poll interval, validates conditional probes and preserves an empty cursor", async (t) => {
   const f = await fixture(t),
     headers = { Date: mod, "Last-Modified": mod };
-  f.routes({ [probe]: ok([], { ...headers, "X-Poll-Interval": "90" }) });
+  writeFileSync(join(f.state, "github-bridge-poll-interval"), "2s\n");
+  f.routes({ [probe]: ok([], { ...headers, "X-Poll-Interval": "3" }) });
   const p = f.start("github-bridge");
   await until(() => f.checkpointValue() === base);
   const initial = statSync(f.checkpoint);
   f.routes({ [probe]: ok([], headers) });
-  await until(() => f.requests().length >= 2, 100000);
-  let [first, second] = f.requests();
+  await until(() => f.requests().length >= 2);
+  const [first, second] = f.requests();
   assert.equal(second.status, 304);
   assert.equal(second.header, "If-Modified-Since: " + mod);
-  assert(second.at - first.at >= 90000);
+  assert(second.at - first.at >= 3000);
   const newer = "Thu, 01 Jan 2026 12:03:00 GMT";
   f.routes({
     [probe]: ok([], { Date: newer, "Last-Modified": newer, "X-Poll-Interval": "1" }),
@@ -193,6 +194,8 @@ test("GitHub observes both poll intervals, validates conditional probes and pres
   await until(() => f.requests().length >= 3, 70000);
   assert(f.requests()[2].at - second.at >= 60000);
   await until(() => f.requests().length >= 5);
+  const [, , third, , fifth] = f.requests();
+  assert(fifth.at - third.at >= 2000);
   await p.stop();
   assert.deepEqual(
     f
@@ -218,6 +221,7 @@ test("GitHub observes both poll intervals, validates conditional probes and pres
 test("GitHub baseline, conditional polls, paginated facts, ordering and restart overlap", async (t) => {
   const f = await fixture(t),
     pr = ok([], { Date: mod, "Last-Modified": mod, "X-Poll-Interval": "1" });
+  writeFileSync(join(f.state, "github-bridge-poll-interval"), "1s\n");
   f.routes({ [probe]: pr });
   const started = Date.now(),
     p = f.start("github-bridge");

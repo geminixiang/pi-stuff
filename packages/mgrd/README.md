@@ -30,6 +30,8 @@ Use a profile that only its owner or a trusted administrator can modify. Windows
 
 Run one mgrd per Pi profile on each manager host. The daemon owns the database; the [Beeper](beeper-bridge.md) and [GitHub](github-bridge.md) bridges are separate processes. Run each bridge on just one host to avoid duplicate collection. Only the contract launcher listens on loopback TCP. Normal clients use a Unix socket on macOS/Linux or a Windows named pipe restricted to the signed-in user. All three use the canonical profile's identity, not the spelling of its path.
 
+Set `PROFILE/mgrd/github-bridge-poll-interval` to a positive Go duration (for example, `5m` or `90s`); the default is 5 minutes, and GitHub’s `X-Poll-Interval` remains the lower bound.
+
 For a health check, use the installed `mgrd get /`. For observation without consuming events, use `mgrd get /subscriptions`: it prints the daemon’s JSON, including each cursor and backlog. Both commands use the selected profile’s local transport and exit nonzero when the daemon cannot answer; no service is installed or started. Do not poll a subscription’s `/events` endpoint as a health check: it is a delivery operation.
 
 On first use, `/manager on <name>` installs the per-profile service. It builds the executable locally from this checkout with the toolchain in [go.mod](go/go.mod), unless a native executable is already installed in the profile's `mgrd/bin` directory. A machine without Go can use a trusted binary built elsewhere for its OS and architecture. No Go toolchain is needed at runtime.
