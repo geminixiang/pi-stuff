@@ -19,25 +19,6 @@ Put a positive [Go duration](https://pkg.go.dev/time#ParseDuration), such as `10
 
 The bridge reads the file after each successful poll before choosing the next delay. Changes do not interrupt a sleep already in progress and require no restart. The setting lives with the profile, not in the service definition or the daemon-owned database.
 
-## Run as a launch agent (macOS)
+## Enable the bridge
 
-Run this bridge on one host only, even when several hosts run a manager and their own [mgrd](README.md); otherwise every host collects the same notifications. pi-manager does not install bridges. Use the executable and profile selected for mgrd.
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>SERVICE_NAME.github-bridge</string>
-  <key>ProgramArguments</key>
-  <array><string>MGRD</string><string>github-bridge</string></array>
-  <key>EnvironmentVariables</key>
-  <dict><key>PI_CODING_AGENT_DIR</key><string>PROFILE</string><key>PATH</key><string>GH_DIR:/usr/bin:/bin</string></dict>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>60</integer>
-  <key>StandardErrorPath</key><string>LOG_FILE</string>
-</dict>
-</plist>
-```
-
-Replace `SERVICE_NAME` with the output of `mgrd service-name`. Replace `MGRD`, `PROFILE`, `LOG_FILE` and `GH_DIR` (the directory containing `gh`, from `dirname "$(command -v gh)"`) with absolute paths, save it under `~/Library/LaunchAgents/`, then `launchctl bootstrap gui/$(id -u) <plist>`. launchd starts agents with a minimal `PATH`, so `gh` from Homebrew is not found without it. `ThrottleInterval` keeps a failing bridge from calling GitHub more than once a minute.
+Sign in with `gh auth login --hostname github.com` first, using the same login user who will run the service. Run `mgrd service enable github-bridge`. To stop and remove the service without deleting its state, run `mgrd service disable github-bridge`.

@@ -235,31 +235,26 @@ type Entry = { type: "custom"; customType: string; data: unknown };
 
 const commands: string[][] = [];
 const service = { starts: false, installs: 0, refuse: 0 };
-const label = "mgrd-" + "0".repeat(32);
 const host: Host = {
   platform: "linux",
-  home: join(dir, "home"),
-  uid: 501,
-  user: "someone",
   async run(file, args) {
     if (file === "go") {
       writeFileSync(args[args.indexOf("-o") + 1], "fake executable");
       return "";
     }
-    if (args[0] === "service-name") return label;
     commands.push([file, ...args]);
-    if (args.includes("--now")) {
+    if (args[0] === "service" && args[1] === "enable" && args[2] === "daemon") {
       service.installs++;
       if (service.refuse > 0) {
         service.refuse--;
         throw Error("systemctl --user enable failed: no user bus");
       }
-      if (!service.starts) throw Error("systemctl unavailable in test");
+      if (!service.starts) throw Error("service enable unavailable in test");
       if (!server.listening) await listen();
+      return "Enabled the daemon. Health check passed.";
     }
-    return "";
+    throw Error("unexpected command");
   },
-  async create() {},
 };
 
 function harness(sessionFile?: string, appendError?: Error, extension: typeof activate = activate) {
@@ -820,73 +815,47 @@ test("when mgrd refuses the connection, /manager on says what it installs, start
   await app.start([]);
   await app.run("on fresh");
   assert.ok(
-    app.messages.some(
-      (message) =>
-        message.includes("Installing it as a systemd user unit at") &&
-        message.includes(join(dir, "home", ".config", "systemd", "user", `${label}.service`)),
-    ),
+    app.messages.some((message) => message.includes("Enabled the daemon. Health check passed.")),
   );
-  assert.deepEqual(commands, [
-    ["systemctl", "--user", "daemon-reload"],
-    ["systemctl", "--user", "enable", "--now", `${label}.service`],
-  ]);
+  assert.deepEqual(commands, [[join(dir, "mgrd", "bin", "mgrd"), "service", "enable", "daemon"]]);
   assert.deepEqual(store.rules("fresh"), ownRule("fresh"));
   assert.ok(!app.messages.some((message) => message.startsWith("pi-manager:")));
   await app.run("off");
 });
 
-for (const [platform, probe, register, start] of [
-  ["darwin", "print", "bootstrap", "kickstart"],
-  ["win32", "/Query", "/Create", "/Run"],
-] as const)
-  test(
-    platform + " concurrent pane activation prepares both subscriptions after one registration",
-    { timeout: 10000 },
-    async (t) => {
-      await mgrdDown(t);
-      const queries: string[][] = [];
-      let registered = false;
-      let registrations = 0;
-      const both = Promise.withResolvers<void>();
-      let started: Promise<void> | undefined;
-      const supervisor: Host = {
-        ...host,
-        platform,
-        async run(file, args) {
-          if (file === "go") return host.run(file, args);
-          if (args[0] === "service-name") return label;
-          if (args[0] === probe) {
-            queries.push(args);
-            if (!registered) {
-              if (queries.length === 2) both.resolve();
-              await both.promise;
-              throw Error("not registered");
-            }
-          } else if (args[0] === register) {
-            registrations++;
-            if (registered) throw Error("already registered");
-            registered = true;
-          } else if (args[0] === start) {
-            await (started ??= listen());
-          } else throw Error("unexpected service command");
-          return "";
-        },
-      };
-      const names = ["first", "second"];
-      const apps = names.map(() => harness(undefined, undefined, (pi) => activate(pi, supervisor)));
-      await Promise.all(apps.map((app) => app.start([])));
-      await Promise.all(apps.map((app, i) => app.run("on " + names[i])));
-      assert.equal(registrations, 2);
-      assert.equal(queries.length, 3);
-      assert.deepEqual(queries[2], queries[0]);
-      assert.deepEqual(queries[2], queries[1]);
-      for (const [i, app] of apps.entries()) {
-        assert.deepEqual(store.rules(names[i]), ownRule(names[i]));
-        assert.ok(!app.messages.some((m) => m.startsWith("pi-manager:")));
-        await app.run("off");
-      }
-    },
-  );
+test(
+  "concurrent panes delegate daemon enable and prepare both subscriptions",
+  { timeout: 10000 },
+  async (t) => {
+    await mgrdDown(t);
+    const both = Promise.withResolvers<void>();
+    let started: Promise<void> | undefined;
+    const calls: string[][] = [];
+    const supervisor: Host = {
+      ...host,
+      async run(file, args) {
+        if (file === "go") return host.run(file, args);
+        assert.deepEqual(args, ["service", "enable", "daemon"]);
+        calls.push([file, ...args]);
+        if (calls.length === 2) both.resolve();
+        await both.promise;
+        await (started ??= listen());
+        return "Enabled the daemon. Health check passed.";
+      },
+    };
+    const names = ["first", "second"];
+    const apps = names.map(() => harness(undefined, undefined, (pi) => activate(pi, supervisor)));
+    await Promise.all(apps.map((app) => app.start([])));
+    await Promise.all(apps.map((app, i) => app.run("on " + names[i])));
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0], calls[1]);
+    for (const [i, app] of apps.entries()) {
+      assert.deepEqual(store.rules(names[i]), ownRule(names[i]));
+      assert.ok(!app.messages.some((m) => m.startsWith("pi-manager:")));
+      await app.run("off");
+    }
+  },
+);
 
 test("without Go or an executable the role stays on and the last notice explains recovery", async (t) => {
   await mgrdDown(t);
@@ -902,12 +871,56 @@ test("without Go or an executable the role stays on and the last notice explains
   await app.run("on fresh");
   assert.equal(app.roles.at(-1), "manager");
   const warning = app.messages.at(-1) ?? "";
-  assert.match(warning, /Manager role is on \(fresh\)\. mgrd has not started/);
+  assert.match(
+    warning,
+    /Manager selected \(fresh\), but events are unavailable\. mgrd has not started/,
+  );
+  assert.equal(app.statuses.at(-1), "manager: fresh (events unavailable)");
   assert.ok(warning.includes(join(dir, "mgrd", "bin", "mgrd")));
   assert.ok(warning.includes("Run /manager on fresh again"));
   assert.equal(store.rules("fresh"), undefined);
   await app.run("off");
 });
+
+for (const entry of ["manager on", "reload"] as const) {
+  test(`an offline legacy executable never receives service enable on ${entry}`, async (t) => {
+    await mgrdDown(t);
+    const bin = join(dir, "mgrd", "bin", "mgrd");
+    mkdirSync(join(dir, "mgrd", "bin"), { recursive: true });
+    writeFileSync(bin, "old executable");
+    writeFileSync(`${bin}.source-sha256`, "stale");
+    const attempts: string[][] = [];
+    const legacy: Host = {
+      ...host,
+      async run(file, args) {
+        if (file === "go") throw Error("build failed");
+        assert.equal(file, bin);
+        attempts.push(args);
+        return "Usage: mgrd COMMAND\n\n  service-name          Print the profile service name.\n";
+      },
+    };
+    const app = harness(undefined, undefined, (pi) => activate(pi, legacy));
+    if (entry === "reload") {
+      await app.start(
+        [{ type: "custom", customType: "pi-manager-enabled", data: "legacy-offline" }],
+        {
+          reason: "reload",
+        },
+      );
+    } else {
+      await app.start([]);
+      await app.run("on legacy-offline");
+    }
+    assert.deepEqual(attempts, [["help"]]);
+    assert.match(
+      app.messages.at(-1) ?? "",
+      /No mgrd daemon is running and the installed executable does not support `service`/,
+    );
+    assert.equal(app.statuses.at(-1), "manager: legacy-offline (events unavailable)");
+    assert.equal(store.rules("legacy-offline"), undefined);
+    await app.run("off");
+  });
+}
 
 test("restoring with stale mgrd and no Go warns once, and /manager on retries", async () => {
   const bin = join(dir, "mgrd", "bin", "mgrd");
@@ -957,7 +970,8 @@ for (const failure of ["build", "timeout", "rename"] as const) {
             throw Object.assign(Error("build timed out"), { killed: true, signal: "SIGTERM" });
           return "";
         }
-        if (args[0] === "service-name") {
+        if (args[0] === "help") return "  service               Manage profile login services.\n";
+        if (args[0] === "service" && args[1] === "enable") {
           assert.equal(file, bin);
           assert.equal(readFileSync(bin, "utf8"), "old executable");
           oldExecutableRuns++;
