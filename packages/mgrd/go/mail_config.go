@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/mail"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/zalando/go-keyring"
 	"golang.org/x/term"
@@ -86,9 +89,43 @@ func normalizeMailPassword(input []byte) ([]byte, error) {
 	return password, nil
 }
 
+func mailAccountInput(args []string, input io.Reader, output io.Writer) (mailAccount, error) {
+	in := bufio.NewReader(input)
+	fields := []string{"Account label", "Email address", "IMAP host:port"}
+	for len(args) < len(fields) {
+		prompt, fallback := fields[len(args)], ""
+		if len(args) == 0 {
+			prompt += " (a short name such as work or personal)"
+		}
+		if len(args) == 2 {
+			_, domain, _ := strings.Cut(args[1], "@")
+			switch strings.ToLower(domain) {
+			case "gmail.com", "googlemail.com":
+				fallback = "imap.gmail.com:993"
+			case "icloud.com", "me.com", "mac.com":
+				fallback = "imap.mail.me.com:993"
+			}
+		}
+		if fallback != "" {
+			prompt += " [" + fallback + "]"
+		}
+		fmt.Fprint(output, prompt+": ")
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return mailAccount{}, errors.New("could not read " + strings.ToLower(fields[len(args)]))
+		}
+		value := strings.TrimSpace(line)
+		if value == "" {
+			value = fallback
+		}
+		args = append(args, value)
+	}
+	return mailAccount{Label: args[0], Address: args[1], Server: args[2], Aliases: slices.Clone(args[3:])}, nil
+}
+
 func configureMail(args []string) error {
-	if len(args) < 2 || !mailLabel.MatchString(args[1]) || !((args[0] == "add" && len(args) >= 4) || (args[0] == "remove" && len(args) == 2)) {
-		return errors.New("usage: mgrd mail-bridge add LABEL ADDRESS HOST:PORT [ALIAS ...] | mail-bridge remove LABEL")
+	if !(args[0] == "add" || args[0] == "remove" && len(args) == 2 && mailLabel.MatchString(args[1]) || args[0] == "list" && len(args) == 1) {
+		return errors.New(mailUsage)
 	}
 	profile, err := instanceDir(true)
 	if err != nil {
@@ -96,25 +133,32 @@ func configureMail(args []string) error {
 	}
 	b := bridge{source: "mail", dir: filepath.Join(profile, "mgrd")}
 	scope := serviceName(profile) + ".mail-bridge"
-	prior, err := readMailAccount(b, args[1])
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if args[0] == "list" {
+		return listMailAccounts(b, os.Stdout)
 	}
 	if args[0] == "remove" {
+		prior, err := readMailAccount(b, args[1])
 		if err != nil {
 			return err
 		}
 		return removeMailAccount(b, scope, prior)
 	}
-	a := mailAccount{Label: args[1], Address: args[2], Server: args[3], Aliases: slices.Clone(args[4:])}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return errors.New("enter the app password at a local terminal")
+	}
+	a, err := mailAccountInput(args[1:], os.Stdin, os.Stderr)
+	if err != nil {
+		return err
+	}
 	if !a.valid() {
-		return errors.New("invalid mail address, alias, or IMAP host:port")
+		return errors.New("invalid mail account label, address, alias, or IMAP host:port")
+	}
+	prior, err := readMailAccount(b, a.Label)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err == nil && prior.identity() != a.identity() {
 		return errors.New("use a new label or remove the existing account before changing its address or server")
-	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return errors.New("enter the app password at a local terminal")
 	}
 	fmt.Fprint(os.Stderr, mailPasswordPrompt(a.Server))
 	input, err := term.ReadPassword(int(os.Stdin.Fd()))
@@ -161,7 +205,7 @@ func removeMailAccount(b bridge, scope string, a mailAccount) error {
 	if err := keyring.Delete(scope, a.Registration); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 		return errors.New("could not remove app password from system credential store")
 	}
-	for _, key := range []string{"checkpoint-" + a.Registration, "connected-" + a.Registration} {
+	for _, key := range []string{"checkpoint-" + a.Registration, "connected-" + a.Registration, "failed-" + a.Registration} {
 		if err := os.Remove(filepath.Join(b.dir, "mail-bridge-"+key)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -169,10 +213,13 @@ func removeMailAccount(b bridge, scope string, a mailAccount) error {
 	return os.Remove(filepath.Join(b.dir, "mail-bridge-account-"+a.Label))
 }
 
-func runMail(ctx context.Context, b bridge, profile string) error {
+func readMailAccounts(b bridge) ([]mailAccount, error) {
 	entries, err := os.ReadDir(b.dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var accounts []mailAccount
 	for _, entry := range entries {
@@ -182,9 +229,49 @@ func runMail(ctx context.Context, b bridge, profile string) error {
 		}
 		a, err := readMailAccount(b, label)
 		if err != nil {
-			return fmt.Errorf("mail account %s: %w", label, err)
+			return nil, fmt.Errorf("mail account %s: %w", label, err)
 		}
 		accounts = append(accounts, a)
+	}
+	return accounts, nil
+}
+
+func listMailAccounts(b bridge, out io.Writer) error {
+	accounts, err := readMailAccounts(b)
+	if err != nil {
+		return err
+	}
+	if len(accounts) == 0 {
+		_, err := fmt.Fprintln(out, "No mail accounts configured.")
+		return err
+	}
+	rows := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(rows, "LABEL\tADDRESS\tIMAP HOST\tLAST REPORTED STATUS")
+	for _, a := range accounts {
+		connected, err := b.read("connected-" + a.Registration)
+		if err != nil {
+			return err
+		}
+		failed, err := b.read("failed-" + a.Registration)
+		if err != nil {
+			return err
+		}
+		status := "not yet reported"
+		switch {
+		case failed != "" && (failed == connected || connected == "" && failed == "never"):
+			status = "failed"
+		case connected != "":
+			status = "connected"
+		}
+		fmt.Fprintf(rows, "%s\t%s\t%s\t%s\n", a.Label, a.Address, a.Server, status)
+	}
+	return rows.Flush()
+}
+
+func runMail(ctx context.Context, b bridge, profile string) error {
+	accounts, err := readMailAccounts(b)
+	if err != nil {
+		return err
 	}
 	if len(accounts) == 0 {
 		return errors.New("no mail accounts configured")

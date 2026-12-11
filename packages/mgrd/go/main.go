@@ -136,16 +136,52 @@ func get(target string) error {
 	return err
 }
 
+const mgrdUsage = `Usage: mgrd COMMAND
+
+  serve                 Start the profile event service.
+  get PATH              Read a resource from the running service.
+  service-name          Print the profile service name.
+  beeper-bridge         Forward Beeper messages.
+  github-bridge         Forward GitHub notifications.
+  mail-bridge           Forward new INBOX mail.
+  help                  Show this help.
+`
+
+const mailUsage = `Usage: mgrd mail-bridge [COMMAND]
+
+Without a command, start forwarding new INBOX mail.
+
+  list                                  List configured accounts and last reported status.
+  add [LABEL [ADDRESS [HOST:PORT [ALIAS ...]]]]
+                                        Add an account or update its app password.
+  remove LABEL                          Remove an account and its local credentials.
+  help                                  Show this help.
+`
+
+var errMgrdUsage = errors.New(mgrdUsage)
+
+func helpArg(arg string) bool {
+	return arg == "help" || arg == "-h" || arg == "--help"
+}
+
 func run(args []string) error {
+	if len(args) == 0 || len(args) == 1 && helpArg(args[0]) {
+		fmt.Print(mgrdUsage)
+		return nil
+	}
+	if len(args) >= 2 && args[0] == "mail-bridge" {
+		if len(args) == 2 && helpArg(args[1]) {
+			fmt.Print(mailUsage)
+			return nil
+		}
+		return configureMail(args[1:])
+	}
 	if len(args) == 2 && args[0] == "get" {
 		return get(args[1])
 	}
 	started := time.Now().UTC()
 	contract := len(args) == 2 && args[0] == "contract"
 	label := len(args) == 1 && args[0] == "service-name"
-	if len(args) >= 2 && args[0] == "mail-bridge" {
-		return configureMail(args[1:])
-	}
 	if label {
 		dir, err := instanceDir(true)
 		if err != nil {
@@ -156,7 +192,7 @@ func run(args []string) error {
 	}
 	isBridge := len(args) == 1 && (args[0] == "beeper-bridge" || args[0] == "github-bridge" || args[0] == "mail-bridge")
 	if !(len(args) == 1 && args[0] == "serve") && !contract && !isBridge {
-		return errors.New("usage: mgrd serve | beeper-bridge | github-bridge | mail-bridge | service-name | get PATH | contract STATE_DIR")
+		return errMgrdUsage
 	}
 	installed, err := exec.LookPath(os.Args[0])
 	if err != nil {
@@ -226,8 +262,8 @@ func run(args []string) error {
 func main() {
 	args := os.Args[1:]
 	if err := run(args); err != nil {
-		if len(args) >= 2 && args[0] == "mail-bridge" {
-			fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, errMgrdUsage) || len(args) >= 2 && args[0] == "mail-bridge" {
+			fmt.Fprintln(os.Stderr, strings.TrimRight(err.Error(), "\n"))
 			os.Exit(1)
 		}
 		log.Fatal(err)
