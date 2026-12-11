@@ -871,12 +871,56 @@ test("without Go or an executable the role stays on and the last notice explains
   await app.run("on fresh");
   assert.equal(app.roles.at(-1), "manager");
   const warning = app.messages.at(-1) ?? "";
-  assert.match(warning, /Manager role is on \(fresh\)\. mgrd has not started/);
+  assert.match(
+    warning,
+    /Manager selected \(fresh\), but events are unavailable\. mgrd has not started/,
+  );
+  assert.equal(app.statuses.at(-1), "manager: fresh (events unavailable)");
   assert.ok(warning.includes(join(dir, "mgrd", "bin", "mgrd")));
   assert.ok(warning.includes("Run /manager on fresh again"));
   assert.equal(store.rules("fresh"), undefined);
   await app.run("off");
 });
+
+for (const entry of ["manager on", "reload"] as const) {
+  test(`an offline legacy executable never receives service enable on ${entry}`, async (t) => {
+    await mgrdDown(t);
+    const bin = join(dir, "mgrd", "bin", "mgrd");
+    mkdirSync(join(dir, "mgrd", "bin"), { recursive: true });
+    writeFileSync(bin, "old executable");
+    writeFileSync(`${bin}.source-sha256`, "stale");
+    const attempts: string[][] = [];
+    const legacy: Host = {
+      ...host,
+      async run(file, args) {
+        if (file === "go") throw Error("build failed");
+        assert.equal(file, bin);
+        attempts.push(args);
+        return "Usage: mgrd COMMAND\n\n  service-name          Print the profile service name.\n";
+      },
+    };
+    const app = harness(undefined, undefined, (pi) => activate(pi, legacy));
+    if (entry === "reload") {
+      await app.start(
+        [{ type: "custom", customType: "pi-manager-enabled", data: "legacy-offline" }],
+        {
+          reason: "reload",
+        },
+      );
+    } else {
+      await app.start([]);
+      await app.run("on legacy-offline");
+    }
+    assert.deepEqual(attempts, [["help"]]);
+    assert.match(
+      app.messages.at(-1) ?? "",
+      /No mgrd daemon is running and the installed executable does not support `service`/,
+    );
+    assert.equal(app.statuses.at(-1), "manager: legacy-offline (events unavailable)");
+    assert.equal(store.rules("legacy-offline"), undefined);
+    await app.run("off");
+  });
+}
 
 test("restoring with stale mgrd and no Go warns once, and /manager on retries", async () => {
   const bin = join(dir, "mgrd", "bin", "mgrd");
@@ -926,6 +970,7 @@ for (const failure of ["build", "timeout", "rename"] as const) {
             throw Object.assign(Error("build timed out"), { killed: true, signal: "SIGTERM" });
           return "";
         }
+        if (args[0] === "help") return "  service               Manage profile login services.\n";
         if (args[0] === "service" && args[1] === "enable") {
           assert.equal(file, bin);
           assert.equal(readFileSync(bin, "utf8"), "old executable");

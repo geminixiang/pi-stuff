@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -76,37 +78,74 @@ func (h launchdService) inspect(ctx context.Context, d serviceDefinition) (servi
 	return s, nil
 }
 func (h launchdService) owns(ctx context.Context, d serviceDefinition, raw string) (bool, error) {
+	_, err := h.adopt(ctx, d, raw)
+	return err == nil, err
+}
+
+func (h launchdService) adopt(ctx context.Context, d serviceDefinition, raw string) (serviceDefinition, error) {
 	if raw == d.content {
-		return true, nil
+		return d, nil
 	}
 	out, err := h.run(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", "--", d.file)
 	if err != nil {
-		return false, err
+		return d, err
 	}
-	var p map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(out), &p); err != nil {
-		return false, err
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(out), &keys); err != nil {
+		return d, err
 	}
-	for key := range p {
+	for key := range keys {
 		switch key {
-		case "Label", "ProgramArguments", "EnvironmentVariables", "KeepAlive", "RunAtLoad", "ThrottleInterval", "StandardErrorPath", "StandardOutPath":
+		case "Label", "ProgramArguments", "EnvironmentVariables", "KeepAlive", "ThrottleInterval", "StandardErrorPath", "StandardOutPath":
 		default:
-			return false, nil
+			return d, fmt.Errorf("unrecognized LaunchAgent key %s in %s", key, d.file)
 		}
 	}
-	var label string
-	var args []string
-	var env map[string]string
-	var keep bool
-	if json.Unmarshal(p["Label"], &label) != nil || json.Unmarshal(p["ProgramArguments"], &args) != nil || json.Unmarshal(p["EnvironmentVariables"], &env) != nil || json.Unmarshal(p["KeepAlive"], &keep) != nil {
-		return false, nil
+	var p struct {
+		Label                              string
+		ProgramArguments                   []string
+		EnvironmentVariables               map[string]string
+		KeepAlive                          bool
+		ThrottleInterval                   *int
+		StandardErrorPath, StandardOutPath string
 	}
-	for key := range env {
-		if key != "PI_CODING_AGENT_DIR" && !(key == "PATH" && d.role == "github-bridge") {
-			return false, nil
+	if err := json.Unmarshal([]byte(out), &p); err != nil {
+		return d, err
+	}
+	env := p.EnvironmentVariables
+	if p.Label != d.label || !p.KeepAlive || !slices.Equal(p.ProgramArguments, []string{d.bin, d.command}) || env["PI_CODING_AGENT_DIR"] != d.profile || p.ThrottleInterval != nil && *p.ThrottleInterval != 60 || !path.IsAbs(p.StandardErrorPath) || p.StandardOutPath != "" && (d.role != "github-bridge" || !path.IsAbs(p.StandardOutPath)) {
+		return d, fmt.Errorf("LaunchAgent %s does not match a managed profile, command, restart policy, or log path", d.file)
+	}
+	for key, value := range env {
+		switch key {
+		case "PI_CODING_AGENT_DIR":
+		case "USER":
+			if d.role != "beeper-bridge" || value != h.user {
+				return d, fmt.Errorf("unexpected USER in %s", d.file)
+			}
+		case "PATH":
+			if d.role != "github-bridge" && d.role != "mail-bridge" || !absoluteSearchPath(value) {
+				return d, fmt.Errorf("unexpected PATH in %s", d.file)
+			}
+		default:
+			return d, fmt.Errorf("unrecognized environment key %s in %s", key, d.file)
 		}
 	}
-	return label == d.label && keep && slices.Equal(args, []string{d.bin, d.command}) && env["PI_CODING_AGENT_DIR"] == d.profile, nil
+	if d.ghDir != "" {
+		dirs := []string{d.ghDir}
+		oldPath := env["PATH"]
+		if oldPath == "" {
+			oldPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+		}
+		for _, dir := range strings.Split(oldPath, ":") {
+			if !slices.Contains(dirs, dir) {
+				dirs = append(dirs, dir)
+			}
+		}
+		env["PATH"] = strings.Join(dirs, ":")
+	}
+	d.content = launchdContent(d, env["PATH"], env["USER"], p.StandardErrorPath, p.StandardOutPath)
+	return d, nil
 }
 func (h launchdService) stop(ctx context.Context, d serviceDefinition) error {
 	if _, err := h.run(ctx, "launchctl", "bootout", h.target(d)); err != nil {
@@ -150,6 +189,26 @@ func (h launchdService) enable(ctx context.Context, d serviceDefinition, s servi
 	_, err := h.run(ctx, "launchctl", "kickstart", h.target(d))
 	return err
 }
+func (h launchdService) rollback(ctx context.Context, d serviceDefinition, old string, previous serviceState, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	d.content = old
+	if err := putServiceFile(d, true); err != nil {
+		return errors.Join(cause, fmt.Errorf("restore previous LaunchAgent at %s: %w", d.file, err))
+	}
+	if !previous.exists {
+		return fmt.Errorf("%w; restored the previous LaunchAgent", cause)
+	}
+	state, err := h.inspect(ctx, d)
+	if err == nil && !state.exists {
+		_, err = h.run(ctx, "launchctl", "bootstrap", h.domain(), d.file)
+	}
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("previous definition restored but could not reload it: %w", err))
+	}
+	return fmt.Errorf("%w; restored the previous LaunchAgent and ensured it was loaded", cause)
+}
+
 func (h launchdService) disable(ctx context.Context, d serviceDefinition, s serviceState) error {
 	if s.exists {
 		if err := h.stop(ctx, d); err != nil {
@@ -162,9 +221,29 @@ func (h launchdService) definition(d serviceDefinition) (serviceDefinition, serv
 	d.file = filepath.Join(h.home, "Library", "LaunchAgents", d.label+".plist")
 	path := ""
 	if d.ghDir != "" {
-		path = "<key>PATH</key><string>" + xmlText(d.ghDir+":/usr/bin:/bin:/usr/sbin:/sbin") + "</string>"
+		path = d.ghDir + ":/usr/bin:/bin:/usr/sbin:/sbin"
 	}
-	d.content = fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+	user := ""
+	if d.role == "beeper-bridge" {
+		user = h.user
+	}
+	d.content = launchdContent(d, path, user, filepath.Join(d.profile, "mgrd", d.label+".log"), "")
+	return d, h
+}
+
+func launchdContent(d serviceDefinition, path, user, stderr, stdout string) string {
+	var optional string
+	if path != "" {
+		optional += "<key>PATH</key><string>" + xmlText(path) + "</string>"
+	}
+	if user != "" {
+		optional += "<key>USER</key><string>" + xmlText(user) + "</string>"
+	}
+	stdoutKey := ""
+	if stdout != "" {
+		stdoutKey = "  <key>StandardOutPath</key><string>" + xmlText(stdout) + "</string>\n"
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -174,10 +253,9 @@ func (h launchdService) definition(d serviceDefinition) (serviceDefinition, serv
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>60</integer>
   <key>StandardErrorPath</key><string>%s</string>
-</dict>
+%s</dict>
 </plist>
-`, d.label, xmlText(d.bin), d.command, xmlText(d.profile), path, xmlText(filepath.Join(d.profile, "mgrd", d.label+".log")))
-	return d, h
+`, d.label, xmlText(d.bin), d.command, xmlText(d.profile), optional, xmlText(stderr), stdoutKey)
 }
 
 type systemdService struct{ serviceHost }
@@ -208,6 +286,27 @@ func (h systemdService) inspect(ctx context.Context, d serviceDefinition) (servi
 func (h systemdService) owns(_ context.Context, d serviceDefinition, raw string) (bool, error) {
 	if raw == d.content {
 		return true, nil
+	}
+	if d.role == "github-bridge" {
+		for line := range strings.SplitSeq(raw, "\n") {
+			value, ok := strings.CutPrefix(line, `Environment="PATH=`)
+			if !ok {
+				continue
+			}
+			value, ok = strings.CutSuffix(value, `:/usr/local/bin:/usr/bin:/bin"`)
+			if !ok {
+				return false, nil
+			}
+			value, err := strconv.Unquote(`"` + value + `"`)
+			value = strings.ReplaceAll(value, "%%", "%")
+			if err != nil || !path.IsAbs(value) || strings.ContainsAny(value, ":\r\n\x00") {
+				return false, nil
+			}
+			candidate := d
+			candidate.ghDir = value
+			candidate, _ = h.definition(candidate)
+			return raw == candidate.content, nil
+		}
 	}
 	if d.role != "daemon" {
 		return false, nil

@@ -111,6 +111,35 @@ type scheduledTask struct {
 	} `xml:"Settings"`
 }
 
+func taskOwnsArgs(d serviceDefinition, args string) bool {
+	if args == taskArgs(d) {
+		return true
+	}
+	if d.role != "github-bridge" {
+		return false
+	}
+	const argPrefix = "-NoLogo -NoProfile -NonInteractive -EncodedCommand "
+	encoded, ok := strings.CutPrefix(args, argPrefix)
+	if !ok {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(raw)%2 != 0 {
+		return false
+	}
+	script := taskText("\xff\xfe" + string(raw))
+	pathPart, ok := strings.CutPrefix(script, "$env:PI_CODING_AGENT_DIR = "+psQuote(d.profile)+"; $env:Path = '")
+	if !ok {
+		return false
+	}
+	quoted, _, ok := strings.Cut(pathPart, ";' + [Environment]::GetFolderPath('System'); ")
+	if !ok {
+		return false
+	}
+	d.ghDir = strings.ReplaceAll(quoted, "''", "'")
+	return filepath.IsAbs(d.ghDir) && !strings.ContainsAny(d.ghDir, ";\r\n\x00") && args == taskArgs(d)
+}
+
 func (h taskService) owns(_ context.Context, d serviceDefinition, raw string) (bool, error) {
 	raw = taskText(raw)
 	dec := xml.NewDecoder(strings.NewReader(raw))
@@ -129,9 +158,7 @@ func (h taskService) owns(_ context.Context, d serviceDefinition, raw string) (b
 	}
 	a, p, tr := t.Actions[0].Items[0], t.Principals[0], t.Triggers[0].Items[0]
 	userMatches := func(u string) bool { return strings.EqualFold(u, h.user) || strings.EqualFold(u, h.uid) }
-	old := d
-	old.ghDir = ""
-	return a.XMLName.Local == "Exec" && strings.EqualFold(a.Command, "powershell.exe") && a.WorkingDirectory == "" && (a.Arguments == taskArgs(d) || a.Arguments == taskArgs(old)) && userMatches(p.UserID) && p.LogonType == "InteractiveToken" && p.RunLevel == "LeastPrivilege" && t.Settings.MultipleInstancesPolicy == "IgnoreNew" && t.Settings.DisallowStartIfOnBatteries == "false" && t.Settings.StopIfGoingOnBatteries == "false" && t.Settings.ExecutionTimeLimit == "PT0S" && tr.XMLName.Local == "LogonTrigger" && userMatches(tr.UserID) && tr.Enabled != "false", nil
+	return a.XMLName.Local == "Exec" && strings.EqualFold(a.Command, "powershell.exe") && a.WorkingDirectory == "" && taskOwnsArgs(d, a.Arguments) && userMatches(p.UserID) && p.LogonType == "InteractiveToken" && p.RunLevel == "LeastPrivilege" && t.Settings.MultipleInstancesPolicy == "IgnoreNew" && t.Settings.DisallowStartIfOnBatteries == "false" && t.Settings.StopIfGoingOnBatteries == "false" && t.Settings.ExecutionTimeLimit == "PT0S" && tr.XMLName.Local == "LogonTrigger" && userMatches(tr.UserID) && tr.Enabled != "false", nil
 }
 func (h taskService) stop(ctx context.Context, d serviceDefinition) error {
 	if _, err := h.run(ctx, "schtasks", "/End", "/TN", d.label); err != nil {

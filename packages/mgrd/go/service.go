@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -132,6 +133,15 @@ func defineService(h serviceHost, d *serviceDefinition) (serviceBackend, error) 
 	return backend, nil
 }
 
+func absoluteSearchPath(value string) bool {
+	for entry := range strings.SplitSeq(value, ":") {
+		if !path.IsAbs(entry) || strings.ContainsAny(entry, "\r\n\x00") {
+			return false
+		}
+	}
+	return true
+}
+
 func validService(role string) bool {
 	switch role {
 	case "daemon", "github-bridge", "beeper-bridge", "mail-bridge":
@@ -179,12 +189,19 @@ func manageService(ctx context.Context, h serviceHost, d serviceDefinition, enab
 		if err != nil {
 			return err
 		}
-		ok, err := backend.owns(ctx, d, string(old))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fmt.Errorf("refusing to change %s: existing file does not match the managed profile, command or service settings", d.file)
+		if launch, ok := backend.(launchdService); ok {
+			d, err = launch.adopt(ctx, d, string(old))
+			if err != nil {
+				return fmt.Errorf("refusing to change %s: %w", d.file, err)
+			}
+		} else {
+			ok, err := backend.owns(ctx, d, string(old))
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("refusing to change %s: existing file does not match the managed profile, command or service settings", d.file)
+			}
 		}
 	}
 	if s.exists && s.definition == "" && !hasFile {
@@ -231,12 +248,20 @@ func manageService(ctx context.Context, h serviceHost, d serviceDefinition, enab
 		}
 	}
 	if err := backend.enable(ctx, d, s, changed); err != nil {
+		if launch, ok := backend.(launchdService); ok && changed && hasFile {
+			return launch.rollback(ctx, d, string(old), s, err)
+		}
 		return err
 	}
-	if err := waitService(ctx, backend, d, remote, after); err != nil {
+	healthy, err := waitService(ctx, backend, d, remote, after, 25*time.Second)
+	if err != nil {
 		return err
 	}
-	fmt.Printf("Enabled %s. Health check passed.\n", d.label)
+	if healthy {
+		fmt.Printf("Enabled %s. Health check passed.\n", d.label)
+	} else {
+		fmt.Printf("Enabled %s. The process is running; waiting for its first connected event.\n", d.label)
+	}
 	return nil
 }
 
@@ -288,13 +313,15 @@ func bridgeServiceHealthy(ctx context.Context, dir, source string, after int64) 
 	return healthy, err
 }
 
-func waitService(ctx context.Context, backend serviceBackend, d serviceDefinition, b bridge, after int64) error {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+func waitService(parent context.Context, backend serviceBackend, d serviceDefinition, b bridge, after int64, limit time.Duration) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	var last error
+	var pending bool
 	for {
+		pending = false
 		s, err := backend.inspect(ctx, d)
 		last = err
 		if err == nil {
@@ -306,17 +333,21 @@ func waitService(ctx context.Context, backend serviceBackend, d serviceDefinitio
 			default:
 				healthy, err := bridgeServiceHealthy(ctx, b.dir, strings.TrimSuffix(d.role, "-bridge"), after)
 				last = err
-				if err == nil && !healthy {
-					last = errors.New("no matching connected event was recorded")
-				}
+				pending = err == nil && !healthy
 			}
-			if last == nil {
-				return nil
+			if last == nil && !pending {
+				return true, nil
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%s did not become healthy: %w", d.label, last)
+			if pending && parent.Err() == nil {
+				return false, nil
+			}
+			if last == nil {
+				last = ctx.Err()
+			}
+			return false, fmt.Errorf("%s did not become healthy: %w", d.label, last)
 		case <-tick.C:
 		}
 	}

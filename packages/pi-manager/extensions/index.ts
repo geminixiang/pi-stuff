@@ -386,6 +386,14 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     }
     warnedBehind = behind !== undefined;
     if (!binary) return;
+    if (behind) {
+      const help = await host.run(binary, ["help"]).catch(() => "");
+      if (!/^\s+service\s/m.test(help)) {
+        throw new Error(
+          "No mgrd daemon is running and the installed executable does not support `service`. Restore the Go toolchain, then retry to rebuild mgrd",
+        );
+      }
+    }
     ctx.ui.notify("mgrd is not running. Enabling its login service.", "info");
     const output = (await host.run(binary, ["service", "enable", "daemon"])).trim();
     if (output) ctx.ui.notify(output, "info");
@@ -393,6 +401,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   }
 
   async function prepare(owner: string, ctx: ExtensionContext) {
+    ready = undefined;
     try {
       await running(ctx);
       const path = `/subscriptions/${encodeURIComponent(owner)}/rules`;
@@ -415,10 +424,12 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
       } else if (found.status !== 200)
         throw new Error(`mgrd answered ${found.status} reading the rules of ${owner}`);
       ready = owner;
+      ctx.ui.setStatus(statusKey, `manager: ${owner}`);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
+      ctx.ui.setStatus(statusKey, `manager: ${owner} (events unavailable)`);
       ctx.ui.notify(
-        `pi-manager: Manager role is on (${owner}). ${error.message}. Run /manager on ${owner} again to retry.`,
+        `pi-manager: Manager selected (${owner}), but events are unavailable. ${error.message}. Run /manager on ${owner} again to retry.`,
         "warning",
       );
     }
@@ -430,7 +441,7 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
     await controls?.stop();
     if (next || name) setTitle(next, ctx);
     name = next;
-    ctx.ui.setStatus(statusKey, next ? `manager: ${next}` : undefined);
+    if (!next) ctx.ui.setStatus(statusKey, undefined);
     await label(next, ctx);
     ready = undefined;
     if (next) await prepare(next, ctx);

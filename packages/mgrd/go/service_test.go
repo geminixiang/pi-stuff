@@ -30,7 +30,7 @@ func TestLaunchdServiceUpgradesRecognizedBridgeDefinition(t *testing.T) {
 	host.run = func(_ context.Context, cmd string, args ...string) (string, error) {
 		calls = append(calls, cmd+" "+args[0])
 		if cmd == "/usr/bin/plutil" {
-			return fmt.Sprintf(`{"Label":%q,"ProgramArguments":[%q,"mail-bridge"],"EnvironmentVariables":{"PI_CODING_AGENT_DIR":%q},"KeepAlive":true}`, d.label, d.bin, d.profile), nil
+			return fmt.Sprintf(`{"Label":%q,"ProgramArguments":[%q,"mail-bridge"],"EnvironmentVariables":{"PI_CODING_AGENT_DIR":%q,"PATH":"/opt/example/bin:/usr/bin:/bin"},"KeepAlive":true,"ThrottleInterval":60,"StandardErrorPath":"/tmp/legacy-mail.log"}`, d.label, d.bin, d.profile), nil
 		}
 		switch args[0] {
 		case "bootstrap":
@@ -56,10 +56,11 @@ func TestLaunchdServiceUpgradesRecognizedBridgeDefinition(t *testing.T) {
 		t.Fatal(d.content)
 	}
 	running = true
-	owned, err := backend.owns(t.Context(), d, "legacy plist")
-	if err != nil || !owned {
-		t.Fatal("legacy bridge rejected", err)
+	adopted, err := (launchdService{host}).adopt(t.Context(), d, "legacy plist")
+	if err != nil || !strings.Contains(adopted.content, "/opt/example/bin:/usr/bin:/bin") || !strings.Contains(adopted.content, "/tmp/legacy-mail.log") {
+		t.Fatal("legacy bridge environment or log not preserved", err)
 	}
+	d = adopted
 	state, err := backend.inspect(t.Context(), d)
 	if err != nil || !state.running {
 		t.Fatal(state, err)
@@ -252,4 +253,154 @@ func TestServiceOperationsSerializeInOneProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.Close()
+}
+
+func TestLaunchdRollsBackFailedBootstrap(t *testing.T) {
+	h, d := serviceFixture(t, "darwin")
+	const old = "legacy plist bytes"
+	running := true
+	starts := 0
+	h.run = func(_ context.Context, cmd string, args ...string) (string, error) {
+		if cmd == "/usr/bin/plutil" {
+			return fmt.Sprintf(`{"Label":%q,"ProgramArguments":[%q,"serve"],"EnvironmentVariables":{"PI_CODING_AGENT_DIR":%q},"KeepAlive":true,"StandardErrorPath":"/tmp/daemon-old.log"}`, d.label, d.bin, d.profile), nil
+		}
+		switch args[0] {
+		case "print":
+			if args[1] == "gui/501" {
+				return "domain", nil
+			}
+			if !running {
+				return "", errors.New("Could not find service")
+			}
+			return "path = " + d.file + "\nstate = running", nil
+		case "bootout":
+			running = false
+		case "bootstrap":
+			starts++
+			raw, err := os.ReadFile(d.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if starts == 1 {
+				if string(raw) == old {
+					t.Fatal("new definition was not staged")
+				}
+				return "", errors.New("fixture bootstrap error")
+			}
+			if string(raw) != old {
+				t.Fatal("previous definition was not restored before bootstrap")
+			}
+			running = true
+		default:
+			t.Fatalf("unexpected command: %v", args)
+		}
+		return "", nil
+	}
+	if _, err := defineService(h, &d); err != nil {
+		t.Fatal(err)
+	}
+	previous := d
+	previous.content = old
+	if err := putServiceFile(previous, false); err != nil {
+		t.Fatal(err)
+	}
+	err := manageService(t.Context(), h, d, true)
+	if err == nil || !strings.Contains(err.Error(), "restored the previous LaunchAgent") || !running || starts != 2 {
+		t.Fatalf("rollback: %v, running=%v, bootstrap count=%d", err, running, starts)
+	}
+}
+
+func TestGitHubServiceDisableUsesInstalledPath(t *testing.T) {
+	for _, platform := range []string{"linux", "windows"} {
+		t.Run(platform, func(t *testing.T) {
+			h, d := serviceFixture(t, platform)
+			d.role, d.command = "github-bridge", "github-bridge"
+			d.label += ".github-bridge"
+			d.ghDir = filepath.Join(h.home, "other gh 'bin")
+			if platform == "linux" {
+				d.ghDir = "/opt/other gh 'bin"
+			}
+			var calls []string
+			isRunning := true
+			h.run = func(_ context.Context, cmd string, args ...string) (string, error) {
+				calls = append(calls, cmd+" "+strings.Join(args, " "))
+				switch cmd {
+				case "systemctl":
+					if args[1] == "show" {
+						return "LoadState=loaded\nFragmentPath=" + d.file + "\nActiveState=active\n", nil
+					}
+				case "powershell.exe":
+					if isRunning {
+						return "Running\nTrue", nil
+					}
+					return "Ready\nFalse", nil
+				case "schtasks":
+					if slices.Contains(args, "/XML") {
+						return d.content, nil
+					}
+					if args[0] == "/Query" {
+						return `"\` + d.label + `","Ready"`, nil
+					}
+					if args[0] == "/End" {
+						isRunning = false
+					}
+				}
+				return "", nil
+			}
+			if _, err := defineService(h, &d); err != nil {
+				t.Fatal(err)
+			}
+			if err := putServiceFile(d, false); err != nil {
+				t.Fatal(err)
+			}
+			disable := d
+			disable.ghDir = ""
+			if err := manageService(t.Context(), h, disable, false); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(strings.Join(calls, "\n"), map[string]string{"linux": "disable --now", "windows": "/Delete /TN"}[platform]) {
+				t.Fatal(calls)
+			}
+			if _, err := os.Stat(d.file); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestBridgeHealthDistinguishesPendingFailureAndConnected(t *testing.T) {
+	h, d := serviceFixture(t, "linux")
+	d.role, d.command = "github-bridge", "github-bridge"
+	isRunning := true
+	h.run = func(context.Context, string, ...string) (string, error) {
+		state := "failed"
+		if isRunning {
+			state = "active"
+		}
+		return "LoadState=loaded\nFragmentPath=" + d.file + "\nActiveState=" + state + "\n", nil
+	}
+	backend, err := defineService(h, &d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bridge{dir: t.TempDir()}
+	store, err := openStore(filepath.Join(b.dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if healthy, err := waitService(t.Context(), backend, d, b, 0, 50*time.Millisecond); err != nil || healthy {
+		t.Fatalf("expected pending: %v, %v", healthy, err)
+	}
+	isRunning = false
+	if healthy, err := waitService(t.Context(), backend, d, b, 0, 30*time.Millisecond); err == nil || healthy {
+		t.Fatalf("expected failure: %v, %v", healthy, err)
+	}
+	isRunning = true
+	if _, err := store.Exec(`INSERT INTO events(event,received_at) VALUES('{"specversion":"1.0","id":"connected","source":"github","type":"com.github.bridge.connected"}',0)`); err != nil {
+		t.Fatal(err)
+	}
+	if healthy, err := waitService(t.Context(), backend, d, b, 0, time.Second); err != nil || !healthy {
+		t.Fatalf("expected healthy: %v, %v", healthy, err)
+	}
 }
