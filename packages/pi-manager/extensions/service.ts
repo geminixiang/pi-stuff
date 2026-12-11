@@ -235,7 +235,7 @@ async function buildLock(path: string) {
   }
 }
 
-async function sourceHash(dir = source) {
+export async function sourceHash(dir = source) {
   const hash = createHash("sha256");
   async function visit(relative: string) {
     const entries = await readdir(join(dir, relative), { withFileTypes: true });

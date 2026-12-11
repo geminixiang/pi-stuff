@@ -16,13 +16,29 @@ on:
           - pi-native-web-search
           - pi-packyapi
           - pi-gpt-image
+          - mgrd
+      go_version:
+        description: Exact Go patch version for a mgrd rebuild (defaults to go.mod)
+        required: false
+        type: string
 
 permissions:
   contents: read
   id-token: write
 
 jobs:
+  mgrd:
+    if: github.event_name == 'workflow_dispatch' && inputs.package == 'mgrd'
+    uses: ./.github/workflows/mgrd-release.yml
+    with:
+      go_version: ${{ inputs.go_version }}
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
   publish:
+    if: (github.event_name == 'workflow_dispatch' && inputs.package != 'mgrd') || (github.event_name == 'release' && !startsWith(github.event.release.tag_name, 'mgrd-'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
