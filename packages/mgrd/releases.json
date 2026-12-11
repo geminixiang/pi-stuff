@@ -1,1 +1,14 @@
-{}
+{
+  "c04fb2a98bac372a7fec7f23c840d7485649ec0c523aa0379d4421dc5cd0770c": {
+    "tag": "mgrd-c04fb2a98bac-48753991027.1",
+    "commit": "234ac59f707bd7e8f532028eae4292e39ddbfd72",
+    "go": "go1.27.5",
+    "sha256": {
+      "mgrd-darwin-amd64": "fcc749a4f945461b7082d1b9994e8ad174d6aac5ab01e18a5baeaf660001976b",
+      "mgrd-darwin-arm64": "12afd9b0af80f70c23894c732c717a8e03cd2f606534e9a8b692ef18e7e615a0",
+      "mgrd-linux-amd64": "cc97d2858dfa852a7b450036f24932a040945fafb731a2ba2d7a4b6d4620edad",
+      "mgrd-linux-arm64": "3e0926dd3548990d119cc74c2565d1a86d49a6cebd91b9a4a216bfce478035e5",
+      "mgrd-windows-amd64.exe": "670b0c5c130c2fea9e76e27b5ae270d26d29723e7a1c30f855bd6bf3ba7e45ea"
+    }
+  }
+}
