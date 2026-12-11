@@ -72,7 +72,7 @@ func (m *mailBridge) run(secret func(mailAccount) (string, error)) {
 }
 
 func (m *mailBridge) status(kind, id string, data object) error {
-	return m.postEvent(context.Background(), object{"id": "state:" + kind + ":" + m.scope + ":" + id, "type": "com.mail.bridge." + kind, "account": m.account.Label, "time": iso(time.Now()), "data": data}, true)
+	return m.postEvent(context.Background(), object{"id": "state:" + kind + ":" + m.account.Registration + ":" + id, "type": "com.mail.bridge." + kind, "account": m.account.Label, "time": iso(time.Now()), "data": data}, true)
 }
 
 func (m *mailBridge) announce(note string) error {
@@ -80,7 +80,7 @@ func (m *mailBridge) announce(note string) error {
 	if err := m.status("connected", stamp, object{"note": note}); err != nil {
 		return err
 	}
-	if err := m.write("connected-"+m.scope, stamp); err != nil {
+	if err := m.write("connected-"+m.account.Registration, stamp); err != nil {
 		return err
 	}
 	m.connectedID = stamp
@@ -89,7 +89,7 @@ func (m *mailBridge) announce(note string) error {
 
 func (m *mailBridge) failure(reason error) error {
 	if m.connectedID == "" {
-		stamp, err := m.read("connected-" + m.scope)
+		stamp, err := m.read("connected-" + m.account.Registration)
 		if err != nil {
 			return err
 		}
@@ -185,7 +185,7 @@ func (m *mailBridge) sync(c *imapclient.Client, announced *bool, idle bool) erro
 	if err != nil || box.UIDValidity == 0 || box.UIDNext == 0 {
 		return errors.New("could not examine INBOX or obtain UID metadata")
 	}
-	key := "checkpoint-" + m.scope
+	key := "checkpoint-" + m.account.Registration
 	raw, err := m.read(key)
 	if err != nil {
 		return err
@@ -215,7 +215,7 @@ func (m *mailBridge) sync(c *imapclient.Client, announced *bool, idle bool) erro
 		if err := m.status("connected", marker, object{"note": note}); err != nil {
 			return err
 		}
-		if err := m.write("connected-"+m.scope, marker); err != nil {
+		if err := m.write("connected-"+m.account.Registration, marker); err != nil {
 			return err
 		}
 		m.connectedID = marker

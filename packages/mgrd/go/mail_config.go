@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,12 +20,14 @@ import (
 )
 
 var mailLabel = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+var mailRegistration = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
 type mailAccount struct {
-	Label   string   `json:"-"`
-	Address string   `json:"address"`
-	Server  string   `json:"server"`
-	Aliases []string `json:"aliases,omitempty"`
+	Label        string   `json:"-"`
+	Address      string   `json:"address"`
+	Server       string   `json:"server"`
+	Aliases      []string `json:"aliases,omitempty"`
+	Registration string   `json:"registration"`
 }
 
 func (a mailAccount) valid() bool {
@@ -55,7 +58,7 @@ func readMailAccount(b bridge, label string) (mailAccount, error) {
 	if raw == "" {
 		return a, os.ErrNotExist
 	}
-	if json.Unmarshal([]byte(raw), &a) != nil || !a.valid() {
+	if json.Unmarshal([]byte(raw), &a) != nil || !a.valid() || !mailRegistration.MatchString(a.Registration) {
 		return a, errors.New("invalid mail account configuration")
 	}
 	return a, nil
@@ -79,10 +82,7 @@ func configureMail(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := keyring.Delete(scope, prior.identity()); err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			return errors.New("could not remove app password from system credential store")
-		}
-		return os.Remove(filepath.Join(b.dir, "mail-bridge-account-"+prior.Label))
+		return removeMailAccount(b, scope, prior)
 	}
 	a := mailAccount{Label: args[1], Address: args[2], Server: args[3], Aliases: slices.Clone(args[4:])}
 	if !a.valid() {
@@ -101,7 +101,22 @@ func configureMail(args []string) error {
 		return errors.New("could not read an app password")
 	}
 	defer clear(password)
-	if err := keyring.Set(scope, a.identity(), string(password)); err != nil {
+	return saveMailAccount(b, scope, a, string(password))
+}
+
+func saveMailAccount(b bridge, scope string, a mailAccount, password string) error {
+	prior, err := readMailAccount(b, a.Label)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		a.Registration = rand.Text()
+	case err != nil:
+		return err
+	case prior.identity() != a.identity():
+		return errors.New("account address or server changed")
+	default:
+		a.Registration = prior.Registration
+	}
+	if err := keyring.Set(scope, a.Registration, password); err != nil {
 		return errors.New("could not save app password in system credential store")
 	}
 	raw, err := json.Marshal(a)
@@ -109,6 +124,18 @@ func configureMail(args []string) error {
 		return err
 	}
 	return b.write("account-"+a.Label, string(raw))
+}
+
+func removeMailAccount(b bridge, scope string, a mailAccount) error {
+	if err := keyring.Delete(scope, a.Registration); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+		return errors.New("could not remove app password from system credential store")
+	}
+	for _, key := range []string{"checkpoint-" + a.Registration, "connected-" + a.Registration} {
+		if err := os.Remove(filepath.Join(b.dir, "mail-bridge-"+key)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return os.Remove(filepath.Join(b.dir, "mail-bridge-account-"+a.Label))
 }
 
 func runMail(b bridge, profile string) error {
@@ -131,5 +158,5 @@ func runMail(b bridge, profile string) error {
 	if len(accounts) == 0 {
 		return errors.New("no mail accounts configured")
 	}
-	return runMailAccounts(b, accounts, func(a mailAccount) (string, error) { return keyring.Get(profile+".mail-bridge", a.identity()) })
+	return runMailAccounts(b, accounts, func(a mailAccount) (string, error) { return keyring.Get(profile+".mail-bridge", a.Registration) })
 }

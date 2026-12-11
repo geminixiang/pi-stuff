@@ -73,8 +73,91 @@ func mailSnippet(raw []byte, part *imap.BodyStructureSinglePart) string {
 	return string(chars[:min(len(chars), 160)])
 }
 
+const mailHeaderLimit = 8192
+
+var mailWordDecoder = mime.WordDecoder{CharsetReader: charset.Reader}
+var mailAddressParser = mail.AddressParser{WordDecoder: &mailWordDecoder}
+
+func (a mailAccount) matchesAddress(address string) bool {
+	if strings.EqualFold(a.Address, address) {
+		return true
+	}
+	for _, alias := range a.Aliases {
+		if strings.EqualFold(alias, address) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a mailAccount) directTo(h mail.Header) (bool, bool) {
+	values := h["To"]
+	if len(values) == 0 {
+		if cc, err := mailAddressParser.ParseList(h.Get("Cc")); err == nil {
+			for _, addr := range cc {
+				if a.matchesAddress(addr.Address) {
+					return false, true
+				}
+			}
+		}
+		return false, false
+	}
+	if len(values) != 1 {
+		return false, false
+	}
+	value := values[0]
+	if _, err := mailAddressParser.ParseList(value); err != nil {
+		return false, false
+	}
+	start, comments := 0, 0
+	var quoted, escaped, angle, literal, group, direct bool
+	match := func(part string) {
+		if addr, err := mailAddressParser.Parse(part); err == nil {
+			direct = direct || a.matchesAddress(addr.Address)
+		}
+	}
+	for i, ch := range value {
+		switch {
+		case escaped:
+			escaped = false
+		case ch == '\\' && (quoted || comments > 0 || literal):
+			escaped = true
+		case comments > 0:
+			if ch == '(' {
+				comments++
+			}
+			if ch == ')' {
+				comments--
+			}
+		case literal:
+			literal = ch != ']'
+		case ch == '"':
+			quoted = !quoted
+		case quoted:
+		case ch == '(':
+			comments++
+		case ch == '[':
+			literal = true
+		case ch == '<' || ch == '>':
+			angle = ch == '<'
+		case !angle && ch == ':':
+			group = true
+		case !angle && ch == ';':
+			group = false
+			start = i + 1
+		case !angle && !group && ch == ',':
+			match(value[start:i])
+			start = i + 1
+		}
+	}
+	if !group {
+		match(value[start:])
+	}
+	return direct, true
+}
+
 func (m *mailBridge) fetch(c *imapclient.Client, validity uint32, uid imap.UID) (object, error) {
-	header := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"From", "To", "Subject"}, Peek: true}
+	header := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"From", "To", "Subject", "Cc"}, Peek: true, Partial: &imap.SectionPartial{Size: mailHeaderLimit}}
 	msgs, err := c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}, BodySection: []*imap.FetchItemBodySection{header}}).Collect()
 	if err != nil {
 		return nil, errors.New("IMAP header fetch failed")
@@ -86,29 +169,34 @@ func (m *mailBridge) fetch(c *imapclient.Client, validity uint32, uid imap.UID) 
 		return nil, errors.New("unexpected IMAP header fetch UID")
 	}
 	msg := msgs[0]
-	h, err := mail.ReadMessage(bytes.NewReader(msg.FindBodySection(header)))
-	if err != nil {
-		return nil, errors.New("invalid IMAP header response")
-	}
-	subject := h.Header.Get("Subject")
-	decoder := mime.WordDecoder{CharsetReader: charset.Reader}
-	if decoded, err := decoder.DecodeHeader(subject); err == nil {
-		subject = decoded
-	}
 	data := object{"mailbox": mailInbox, "uidvalidity": validity, "uid": uid}
-	event := object{"id": fmt.Sprintf("%s:%s:%d:%d", m.scope, mailInbox, validity, uid), "type": "com.mail.message", "account": m.account.Label, "subject": subject, "time": iso(time.Now()), "data": data}
-	if from, err := h.Header.AddressList("From"); err == nil && len(from) > 0 {
-		event["from"] = from[0].Address
+	event := object{"id": fmt.Sprintf("%s:%s:%d:%d", m.scope, mailInbox, validity, uid), "type": "com.mail.message", "account": m.account.Label, "time": iso(time.Now()), "data": data}
+	raw := msg.FindBodySection(header)
+	if len(raw) >= mailHeaderLimit || !bytes.HasSuffix(raw, []byte("\r\n\r\n")) {
+		return event, nil
 	}
-	if to, err := h.Header.AddressList("To"); err == nil {
-		direct := false
-		for _, recipient := range to {
-			for _, own := range append([]string{m.account.Address}, m.account.Aliases...) {
-				if strings.EqualFold(own, recipient.Address) {
-					direct = true
-				}
-			}
+	h, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil || (h.Header.Get("From") == "" && h.Header.Get("To") == "" && h.Header.Get("Subject") == "" && h.Header.Get("Cc") == "") {
+		return event, nil
+	}
+	subject, err := mailWordDecoder.DecodeHeader(h.Header.Get("Subject"))
+	if err != nil || len(subject) > 1024 {
+		return event, nil
+	}
+	var sender string
+	if from, err := mailAddressParser.ParseList(h.Header.Get("From")); err == nil && len(from) > 0 {
+		sender = from[0].Address
+		if len(sender) > 320 {
+			return event, nil
 		}
+	}
+	if subject != "" {
+		event["subject"] = subject
+	}
+	if sender != "" {
+		event["from"] = sender
+	}
+	if direct, known := m.account.directTo(h.Header); known {
 		event["directto"] = direct
 	}
 	if path, part := previewPart(msg.BodyStructure); part != nil {

@@ -16,4 +16,4 @@ IMAP IDLE wakes the bridge; UID checkpoints recover mail still in INBOX after a 
 
 When IDLE is unavailable, a positive Go duration in `PROFILE/mgrd/mail-bridge-poll-interval` overrides the 10-minute default, using the [same convention as GitHub](github-bridge.md#change-the-polling-interval).
 
-Stop the bridge or restart it after `mgrd mail-bridge remove work`. Revoke the dedicated app password at the provider, too. Removing an account does not erase events already stored in mgrd.
+Stop the bridge before running `mgrd mail-bridge remove work`, then restart it for any remaining accounts. Revoke the dedicated app password at the provider, too. Removing an account clears its local checkpoint, not events already stored in mgrd; adding it again starts a new baseline without collecting mail received while it was disabled.
