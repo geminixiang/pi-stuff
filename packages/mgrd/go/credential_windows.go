@@ -94,5 +94,17 @@ func publishCredential(dir string, data []byte) error {
 	if ce != nil {
 		return ce
 	}
-	return os.Rename(file.Name(), filepath.Join(dir, "pipe.pem"))
+	target := filepath.Join(dir, "pipe.pem")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err = os.Rename(file.Name(), target)
+		if !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return err
+		}
+		time.Sleep(min(25*time.Millisecond, remaining))
+	}
 }
