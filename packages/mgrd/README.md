@@ -28,7 +28,7 @@ Use a profile that only its owner or a trusted administrator can modify. Windows
 
 ## Running it
 
-Run one mgrd per Pi profile on each manager host. The daemon owns the database; the [Beeper](beeper-bridge.md) and [GitHub](github-bridge.md) bridges are separate processes. Run each bridge on just one host to avoid duplicate collection. Only the contract launcher listens on loopback TCP. Normal clients use a Unix socket on macOS/Linux or a Windows named pipe restricted to the signed-in user. All three use the canonical profile's identity, not the spelling of its path.
+Run one mgrd per Pi profile on each manager host. The daemon owns the database; the [Beeper](beeper-bridge.md), [GitHub](github-bridge.md), and [mail](mail-bridge.md) bridges are separate processes. Run each bridge on just one host to avoid duplicate collection. Only the contract launcher listens on loopback TCP. Normal clients use a Unix socket on macOS/Linux or a Windows named pipe restricted to the signed-in user. All three use the canonical profile's identity, not the spelling of its path.
 
 Set `PROFILE/mgrd/github-bridge-poll-interval` to a positive Go duration (for example, `5m` or `90s`); the default is 5 minutes, and GitHub’s `X-Poll-Interval` remains the lower bound.
 

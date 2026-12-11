@@ -101,6 +101,10 @@ func (b bridge) write(key, value string) error {
 	return os.Rename(f.Name(), filepath.Join(b.dir, b.source+"-bridge-"+key))
 }
 func (b bridge) post(ctx context.Context, e object) error {
+	return b.postEvent(ctx, e, false)
+}
+
+func (b bridge) postEvent(ctx context.Context, e object, strict bool) error {
 	e["source"] = b.source
 	e["specversion"] = "1.0"
 	raw, err := json.Marshal(e)
@@ -125,9 +129,15 @@ func (b bridge) post(ctx context.Context, e object) error {
 	case 200, 201:
 		return nil
 	case 400:
+		if strict {
+			return errors.New("mgrd rejected event (HTTP 400); checkpoint not advanced")
+		}
 		log.Printf("mgrd rejected %v: %s", e["id"], body)
 		return nil
 	default:
+		if strict {
+			return fmt.Errorf("mgrd answered HTTP %d", res.StatusCode)
+		}
 		return fmt.Errorf("mgrd answered %d: %s", res.StatusCode, body)
 	}
 }
@@ -153,7 +163,7 @@ func (b bridge) failed(reason error) error {
 	return b.post(context.Background(), object{"id": "state:failed:" + id, "type": "com." + b.source + ".bridge.failed", "time": iso(time.Now()), "data": object{"reason": reason.Error(), "note": "The bridge restarts automatically; " + what + " are not collected until a connected event follows."}})
 }
 func runBridge(name string) error {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && !(runtime.GOOS == "windows" && name == "github-bridge") {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && !(runtime.GOOS == "windows" && name != "beeper-bridge") {
 		return errors.New("bridge not supported on this platform")
 	}
 	profile, err := instanceDir(true)
@@ -164,6 +174,9 @@ func runBridge(name string) error {
 	dir := filepath.Join(profile, "mgrd")
 	b := bridge{strings.TrimSuffix(name, "-bridge"), dir, ingressClient(path, dir)}
 	defer b.client.CloseIdleConnections()
+	if b.source == "mail" {
+		return runMail(b, serviceName(profile))
+	}
 	if b.source == "beeper" {
 		err = runBeeper(b)
 	} else {
