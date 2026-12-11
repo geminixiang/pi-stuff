@@ -23,7 +23,7 @@ const ingress = "/events";
 
 export type Report = {
   id: string;
-  source: "worker" | "bg-bash";
+  source: "worker" | "bg-bash" | "manager";
   type: string;
   subject: string;
   owner: string;

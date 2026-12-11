@@ -162,7 +162,7 @@ func (a api) handle(r *http.Request) (any, error) {
 		}
 		return status(204), err
 	}
-	columns := map[string]string{"rules": "rules", "instructions": "instructions", "worker-model": "pi_worker_model"}
+	columns := map[string]string{"rules": "rules", "instructions": "instructions", "worker-model": "pi_worker_model", "responsibility": "responsibility"}
 	column, config := columns[resource]
 	if !config && resource != "events" && resource != "ack" && resource != "rename" {
 		return nil, status(404)
@@ -181,7 +181,7 @@ func (a api) handle(r *http.Request) (any, error) {
 		if !raw.Valid {
 			return nil, nil
 		}
-		if resource == "worker-model" {
+		if resource == "worker-model" || resource == "responsibility" {
 			return raw.String, nil
 		}
 		return json.RawMessage(raw.String), nil
@@ -245,6 +245,12 @@ func (a api) handle(r *http.Request) (any, error) {
 			_, err = tx.Exec(`INSERT INTO subscription(name,rules,cursor) VALUES(?,?,coalesce((SELECT seq FROM sqlite_sequence WHERE name='events'),0)) ON CONFLICT(name) DO UPDATE SET rules=excluded.rules`, name, string(raw))
 			return err
 		})
+	case "responsibility":
+		value, ok := v.(string)
+		if !ok || strings.ContainsAny(value, "\r\n\u2028\u2029") {
+			return nil, badRequest("responsibility must be a single line of text")
+		}
+		err = affected(s.Exec(`UPDATE subscription SET responsibility=? WHERE name=?`, strings.TrimSpace(value), name))
 	case "worker-model":
 		model, ok := v.(string)
 		if !ok || strings.TrimSpace(model) == "" || len(model) > 512 || strings.IndexFunc(model, unicode.IsControl) >= 0 {

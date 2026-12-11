@@ -29,7 +29,8 @@ CREATE TABLE subscription (
     rules TEXT NOT NULL CHECK (json_valid(rules)),
     cursor INTEGER NOT NULL,
     instructions TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(instructions)),
-    pi_worker_model TEXT
+    pi_worker_model TEXT,
+    responsibility TEXT NOT NULL DEFAULT ''
   ) STRICT;
 CREATE TABLE classified (
     subscription TEXT NOT NULL REFERENCES subscription (name),
@@ -58,5 +59,5 @@ CREATE VIEW daily AS
       FROM classified GROUP BY 1, 2
     )
     GROUP BY day, subscription ORDER BY day, subscription;
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 `

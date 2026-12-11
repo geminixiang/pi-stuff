@@ -20,7 +20,7 @@ Run `node contract/run.ts /path/to/mgrd contract` from this directory. Substitut
 
 **Failure and upgrade.** A malformed operation (400, including an ahead ack), unsupported method (405), oversize body (413) or wrong media type (415) needs a caller fix, not a retry loop. Missing subscriptions (404) are not created by reading; a naming conflict (409) or lost create race (412) must not overwrite state. Store failures (500) are not bad input; a lost response does not prove the write failed. Error prose is diagnostic, not a client interface.
 
-SQLite schema version 4 is current. Only an empty, uninitialized database may be initialized; refuse unknown versions before changing journal mode. For an incompatible upgrade stop writers, back up consistent state, convert it once and switch services and consumers together. Do not add a legacy reader. Smoke-test delivery and ack, not just stored rules. Roll back code and matching data together; restart subscribers after restoring an older cursor.
+SQLite schema version 5 is current. The daemon upgrades version 4 once to store manager responsibilities on subscriptions. Only an empty, uninitialized database may be initialized; refuse unknown versions before changing journal mode. For an incompatible upgrade stop writers, back up consistent state, convert it once and switch services and consumers together. Do not add a legacy reader. Smoke-test delivery and ack, not just stored rules. Roll back code and matching data together; restart subscribers after restoring an older cursor.
 
 ## Windows IPC trust boundary
 

@@ -46,7 +46,7 @@ func version(q rowQuery) (int, error) {
 	var ver int
 	var tables bool
 	err := q.QueryRow(`SELECT user_version, EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table') FROM pragma_user_version`).Scan(&ver, &tables)
-	if err == nil && ver != 4 && (ver != 0 || tables) {
+	if err == nil && ver != 5 && ver != 4 && (ver != 0 || tables) {
 		return ver, fmt.Errorf("unsupported mgrd schema version %d", ver)
 	}
 	return ver, err
@@ -69,7 +69,11 @@ func openStore(path string) (*store, error) {
 	if err == nil {
 		err = transaction(db, func(tx *sql.Tx) error {
 			v, err := version(tx)
-			if err != nil || v == 4 {
+			if err != nil || v == 5 {
+				return err
+			}
+			if v == 4 {
+				_, err = tx.Exec(`ALTER TABLE subscription ADD COLUMN responsibility TEXT NOT NULL DEFAULT ''; PRAGMA user_version=5;`)
 				return err
 			}
 			_, err = tx.Exec(schema)
@@ -216,7 +220,7 @@ func (s *store) move(name, to string) error {
 				}
 				raw = string(b)
 			}
-			if _, err := tx.Exec(`INSERT INTO subscription(name,rules,cursor,instructions,pi_worker_model) SELECT ?,?,cursor,instructions,pi_worker_model FROM subscription WHERE name=?`, to, raw, name); err != nil {
+			if _, err := tx.Exec(`INSERT INTO subscription(name,rules,cursor,instructions,pi_worker_model,responsibility) SELECT ?,?,cursor,instructions,pi_worker_model,responsibility FROM subscription WHERE name=?`, to, raw, name); err != nil {
 				return err
 			}
 		}
@@ -237,14 +241,15 @@ func (s *store) move(name, to string) error {
 }
 
 type summary struct {
-	Name         string `json:"name"`
-	Cursor       int64  `json:"cursor"`
-	Backlog      int64  `json:"backlog"`
-	Instructions bool   `json:"instructions"`
+	Name           string `json:"name"`
+	Cursor         int64  `json:"cursor"`
+	Backlog        int64  `json:"backlog"`
+	Instructions   bool   `json:"instructions"`
+	Responsibility string `json:"responsibility,omitempty"`
 }
 
 func (s *store) list() ([]summary, error) {
-	rows, err := s.Query(`SELECT name,cursor,(SELECT count(*) FROM events WHERE seq>cursor),instructions<>'{}' FROM subscription ORDER BY name`)
+	rows, err := s.Query(`SELECT name,cursor,(SELECT count(*) FROM events WHERE seq>cursor),instructions<>'{}',responsibility FROM subscription ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -252,7 +257,7 @@ func (s *store) list() ([]summary, error) {
 	list := []summary{}
 	for rows.Next() {
 		var e summary
-		if err := rows.Scan(&e.Name, &e.Cursor, &e.Backlog, &e.Instructions); err != nil {
+		if err := rows.Scan(&e.Name, &e.Cursor, &e.Backlog, &e.Instructions, &e.Responsibility); err != nil {
 			return nil, err
 		}
 		list = append(list, e)
