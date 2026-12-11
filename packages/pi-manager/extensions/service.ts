@@ -16,7 +16,10 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { digest, download, DownloadUnavailable, offline, release } from "./release.ts";
+
 export type Host = {
+  download?: typeof download;
   platform: NodeJS.Platform;
   run(file: string, args: string[]): Promise<string>;
 };
@@ -118,90 +121,134 @@ export async function sourceHash(dir = source) {
   return hash.digest("hex");
 }
 
-export async function prepareService(host: Host, profile: string, running = false) {
+export async function withServiceLock<T>(
+  host: Host,
+  profile: string,
+  perform: (bin: string, timeout?: string) => Promise<T>,
+) {
   if (!["win32", "darwin", "linux"].includes(host.platform))
     throw Error("Cannot install mgrd on " + host.platform);
   const bin = join(profile, "mgrd", "bin", host.platform === "win32" ? "mgrd.exe" : "mgrd");
   await mkdir(dirname(bin), { recursive: true, mode: 0o700 });
   const lock = await buildLock(`${bin}.lock`);
-  let behind: string | undefined;
-  function prepared(behind: string | undefined) {
-    return running ? { behind } : { behind, binary: bin };
-  }
   try {
-    const exists = await stat(bin).then(
-      (file) => file.isFile(),
-      (error: unknown) => {
-        if (hasCode(error, "ENOENT")) return false;
-        throw error;
-      },
-    );
-    if (typeof lock === "string") {
-      if (!exists) throw Error(lock);
-      return prepared(lock);
-    }
-    const stamp = `${bin}.source-sha256`;
-    const previous = await readFile(stamp, "utf8").catch((error: unknown) => {
-      if (hasCode(error, "ENOENT")) return undefined;
-      throw error;
-    });
-    const current = await sourceHash();
-    if (!exists || previous !== current) {
-      const temporary = `${bin}.${randomUUID()}.tmp`;
-      const temporaryStamp = `${temporary}.sha256`;
-      const backup = `${temporary}.previous`;
-      let preserveBackup = false;
-      let usable = exists;
-      try {
-        await host.run("go", ["-C", source, "build", "-trimpath", "-o", temporary, "."]);
-        if ((await sourceHash()) !== current) throw Error("mgrd source changed during the build");
-        await writeFile(temporaryStamp, current, { flag: "wx", mode: 0o600 });
-        if (exists) await link(bin, backup);
-        await rename(temporary, bin);
-        usable = true;
-        try {
-          await rename(temporaryStamp, stamp);
-        } catch (error) {
-          if (exists) {
-            preserveBackup = true;
-            await rename(backup, bin);
-            preserveBackup = false;
-          }
-          throw error;
-        }
-      } catch (error) {
-        const reason =
-          hasCode(error, "ENOENT") &&
-          error instanceof Error &&
-          "path" in error &&
-          error.path === "go"
-            ? "Install the Go toolchain specified in go.mod."
-            : String(error);
-        if (preserveBackup)
-          throw Error(`Could not restore the previous mgrd executable; it is saved at ${backup}`, {
-            cause: error,
-          });
-        if (!usable)
-          throw Error(
-            `mgrd has not started. Install the Go toolchain specified in go.mod or place a trusted executable at ${bin}. ${reason}`,
-          );
-        behind = reason;
-      } finally {
-        await Promise.all(
-          [temporary, temporaryStamp, ...(!preserveBackup ? [backup] : [])].map((path) =>
-            rm(path, { force: true }),
-          ),
-        );
-      }
-    }
-    return prepared(behind);
+    return await perform(bin, typeof lock === "string" ? lock : undefined);
   } finally {
     if (typeof lock === "function") lock();
   }
 }
+
+export async function prepareService(host: Host, profile: string, running = false) {
+  return withServiceLock(host, profile, (bin, timeout) =>
+    prepareLocked(host, bin, running, timeout),
+  );
+}
+
+export async function prepareLocked(host: Host, bin: string, running: boolean, timeout?: string) {
+  let behind: string | undefined;
+  function prepared(behind: string | undefined) {
+    return running ? { behind } : { behind, binary: bin };
+  }
+  const exists = await stat(bin).then(
+    (file) => file.isFile(),
+    (error: unknown) => {
+      if (hasCode(error, "ENOENT")) return false;
+      throw error;
+    },
+  );
+  if (timeout) {
+    if (!exists) throw Error(timeout);
+    return prepared(timeout);
+  }
+  const stamp = `${bin}.source-sha256`;
+  const previous = await readFile(stamp, "utf8").catch((error: unknown) => {
+    if (hasCode(error, "ENOENT")) return undefined;
+    throw error;
+  });
+  const current = await sourceHash();
+  const pin = host.download ? await release(current, host.platform) : undefined;
+  const target = pin ? `${current}:${pin.sha}` : current;
+  if (pin && exists && (await digest(bin)) === pin.sha) {
+    if (previous !== target) await writeFile(stamp, target, { mode: 0o600 });
+    return prepared(undefined);
+  }
+  if (pin || !exists || previous !== current) {
+    const temporary = `${bin}.${randomUUID()}.tmp`;
+    const temporaryStamp = `${temporary}.sha256`;
+    const backup = `${temporary}.previous`;
+    let preserveBackup = false;
+    let usable = exists;
+    try {
+      if (host.download && offline())
+        throw Error("Pi is offline; reconnect before retrying mgrd setup");
+      let installed = current;
+      let unavailable = "No prebuilt mgrd matches this checkout and platform";
+      if (pin && host.download) {
+        try {
+          await host.download(pin.url, pin.sha, temporary);
+          installed = target;
+        } catch (err) {
+          if (!(err instanceof DownloadUnavailable)) throw err;
+          unavailable = err.message;
+        }
+      }
+      if (installed === current) {
+        try {
+          await host.run("go", ["-C", source, "build", "-trimpath", "-o", temporary, "."]);
+        } catch (err) {
+          if (!host.download) throw err;
+          throw Error(unavailable + "; local Go build unavailable: " + String(err));
+        }
+      }
+      if ((await sourceHash()) !== current)
+        throw Error("mgrd source changed during the build or download");
+      await writeFile(temporaryStamp, installed, { flag: "wx", mode: 0o600 });
+      if (exists) await link(bin, backup);
+      await rename(temporary, bin);
+      usable = true;
+      try {
+        await rename(temporaryStamp, stamp);
+      } catch (error) {
+        if (exists) {
+          preserveBackup = true;
+          await rename(backup, bin);
+          preserveBackup = false;
+        }
+        throw error;
+      }
+    } catch (error) {
+      const reason =
+        hasCode(error, "ENOENT") && error instanceof Error && "path" in error && error.path === "go"
+          ? "Install the Go toolchain specified in go.mod."
+          : String(error);
+      if (preserveBackup)
+        throw Error(`Could not restore the previous mgrd executable; it is saved at ${backup}`, {
+          cause: error,
+        });
+      if (!usable && host.download) throw Error(`mgrd has not started. ${reason}`);
+      if (!usable)
+        throw Error(
+          `mgrd has not started. Install the Go toolchain specified in go.mod or place a trusted executable at ${bin}. ${reason}`,
+        );
+      behind =
+        host.platform === "win32" &&
+        ["EPERM", "EBUSY", "EACCES"].some((code) => hasCode(error, code))
+          ? `Windows could not replace ${bin}. Stop this profile's enabled bridge services, run mgrd service disable daemon, retry setup, then re-enable those bridges. ${reason}`
+          : reason;
+    } finally {
+      await Promise.all(
+        [temporary, temporaryStamp, ...(!preserveBackup ? [backup] : [])].map((path) =>
+          rm(path, { force: true }),
+        ),
+      );
+    }
+  }
+  return prepared(behind);
+}
 export function systemHost(): Host {
   return {
     platform: process.platform,
+    download,
     async run(file, args) {
       return (
         await promisify(execFile)(file, args, {

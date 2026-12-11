@@ -23,7 +23,7 @@ import {
 } from "./rex.ts";
 import { http, publish, refused, retryMs, type Report } from "@geminixiang/pi-eventloop/mgrd";
 import { profileDir } from "@geminixiang/pi-eventloop/ipc";
-import { prepareService, systemHost, type Host } from "./service.ts";
+import { prepareLocked, withServiceLock, systemHost, type Host } from "./service.ts";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   listing,
@@ -376,28 +376,31 @@ export default function (pi: ExtensionAPI, host: Host = systemHost()) {
   let warnedBehind = false;
 
   async function running(ctx: ExtensionContext) {
-    const online = (await probe()) !== "refused";
-    const { binary, behind } = await prepareService(host, profileDir(), online);
-    if (behind && !warnedBehind) {
-      ctx.ui.notify(
-        `mgrd is behind its source code. ${behind} Run /manager on again to retry.`,
-        "warning",
-      );
-    }
-    warnedBehind = behind !== undefined;
-    if (!binary) return;
-    if (behind) {
-      const help = await host.run(binary, ["help"]).catch(() => "");
-      if (!/^\s+service\s/m.test(help)) {
-        throw new Error(
-          "No mgrd daemon is running and the installed executable does not support `service`. Restore the Go toolchain, then retry to rebuild mgrd",
+    await withServiceLock(host, profileDir(), async (bin, timeout) => {
+      const online = (await probe()) !== "refused";
+      const { binary, behind } = await prepareLocked(host, bin, online, timeout);
+      if (behind && !warnedBehind) {
+        ctx.ui.notify(
+          `mgrd is behind its source code. ${behind} Run /manager on again to retry.`,
+          "warning",
         );
       }
-    }
-    ctx.ui.notify("mgrd is not running. Enabling its login service.", "info");
-    const output = (await host.run(binary, ["service", "enable", "daemon"])).trim();
-    if (output) ctx.ui.notify(output, "info");
-    if (!(await settled())) throw new Error("mgrd did not answer after enabling its login service");
+      warnedBehind = behind !== undefined;
+      if (!binary) return;
+      if (behind) {
+        const help = await host.run(binary, ["help"]).catch(() => "");
+        if (!/^\s+service\s/m.test(help)) {
+          throw new Error(
+            "No mgrd daemon is running and the installed executable does not support `service`. Restore the Go toolchain, then retry to rebuild mgrd",
+          );
+        }
+      }
+      ctx.ui.notify("mgrd is not running. Enabling its login service.", "info");
+      const output = (await host.run(binary, ["service", "enable", "daemon"])).trim();
+      if (output) ctx.ui.notify(output, "info");
+      if (!(await settled()))
+        throw new Error("mgrd did not answer after enabling its login service");
+    });
   }
 
   async function prepare(owner: string, ctx: ExtensionContext) {

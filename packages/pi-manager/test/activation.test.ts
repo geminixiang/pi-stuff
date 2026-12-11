@@ -824,12 +824,10 @@ test("when mgrd refuses the connection, /manager on says what it installs, start
 });
 
 test(
-  "concurrent panes delegate daemon enable and prepare both subscriptions",
+  "concurrent panes enable the daemon once and prepare both subscriptions",
   { timeout: 10000 },
   async (t) => {
     await mgrdDown(t);
-    const both = Promise.withResolvers<void>();
-    let started: Promise<void> | undefined;
     const calls: string[][] = [];
     const supervisor: Host = {
       ...host,
@@ -837,9 +835,7 @@ test(
         if (file === "go") return host.run(file, args);
         assert.deepEqual(args, ["service", "enable", "daemon"]);
         calls.push([file, ...args]);
-        if (calls.length === 2) both.resolve();
-        await both.promise;
-        await (started ??= listen());
+        await listen();
         return "Enabled the daemon. Health check passed.";
       },
     };
@@ -847,8 +843,7 @@ test(
     const apps = names.map(() => harness(undefined, undefined, (pi) => activate(pi, supervisor)));
     await Promise.all(apps.map((app) => app.start([])));
     await Promise.all(apps.map((app, i) => app.run("on " + names[i])));
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls[0], calls[1]);
+    assert.equal(calls.length, 1);
     for (const [i, app] of apps.entries()) {
       assert.deepEqual(store.rules(names[i]), ownRule(names[i]));
       assert.ok(!app.messages.some((m) => m.startsWith("pi-manager:")));
