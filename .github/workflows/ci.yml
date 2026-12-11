@@ -27,7 +27,7 @@ jobs:
           CGO_ENABLED: "0"
         shell: bash
         run: |
-          go test ./...
+          node ../../../scripts/check-mgrd.ts
           go build -o "$RUNNER_TEMP/mgrd.exe" .
           node ../contract/run.ts "$RUNNER_TEMP/mgrd.exe" contract
           node ../contract/ipc.ts "$RUNNER_TEMP/mgrd.exe"

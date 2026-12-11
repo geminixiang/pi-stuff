@@ -54,7 +54,7 @@ npm run verify
 npm run pack:check
 ```
 
-Run a command for one package with npm's workspace flag:
+`npm run verify` includes mgrd. It requires the Go toolchain selected by [go.mod](packages/mgrd/go/go.mod), a C compiler for the race detector on Linux and macOS, and access to the Go vulnerability database. To work on a single package without Go, run its scripts with npm's workspace flag:
 
 ```sh
 npm test --workspace @geminixiang/pi-diff
