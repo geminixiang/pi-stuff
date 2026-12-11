@@ -407,7 +407,7 @@ test("manager mode is off by default, changes in place, and follows the session 
   assert.equal(app.entries().length, 1);
   assert.deepEqual(app.roles, [undefined, "manager", "manager"]);
   assert.deepEqual(app.names, [undefined, "alpha", "alpha"]);
-  assert.deepEqual(app.tools, []);
+  assert.deepEqual(app.tools, ["manager_list", "manager_send"]);
   const resumed = harness();
   await resumed.start(app.entries());
   await resumed.run("");
@@ -796,7 +796,46 @@ const ownRule = (owner: string) => [
       ],
     },
   },
+  { level: "urgent", filter: { exact: { source: "manager", owner } } },
 ];
+
+test("local managers list responsibilities and deliver without typing, including to self", async () => {
+  const app = harness();
+  await app.start();
+  await app.run("on messaging-fixture");
+  await app.run("responsibility Coordinate test releases");
+  const listed = (await app.tool("manager_list", {})) as {
+    details: Array<{ name: string; responsibility: string; panes: number | null }>;
+  };
+  assert.deepEqual(
+    listed.details.find((s) => s.name === "messaging-fixture"),
+    { name: "messaging-fixture", responsibility: "Coordinate test releases", panes: 0 },
+  );
+  await assert.rejects(
+    app.tool("manager_send", { to: "absent-fixture", message: "hello" }),
+    /on this host; cross-host delivery is not supported/,
+  );
+  const sent = (await app.tool("manager_send", { to: "messaging-fixture", message: "hello" })) as {
+    details: unknown;
+  };
+  assert.deepEqual(sent.details, { status: "delivered", to: "messaging-fixture" });
+  const row = db
+    .prepare("SELECT event FROM events WHERE json_extract(event,'$.subject')=?")
+    .get("manager/messaging-fixture");
+  const event = JSON.parse(String(row?.event));
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(event).filter(([key]) => key !== "id" && key !== "time")),
+    {
+      specversion: "1.0",
+      source: "manager",
+      type: "manager.message",
+      owner: "messaging-fixture",
+      subject: "manager/messaging-fixture",
+      data: { content: "hello" },
+    },
+  );
+  await app.run("off");
+});
 
 function fresh(t: { after: (fn: () => void) => void }) {
   commands.length = 0;

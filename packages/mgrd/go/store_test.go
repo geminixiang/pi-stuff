@@ -41,6 +41,38 @@ func TestRefuseBeforeChangingJournal(t *testing.T) {
 		db.Close()
 	}
 }
+func TestUpgradeSubscriptionResponsibility(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v4 := strings.Replace(strings.Replace(schema, ",\n    responsibility TEXT NOT NULL DEFAULT ''", "", 1), "user_version = 5", "user_version = 4", 1)
+	if _, err = old.Exec(v4 + `INSERT INTO subscription(name,rules,cursor,pi_worker_model) VALUES('release','[]',8,'test/model');`); err != nil {
+		t.Fatal(err)
+	}
+	if err = old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	v, err := version(s.DB)
+	if err != nil || v != 5 {
+		t.Fatalf("version %d: %v", v, err)
+	}
+	rows, err := s.list()
+	if err != nil || len(rows) != 1 || rows[0].Name != "release" || rows[0].Cursor != 8 || rows[0].Responsibility != "" {
+		t.Fatalf("migrated subscriptions: %+v, %v", rows, err)
+	}
+	var model string
+	if err = s.QueryRow(`SELECT pi_worker_model FROM subscription WHERE name='release'`).Scan(&model); err != nil || model != "test/model" {
+		t.Fatalf("migrated worker model %q: %v", model, err)
+	}
+}
+
 func TestAckRollsBackOnMetricFailure(t *testing.T) {
 	s := testStore(t)
 	_, err := s.Exec(`INSERT INTO events(event,received_at) VALUES('{"specversion":"1.0","id":"1","source":"test","type":"test"}',0);INSERT INTO subscription(name,rules,cursor) VALUES('one','[]',0);INSERT INTO classified VALUES('one',1,'low',0);CREATE TRIGGER reject BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT,'test'); END;`)
