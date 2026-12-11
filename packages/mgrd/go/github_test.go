@@ -28,7 +28,7 @@ func TestGhGet(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-			res, err := ghGetWithTimeout("/user", "", tc.timeout)
+			res, err := ghGetWithTimeout(t.Context(), "/user", "", tc.timeout)
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) || (tc.omit != "" && strings.Contains(err.Error(), tc.omit)) {
 					t.Fatalf("unexpected failure: %v", err)

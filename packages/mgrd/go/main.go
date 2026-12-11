@@ -94,6 +94,7 @@ func watch(ctx context.Context, path, original string, interval time.Duration, s
 				continue
 			}
 			if sum != original {
+				log.Print("installed executable changed; stopping for restart")
 				stop()
 				return
 			}
@@ -145,15 +146,44 @@ func run(args []string) error {
 	if len(args) >= 2 && args[0] == "mail-bridge" {
 		return configureMail(args[1:])
 	}
-	if len(args) == 1 && (args[0] == "beeper-bridge" || args[0] == "github-bridge" || args[0] == "mail-bridge") {
-		return runBridge(args[0])
+	if label {
+		dir, err := instanceDir(true)
+		if err != nil {
+			return err
+		}
+		fmt.Println(serviceName(dir))
+		return nil
 	}
-	if !(len(args) == 1 && args[0] == "serve") && !contract && !label {
+	isBridge := len(args) == 1 && (args[0] == "beeper-bridge" || args[0] == "github-bridge" || args[0] == "mail-bridge")
+	if !(len(args) == 1 && args[0] == "serve") && !contract && !isBridge {
 		return errors.New("usage: mgrd serve | beeper-bridge | github-bridge | mail-bridge | service-name | get PATH | contract STATE_DIR")
+	}
+	installed, err := exec.LookPath(os.Args[0])
+	if err != nil {
+		return err
+	}
+	installed, err = filepath.Abs(installed)
+	if err != nil {
+		return err
+	}
+	running, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	sum, err := digest(running)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go watch(ctx, installed, sum, 10*time.Second, cancel)
+	if isBridge {
+		return runBridge(ctx, args[0])
 	}
 	var dir string
 	var listener net.Listener
-	var err error
 	if contract {
 		dir, err = filepath.Abs(args[1])
 		if err != nil {
@@ -171,10 +201,6 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		if label {
-			fmt.Println(serviceName(dir))
-			return nil
-		}
 		profile := dir
 		dir = filepath.Join(profile, "mgrd")
 		var lease *os.File
@@ -186,32 +212,11 @@ func run(args []string) error {
 		defer lease.Close()
 	}
 	defer listener.Close()
-	installed, err := exec.LookPath(os.Args[0])
-	if err != nil {
-		return err
-	}
-	installed, err = filepath.Abs(installed)
-	if err != nil {
-		return err
-	}
-	running, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	sum, err := digest(running)
-	if err != nil {
-		return err
-	}
 	s, err := openStore(filepath.Join(dir, "state.db"))
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go watch(ctx, installed, sum, 10*time.Second, cancel)
 	if contract {
 		fmt.Printf("http://%s\n", listener.Addr())
 	}

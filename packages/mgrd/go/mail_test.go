@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -31,37 +32,7 @@ func fakeMail(t *testing.T, steps ...mailWireStep) net.Conn {
 	done := make(chan error, 1)
 	go func() {
 		defer server.Close()
-		fail := func(format string, args ...any) { done <- fmt.Errorf(format, args...) }
-		if _, err := fmt.Fprint(server, "* OK [CAPABILITY IMAP4rev1 IDLE] mail fixture\r\n"); err != nil {
-			done <- err
-			return
-		}
-		in := bufio.NewReader(server)
-		var idleTag string
-		for _, step := range steps {
-			line, err := in.ReadString('\n')
-			if err != nil {
-				done <- err
-				return
-			}
-			line = strings.TrimSpace(line)
-			tag, cmd, _ := strings.Cut(line, " ")
-			if step.command == "DONE" {
-				cmd, tag = line, idleTag
-			}
-			if step.command == "IDLE" {
-				idleTag = tag
-			}
-			if !strings.EqualFold(cmd, step.command) {
-				fail("IMAP command %q, want %q", cmd, step.command)
-				return
-			}
-			if _, err := fmt.Fprint(server, strings.ReplaceAll(step.response, "{tag}", tag)); err != nil {
-				done <- err
-				return
-			}
-		}
-		done <- nil
+		done <- serveMailSteps(server, steps)
 	}()
 	t.Cleanup(func() {
 		client.Close()
@@ -70,6 +41,35 @@ func fakeMail(t *testing.T, steps ...mailWireStep) net.Conn {
 		}
 	})
 	return client
+}
+
+func serveMailSteps(server net.Conn, steps []mailWireStep) error {
+	if _, err := fmt.Fprint(server, "* OK [CAPABILITY IMAP4rev1 IDLE] mail fixture\r\n"); err != nil {
+		return err
+	}
+	in := bufio.NewReader(server)
+	var idleTag string
+	for _, step := range steps {
+		line, err := in.ReadString('\n')
+		if err != nil {
+			return err
+		}
+		line = strings.TrimSpace(line)
+		tag, cmd, _ := strings.Cut(line, " ")
+		if step.command == "DONE" {
+			cmd, tag = line, idleTag
+		}
+		if step.command == "IDLE" {
+			idleTag = tag
+		}
+		if !strings.EqualFold(cmd, step.command) {
+			return fmt.Errorf("IMAP command %q, want %q", cmd, step.command)
+		}
+		if _, err := fmt.Fprint(server, strings.ReplaceAll(step.response, "{tag}", tag)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func examineMail(validity, next int) mailWireStep {
@@ -162,7 +162,7 @@ func TestMailUIDCheckpointAndBoundedPeek(t *testing.T) {
 			t.Fatal(err)
 		}
 		announced := true
-		return m.sync(c, &announced, true)
+		return m.sync(t.Context(), c, &announced, true)
 	}
 	cursor := func(want string) {
 		t.Helper()
@@ -213,6 +213,42 @@ func TestMailUIDCheckpointAndBoundedPeek(t *testing.T) {
 	}
 }
 
+func TestMailCancellationBeforeIngressReply(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	defer close(release)
+	m := mailTestBridge(t, func(w http.ResponseWriter, e object) {
+		if e["type"] != "com.mail.message" {
+			t.Errorf("unexpected event: %v", e)
+		}
+		cancel()
+		select {
+		case <-release:
+		case <-time.After(3 * time.Second):
+			t.Error("delivery did not stop on cancellation")
+		}
+	})
+	key := "checkpoint-" + m.account.Registration
+	const before = `{"Validity":7,"UID":9}`
+	if err := m.write(key, before); err != nil {
+		t.Fatal(err)
+	}
+	steps := []mailWireStep{{`LOGIN "work@example.invalid" "fixture"`, "{tag} OK [CAPABILITY IMAP4rev1 IDLE] login\r\n"}, examineMail(7, 11), searchMail(10, 10, "10")}
+	c := imapclient.New(fakeMail(t, append(steps, fetchMail(10)...)...), nil)
+	defer c.Close()
+	if err := c.Login(m.account.Address, "fixture").Wait(); err != nil {
+		t.Fatal(err)
+	}
+	announced := true
+	if err := m.sync(ctx, c, &announced, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled POST, got %v", err)
+	}
+	if raw, err := m.read(key); err != nil || raw != before {
+		t.Fatalf("checkpoint advanced without a reply: %q, %v", raw, err)
+	}
+}
+
 func TestMailIdleBoundaryAndIndependentAccountFailure(t *testing.T) {
 	messages := make(chan object, 2)
 	m := mailTestBridge(t, func(w http.ResponseWriter, e object) {
@@ -236,8 +272,8 @@ func TestMailIdleBoundaryAndIndependentAccountFailure(t *testing.T) {
 	steps = append(steps, mailWireStep{"IDLE", "+ idling\r\n"})
 	primary := fakeMail(t, steps...)
 	result := make(chan error, 1)
-	go func() { _, err := m.session(primary, "fixture"); result <- err }()
-	slow, err := other.session(rejected, "fixture")
+	go func() { _, err := m.session(t.Context(), primary, "fixture"); result <- err }()
+	slow, err := other.session(t.Context(), rejected, "fixture")
 	if !slow || err == nil {
 		t.Fatalf("rejected account did not request slow retry: %v, %v", slow, err)
 	}
@@ -281,7 +317,7 @@ func TestMailUnusableHeadersDoNotBlockLaterUIDs(t *testing.T) {
 				t.Fatal(err)
 			}
 			announced := true
-			if err := m.sync(c, &announced, true); err != nil {
+			if err := m.sync(t.Context(), c, &announced, true); err != nil {
 				t.Fatal(err)
 			}
 			if len(events) != 2 {
@@ -365,7 +401,7 @@ func TestMailRemoveAndReaddStartsNewVisibleBaseline(t *testing.T) {
 			t.Fatal(err)
 		}
 		announced := true
-		if err := m.sync(c, &announced, true); err != nil {
+		if err := m.sync(t.Context(), c, &announced, true); err != nil {
 			t.Fatal(err)
 		}
 	}

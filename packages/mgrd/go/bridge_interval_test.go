@@ -48,7 +48,7 @@ func TestGitHubPollInterval(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := config.gitHubDelay(b, tc.minimum, g.announce); got != tc.want {
+			if got := config.gitHubDelay(b, tc.minimum, func(note string) error { return g.announce(t.Context(), note) }); got != tc.want {
 				t.Fatalf("delay = %s; want %s", got, tc.want)
 			}
 		})

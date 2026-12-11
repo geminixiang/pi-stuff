@@ -205,19 +205,19 @@ func readFrames(ctx context.Context, ws *websocket.Conn, frames chan<- beeperFra
 		}
 	}
 }
-func runBeeper(b bridge) error {
+func runBeeper(parent context.Context, b bridge) error {
 	p := beeper{bridge: b, upstream: &http.Client{Timeout: 10 * time.Second}, started: time.Now(), chats: map[string]object{}, self: map[string]bool{}}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	raw, err := exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-a", os.Getenv("USER"), "-s", "beeper-desktop-api", "-w").Output()
 	cancel()
 	if err != nil {
 		return errors.New("Beeper Desktop API token is missing from the login keychain")
 	}
 	p.token = strings.TrimSpace(string(raw))
-	if err = p.accounts(context.Background()); err != nil {
+	if err = p.accounts(parent); err != nil {
 		return err
 	}
-	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel = context.WithTimeout(parent, 10*time.Second)
 	ws, _, err := websocket.Dial(ctx, strings.Replace(beeperOrigin, "http:", "ws:", 1)+"/v1/ws", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": []string{"Bearer " + p.token}}})
 	cancel()
 	if err != nil {
@@ -225,7 +225,7 @@ func runBeeper(b bridge) error {
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(-1)
-	ctx, fail := context.WithCancelCause(context.Background())
+	ctx, fail := context.WithCancelCause(parent)
 	defer fail(nil)
 	frames := make(chan beeperFrame)
 	jobs := make(chan beeperFrame)
