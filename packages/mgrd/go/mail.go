@@ -105,7 +105,10 @@ func (m *mailBridge) failure(ctx context.Context, reason error) error {
 		}
 		m.connectedID = stamp
 	}
-	return m.status(ctx, "failed", m.connectedID, object{"reason": reason.Error(), "note": "This account will retry independently and resume from its checkpoint."})
+	if err := m.status(ctx, "failed", m.connectedID, object{"reason": reason.Error(), "note": "This account will retry independently and resume from its checkpoint."}); err != nil {
+		return err
+	}
+	return m.write("failed-"+m.account.Registration, m.connectedID)
 }
 
 func (m *mailBridge) connect(ctx context.Context, password string) (bool, error) {
