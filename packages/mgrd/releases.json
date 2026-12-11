@@ -1,14 +1,14 @@
 {
-  "40205c82e8ec19076767e31356602bd7bc912cdb50df5208c37d91336da15886": {
-    "tag": "mgrd-40205c82e8ec-48760309403.1",
-    "commit": "a9ead47d1aab0bef6c123301dd521c0303c94709",
+  "566803f08326140c009447e30c043e8ea4072455ad8caa52a6efa02cf4bcc98f": {
+    "tag": "mgrd-566803f08326-48771798194.1",
+    "commit": "3bceb341d5868b1d872e0cb441d50721430ebb6b",
     "go": "go1.27.5",
     "sha256": {
-      "mgrd-darwin-amd64": "507c34ac44c83d82600a89f249616df416fc5a98d77addf0f25be835baf9d7de",
-      "mgrd-darwin-arm64": "0a432811aa54efa3818f7865771e9aa8b1a232fa848e465d9a6c39bfe917c7fc",
-      "mgrd-linux-amd64": "b7bb18a1003260c10ebe42cd8237ca6f6116d29a107e27f21414c16a15e91d20",
-      "mgrd-linux-arm64": "64cb33149d3d8989febda776f315a335d47dd592cfbd363e2d90b341d3be038d",
-      "mgrd-windows-amd64.exe": "c8e43c79c169af6e558d257724a713f2276ba7e646f3de35472cd51810007318"
+      "mgrd-darwin-amd64": "73f86c806b5fb729c8ab830d6e4c43b403ec3adf8add40a1c7d33a8959829ade",
+      "mgrd-darwin-arm64": "d2db73d629ca2caec3c860e6433550fd28ecedf75e661f4fc5e205d76b6b90da",
+      "mgrd-linux-amd64": "22eda7802b8e6bf97eb07401c9c075d91d2ef1f299123ea9906a3999d440cfac",
+      "mgrd-linux-arm64": "4005c3785bfe423dffe68d6172fda76e905f5cb18f34e21f1a767fb9a2770e97",
+      "mgrd-windows-amd64.exe": "22cd18f8d17b3ce9c856ef69c3027cb0f4fb5529efde5fa411645ddbf8943fce"
     }
   }
 }
