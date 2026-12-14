@@ -1,0 +1,25 @@
+{
+  "name": "@geminixiang/pi-zh-tw-reply",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ask Pi to restate final replies in Taiwan Traditional Chinese",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/geminixiang/pi-stuff.git",
+    "directory": "packages/pi-zh-tw-reply"
+  },
+  "files": [
+    "extensions",
+    "README.md"
+  ],
+  "type": "module",
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ]
+  }
+}
