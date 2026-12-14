@@ -270,6 +270,7 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
     context: unknown,
   ) => Promise<unknown>;
   const executors = new Map<string, Execute>();
+  let activeTools = ["bash"];
   const roles: unknown[] = [];
   const names: unknown[] = [];
   const messages: string[] = [];
@@ -329,8 +330,10 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
         if (appendError) throw appendError;
         entries.push({ type: "custom", customType, data });
       },
-      getActiveTools: () => [],
-      setActiveTools: () => {},
+      getActiveTools: () => activeTools,
+      setActiveTools: (names: string[]) => {
+        activeTools = names;
+      },
     } as unknown as ExtensionAPI,
     host,
   );
@@ -346,6 +349,7 @@ function harness(sessionFile?: string, appendError?: Error, extension: typeof ac
     roles,
     names,
     tools,
+    activeTools: () => activeTools,
     messages,
     statuses,
     terminalTitles,
@@ -402,21 +406,30 @@ test("manager mode is off by default, changes in place, and follows the session 
   await assert.rejects(app.run("on"), /Use \/manager \[on <name>/);
   assert.deepEqual(app.entries(), []);
   assert.deepEqual(app.roles, [undefined]);
+  assert.deepEqual(app.tools, []);
+  assert.deepEqual(app.activeTools(), ["bash"]);
   await app.run("on alpha");
   await app.run("on");
   assert.equal(app.entries().length, 1);
   assert.deepEqual(app.roles, [undefined, "manager", "manager"]);
   assert.deepEqual(app.names, [undefined, "alpha", "alpha"]);
   assert.deepEqual(app.tools, ["manager_list", "manager_send"]);
+  assert.deepEqual(app.activeTools(), ["bash", "manager_list", "manager_send"]);
   const resumed = harness();
   await resumed.start(app.entries());
   await resumed.run("");
   assert.match(resumed.messages.at(-1)!, /Manager is on/);
   await resumed.run("off");
   assert.deepEqual(resumed.roles, ["manager", undefined]);
-  await app.start(resumed.entries());
+  assert.deepEqual(resumed.activeTools(), ["bash"]);
+  const disabled = resumed.entries();
+  await resumed.stop({ reason: "new" });
+  await resumed.start([], { reason: "new" });
+  assert.deepEqual(resumed.activeTools(), ["bash"]);
+  await app.start(disabled);
   await app.run("");
   assert.match(app.messages.at(-1)!, /Manager is off/);
+  assert.deepEqual(app.activeTools(), ["bash"]);
   await app.start([]);
   assert.deepEqual(app.entries(), []);
   assert.equal(app.roles.at(-1), undefined);
