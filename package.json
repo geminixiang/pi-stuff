@@ -23,8 +23,8 @@
     "test": "npm test --workspaces --if-present",
     "lint": "oxlint .",
     "lint:fix": "oxlint . --fix",
-    "fmt": "oxfmt package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{mgrd,pi-context,pi-eventloop,pi-gpt-image,pi-manager,pi-tasks}/**/*.{ts,json,md}' 'packages/pi-packyapi/**/*.{ts,js,json,md}' 'evals/manager-replay/*.{ts,json,md}'",
-    "fmt:check": "oxfmt --check package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{mgrd,pi-context,pi-eventloop,pi-gpt-image,pi-manager,pi-tasks}/**/*.{ts,json,md}' 'packages/pi-packyapi/**/*.{ts,js,json,md}' 'evals/manager-replay/*.{ts,json,md}'",
+    "fmt": "oxfmt package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{mgrd,pi-context,pi-eventloop,pi-gpt-image,pi-manager,pi-tasks,pi-zh-tw-reply}/**/*.{ts,json,md}' 'packages/pi-packyapi/**/*.{ts,js,json,md}' 'evals/manager-replay/*.{ts,json,md}'",
+    "fmt:check": "oxfmt --check package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{mgrd,pi-context,pi-eventloop,pi-gpt-image,pi-manager,pi-tasks,pi-zh-tw-reply}/**/*.{ts,json,md}' 'packages/pi-packyapi/**/*.{ts,js,json,md}' 'evals/manager-replay/*.{ts,json,md}'",
     "eval:extensions": "node --test evals/extensions/harness/*.test.ts && node --import tsx --test evals/manager-replay/*.test.ts && node evals/extensions/run.ts --mode deterministic",
     "eval:extensions:live": "node evals/extensions/run.ts --mode live",
     "eval:baseline": "node evals/extensions/baseline.ts",
@@ -52,7 +52,8 @@
       "./packages/pi-manager/extensions/mgrd.ts",
       "./packages/pi-packyapi/extensions/index.ts",
       "./packages/pi-simplify/index.ts",
-      "./packages/pi-tasks/extensions/index.ts"
+      "./packages/pi-tasks/extensions/index.ts",
+      "./packages/pi-zh-tw-reply/extensions/index.ts"
     ],
     "skills": [
       "./skills",
