@@ -42,14 +42,26 @@ function prose(value: string) {
     i = close;
   }
   parts.push(text.slice(start));
-  return parts.join(" ").replace(/(?:https?:\/\/|www\.)[^\s<>`\p{Script=Han}，。；！？]+/giu, " ");
+  return parts.join(" ");
 }
+
+const englishThreshold = 0.5;
+const urls = /(?:https?:\/\/|www\.)[^\s<>`\p{Script=Han}，。；！？]+/giu;
 
 export function needsRewrite(text: string) {
   const clean = prose(text);
-  return (
-    simplified.test(clean) || (/\p{Script=Latin}/u.test(clean) && !/\p{Script=Han}/u.test(clean))
-  );
+  if (simplified.test(clean.replace(urls, " "))) return true;
+  const unquoted = clean
+    .replace(/^[\t ]*>.*$/gm, " ")
+    .replace(/!?\[[^\]\n]*\]\([^\n)]*\)/g, " ")
+    .replace(urls, " ")
+    .replace(/"(?:[^"\\\n]|\\.)*"|「[^」\n]*」|『[^』\n]*』/g, (quote) =>
+      /\p{Script=Han}/u.test(quote) ? " " : quote,
+    );
+  const han = unquoted.match(/\p{Script=Han}/gu)?.length ?? 0;
+  const words = unquoted.match(/\p{Script=Latin}+(?:['’]\p{Script=Latin}+)*/gu)?.length ?? 0;
+  const total = words + han;
+  return total > 0 && words / total > englishThreshold;
 }
 
 export default function (pi: ExtensionAPI) {
