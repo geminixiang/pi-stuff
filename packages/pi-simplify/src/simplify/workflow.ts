@@ -141,7 +141,7 @@ function registerSimplifyCandidatesTool(
         }),
         benefit: Type.String({
           description:
-            "The concrete advantage after applying the fix (e.g. single source of truth, -14 lines, one query instead of N, covered by existing tests).",
+            "The concrete advantage after applying the fix (e.g. single source of truth, one query instead of N, covered by existing tests).",
           minLength: 1,
         }),
         action: actionSchema,
@@ -308,11 +308,10 @@ ${selected
 For each item:
 1. Read the file to find the exact location
 2. Apply only the specified change (not surrounding code unless instructed)
-3. For refactor/inline/parallelize: preserve behavior; if the change has visible side effects, stop and report
-4. If the change affects other code, stop and report the issue
+3. Preserve behavior. Skip and explain any change with ambiguous scope or unintended effects.
 
 After applying all changes:
-- Run \`npm test\` or equivalent; if there are no tests, verify the files parse/type-check
+- Run the relevant project tests; if none exist, verify the changed files parse or type-check
 - Report what changed, test results, and any items skipped with reasons`;
 
   ctx.ui.notify(
