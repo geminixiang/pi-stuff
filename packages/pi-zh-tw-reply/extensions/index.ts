@@ -49,15 +49,14 @@ const englishThreshold = 0.5;
 const urls = /(?:https?:\/\/|www\.)[^\s<>`\p{Script=Han}，。；！？]+/giu;
 
 export function needsRewrite(text: string) {
-  const clean = prose(text);
-  if (simplified.test(clean.replace(urls, " "))) return true;
-  const unquoted = clean
+  const unquoted = prose(text)
     .replace(/^[\t ]*>.*$/gm, " ")
     .replace(/!?\[[^\]\n]*\]\([^\n)]*\)/g, " ")
     .replace(urls, " ")
     .replace(/"(?:[^"\\\n]|\\.)*"|「[^」\n]*」|『[^』\n]*』/g, (quote) =>
       /\p{Script=Han}/u.test(quote) ? " " : quote,
     );
+  if (simplified.test(unquoted)) return true;
   const han = unquoted.match(/\p{Script=Han}/gu)?.length ?? 0;
   const words = unquoted.match(/\p{Script=Latin}+(?:['’]\p{Script=Latin}+)*/gu)?.length ?? 0;
   const total = words + han;

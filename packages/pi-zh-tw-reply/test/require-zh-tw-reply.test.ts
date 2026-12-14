@@ -38,7 +38,8 @@ test("counts prose rather than quotations and Markdown links", () => {
     "[English text only](https://example.test)",
   ])
     assert.equal(needsRewrite(reply), false, reply);
-  assert.equal(needsRewrite("這是引用的原文：「这个软件已经更新」。"), true);
+  assert.equal(needsRewrite("這是引用的原文：「简体原文」。\n> 这个软件已经更新。"), false);
+  assert.equal(needsRewrite("这个软件已经更新。"), true);
 });
 
 test("requests one visible continuation and fails open", () => {
