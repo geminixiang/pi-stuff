@@ -10,7 +10,11 @@ Match the user's language for all candidate fields; if the user's request is in 
 
 ### A. Reuse (Confirm Before Replacing)
 
-Apply the shared Reuse principle. Search utility directories, shared modules and nearby files before flagging duplicate or inline logic, and cite the exact replacement API.
+Before flagging, **search the codebase** (utility directories, shared modules, files adjacent to the change) for existing helpers. Quote the existing symbol you'd use.
+
+- **Duplicates an existing function**: a newly written helper does what an existing one already does
+- **Inline logic that has a utility**: hand-rolled string manipulation, manual path handling, custom env checks, ad-hoc type guards
+- **Reinvented framework primitive**: re-implementing something the language/stdlib/framework already provides
 
 ### B. Quality
 
@@ -24,16 +28,23 @@ Apply the shared Reuse principle. Search utility directories, shared modules and
 - Old logic left in comments, disabled features, uncustomized templates
 
 #### B4. Over-engineering / Thin Wrappers (Confirm)
-Apply the shared YAGNI principle. Call the underlying API directly when there is no independent responsibility. Keep wrappers that enforce validation or policy, handle errors, centralize logging, protect a public or domain boundary, or isolate an unstable dependency.
+- Abstractions created "for future use" but unused, single-call-site helpers that should be inlined, useless indirection
+- Thin wrappers that only rename another function or constructor without adding validation, policy, error handling, logging, or a stable public boundary
+- Platform-specific wrapper modules that merely re-export generic session/config helpers under different names
+- Method wrappers on classes that only delegate to a free function already available to callers
+- Test-only exported helpers that can use the real internal/public helper directly instead
+- Small formatting/command helpers whose name repeats a one-line call and have only one call site
+
+**Thin-wrapper discipline:** prefer deleting the wrapper and calling the underlying primitive directly when the wrapper has no independent semantic responsibility. Keep the wrapper if it protects a public API, documents a domain boundary, centralizes cross-cutting behavior, or isolates an unstable dependency.
 
 #### B5. Hacky Patterns (Confirm)
 - **Redundant state**: state that duplicates other state, cached values that could be derived, observers that could be direct calls
 - **Parameter sprawl**: piling new parameters onto a function instead of restructuring
-- **Copy-paste with variation**: apply the shared Design and Maintenance principles when similar blocks must change together
+- **Copy-paste with variation**: near-duplicate blocks that should share an abstraction
 - **Leaky abstractions**: exposing internals or breaking existing boundaries
 - **Stringly-typed code**: raw strings where an existing constant/enum/union exists
 - **Unnecessary wrapper elements**: JSX/DOM wrappers that add no layout value
-- **Nested conditionals**: apply the shared Design principle to ternary chains or deeply nested branches; consider early returns or a lookup table
+- **Nested conditionals**: ternary chains or if/else nested 3+ levels deep — flatten with early returns or a lookup table
 - **Useless comments**: comments restating WHAT the code does, narrating the change, or referencing the task/caller — keep only non-obvious WHY
 
 ### C. Efficiency (Confirm)
