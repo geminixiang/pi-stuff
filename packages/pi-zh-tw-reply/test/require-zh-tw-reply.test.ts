@@ -23,6 +23,25 @@ test("checks prose, not code or URLs", () => {
     assert.equal(needsRewrite(text), false, text);
 });
 
+test("counts prose rather than quotations and Markdown links", () => {
+  for (const reply of [
+    'Enable the "測試環境連線服務" feature.',
+    "The update is ready.\n  > 這是一段被引用的中文通知，不是回覆正文。",
+    "Check 「環境連線狀態」 and 『服務可用性摘要』 before release.",
+    "Update ready. [驗收紀錄](https://example.test/check)",
+  ])
+    assert.equal(needsRewrite(reply), true, reply);
+  for (const reply of [
+    "已完成檔案更新。API、CLI 與 SDK 均可使用。",
+    "好 done",
+    "> 這是一段引用。\n「測試結果」『成功』",
+    "[English text only](https://example.test)",
+  ])
+    assert.equal(needsRewrite(reply), false, reply);
+  assert.equal(needsRewrite("這是引用的原文：「简体原文」。\n> 这个软件已经更新。"), false);
+  assert.equal(needsRewrite("这个软件已经更新。"), true);
+});
+
 test("requests one visible continuation and fails open", () => {
   const handlers = new Map();
   activate({ on: (name: string, handler: unknown) => handlers.set(name, handler) } as never);
