@@ -1,6 +1,6 @@
 export const PROJECT_PRINCIPLES = `## Project principles
 
-Use existing categories. For each candidate, cite the code, explain a concrete consequence and suggest the smallest fix for its cause. A rule violation alone is not a finding.
+Use existing categories and enum values as written. Match the user's language in free-text findings. Cite the code, explain a concrete consequence and propose the smallest behavior-preserving fix for its cause. A rule violation or subjective style preference alone is not a finding.
 
 - **Reuse:** Which hand-written logic can the standard library, an existing component or dependency, or a mature package handle instead? Confirm that the replacement supports the required behavior.
 - **YAGNI:** What current feature or observed failure needs this mechanism or interface (env var, tool, command, flag, export, file format or path, config key, event field)? Flexibility and test convenience don't count. Which abstractions, wrappers or mechanisms can be removed because they add no practical value? Check pass-through layers, single-implementation adapters and test-only parameters.
