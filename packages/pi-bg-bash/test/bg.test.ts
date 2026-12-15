@@ -58,9 +58,9 @@ function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
   return { h, pi, tools, cmds, renderers, sent, notes, widgets, st, ctx, stateDir };
 }
 
-const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean, ms = 5000, messageType = "user") => {
+const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean | Promise<boolean>, ms = 5000, messageType = "user") => {
   const end = Date.now() + ms;
-  while (!cond()) {
+  while (!(await cond())) {
     if (Date.now() > end) throw new Error("timeout");
     await x.h.before_agent_start({ messageType }, x.ctx);
     await new Promise((r) => setTimeout(r, 20));
@@ -864,8 +864,12 @@ for (const operation of ["submit", "scheduled", "kill all", "shutdown", "reload"
         const ending = x.h.session_shutdown({ reason: "quit" }, x.ctx);
         await ending;
       } else if (stop) {
+        if (due) await waitFor(x, async () => {
+          const list = (await run(x.tools.bash_bg_output, { all: true }, x.ctx)).content[0].text;
+          return list.includes("bg1 [exit 0 ") && list.includes("bg2 [killed ");
+        }, 1000);
         const result = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
-        assert.equal(result.details.killed.length, 2);
+        assert.deepEqual(result.details.killed, due ? ["bg3", "bg4"] : ["bg1", "bg2"]);
         assert.equal(holder.exitCode, null);
       }
     } finally {
