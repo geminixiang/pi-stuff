@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { interruptRegistry } from "./registry-fault.ts";
 import { syncBuiltinESMExports } from "node:module";
 import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -766,6 +767,68 @@ for (const reason of ["quit", "new", "resume", "fork", undefined]) {
     assert.throws(() => process.kill(-pid, 0));
   });
 }
+
+test("log open failure returns the accepted id without running the shell", async () => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  fs.mkdirSync(join(x.stateDir, "logs", "bg1.log"), { recursive: true });
+  const marker = join(x.stateDir, "marker");
+  const r = await run(x.tools.bash_bg, { command: 'touch "' + marker + '"' }, x.ctx);
+  assert.equal(r.details.id, "bg1");
+  assert.equal(r.details.state, "failed");
+  assert.equal(JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0].state, "failed");
+  assert.ok(!existsSync(marker));
+  await x.h.session_shutdown({}, x.ctx);
+});
+
+test("OS spawn failure returns a failed record with the accepted id", async () => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const r = await run(x.tools.bash_bg, { command: "true", env: { PATH: x.stateDir } }, x.ctx);
+  assert.equal(r.details.id, "bg1");
+  assert.equal(r.details.state, "failed");
+  const [job] = JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs;
+  assert.equal(job.state, "failed");
+  assert.equal(job.pid, undefined);
+  await x.h.session_shutdown({}, x.ctx);
+});
+
+test("a reopened launch with no PID watches its exit receipt without launching again", async () => {
+  const x = harness();
+  const marker = join(x.stateDir, "unexpected");
+  const log = join(x.stateDir, "bg1.log");
+  writeFileSync(log, "");
+  const path = join(x.stateDir, "jobs.json");
+  writeFileSync(path, JSON.stringify({ seq: 1, jobs: [{ id: "bg1", state: "launch_unknown", owner: process.pid,
+    cwd: x.stateDir, session: "main-session", notify: false, command: 'touch "' + marker + '"', logPath: log, startedAt: Date.now() }] }));
+  await x.h.session_start({}, x.ctx);
+  const output = await run(x.tools.bash_bg_output, { id: "bg1" }, x.ctx);
+  assert.match(output.content[0].text, /do not retry/i);
+  writeFileSync(log + ".exit", "0");
+  await waitFor(x, () => JSON.parse(readFileSync(path, "utf8")).jobs[0].state === "exited");
+  assert.ok(!existsSync(marker));
+  await x.h.session_shutdown({}, x.ctx);
+});
+
+test("PID commit failure returns a queryable uncertain launch and does not run it twice", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  let blocked = true;
+  const hits = interruptRegistry(t, x.stateDir, ([j]) => blocked && Boolean(j.pid));
+  const marker = join(x.stateDir, "marker");
+  const result = await run(x.tools.bash_bg, { command: 'printf x >> "' + marker + '"; sleep 0.4', yield_ms: 1500 }, x.ctx);
+  assert.equal(result.details.id, "bg1");
+  assert.equal(result.details.state, "launch_unknown");
+  assert.match(result.content[0].text, /do not (rerun|retry)/i);
+  const record = () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0];
+  assert.equal(record().state, "launch_unknown");
+  assert.ok(hits());
+  blocked = false;
+  await waitFor(x, () => record().state === "running" && !!record().pid);
+  await waitFor(x, () => record().state === "exited");
+  assert.equal(readFileSync(marker, "utf8"), "x");
+  await x.h.session_shutdown({}, x.ctx);
+});
 
 test("a failed rename leaves the accepted registry and next id intact", async (t) => {
   const x = harness();

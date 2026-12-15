@@ -1,10 +1,30 @@
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+
+test("killing a writer before rename preserves the ledger and releases the registry lock", { timeout: 15_000 }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bg-registry-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL("./interrupted-writer.ts", import.meta.url));
+  const schedule = () => execFileSync(process.execPath, [script, dir], { encoding: "utf8" }).trim();
+  assert.equal(schedule(), "bg1");
+  const path = join(dir, "jobs.json");
+  const before = readFileSync(path);
+  const writer = fork(script, [dir, "pause"]);
+  t.after(() => writer.kill("SIGKILL"));
+  assert.equal((await once(writer, "message"))[0], "before rename");
+  const exit = once(writer, "exit");
+  writer.kill("SIGKILL");
+  await exit;
+  assert.deepEqual(readFileSync(path), before);
+  assert.equal(schedule(), "bg2");
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).jobs.map((j: { id: string }) => j.id), ["bg1", "bg2"]);
+});
 
 test("concurrent schedules preserve every accepted id and command on disk", { timeout: 45_000 }, async (t) => {
   for (let round = 0; round < 3; round++) {

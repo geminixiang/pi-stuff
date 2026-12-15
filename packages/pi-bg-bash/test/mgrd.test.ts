@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { interruptRegistry } from "./registry-fault.ts";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
@@ -84,7 +88,8 @@ function harness(stateDir: string) {
       await hooks.session_start({}, ctx);
       events.emit("pi-stuff:role", { role: name ? "manager" : undefined, name });
     },
-    stop: () => hooks.session_shutdown({ reason: "quit" }, ctx),
+    stop: (reason = "quit") => hooks.session_shutdown({ reason }, ctx),
+    list: () => tools.bash_bg_output.execute("list", { all: true }, undefined, undefined, ctx),
     run: (params: object) => tools.bash_bg.execute("call", params, undefined, undefined, ctx),
   };
 }
@@ -101,6 +106,75 @@ async function until(check: () => boolean, ms = 5000) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
+
+for (const failure of ["finished", "matched", "ack"]) {
+  test("registry retry after " + failure + " write failure", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "bgstate-"));
+    let blocked = true;
+    const hits = interruptRegistry(t, dir, ([j]) => blocked && (failure === "ack"
+      ? stored().length > 0 && !j.outbox?.length
+      : j.outbox?.some((item: any) => item.report?.type === "bg-bash.job." + failure)));
+    const x = harness(dir);
+    await x.start("alpha");
+    const command = failure === "matched" ? "echo EVENT; sleep 2" : "true";
+    await x.run({ command, notify_on: failure === "matched" ? "EVENT" : undefined, awaited: true });
+    await until(() => hits() > 0);
+    if (failure !== "ack") assert.equal(stored().length, 0);
+    blocked = false;
+    if (failure === "matched") {
+      await until(() => stored().some(e => e.type === "bg-bash.job.matched"), 1400);
+      assert.ok(!existsSync(join(dir, "logs", "bg1.log.exit")));
+    }
+    await until(() => stored().length === (failure === "matched" ? 2 : 1) && outbox(dir).length === 0);
+    await x.stop();
+  });
+}
+
+test("reload rebuilds an uncommitted completion from the persisted launch and exit receipt", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bgstate-"));
+  let blocked = true;
+  const hits = interruptRegistry(t, dir, ([job]) => blocked && job.state === "exited");
+  const first = harness(dir);
+  await first.start("alpha");
+  await first.run({ command: "true", awaited: true });
+  await until(() => hits() > 0);
+  assert.equal(stored().length, 0);
+  await assert.rejects(Promise.resolve(first.stop("reload")), /simulated registry fault/);
+  blocked = false;
+  const second = harness(dir);
+  await second.start();
+  await until(() => outbox(dir).length === 0 && stored().length === 1);
+  assert.equal(stored()[0].owner, "alpha");
+  assert.equal(stored()[0].type, "bg-bash.job.finished");
+  await second.stop();
+});
+
+test("another process pruning after retention preserves an unconfirmed report and log", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bgstate-"));
+  mode = "hang";
+  const first = harness(dir);
+  await first.start("alpha");
+  await first.run({ command: "true", awaited: true });
+  await until(() => hung.length > 0 && outbox(dir).length === 1);
+  const [entry] = outbox(dir);
+  const clock = Date.now;
+  try {
+    Date.now = () => clock() + 2 * 24 * 3600_000;
+    assert.match(JSON.stringify(await first.list()), /bg1 /);
+  } finally { Date.now = clock; }
+  execFileSync(process.execPath, [fileURLToPath(new URL("./retention-reader.ts", import.meta.url)), dir]);
+  assert.deepEqual(outbox(dir), [entry]);
+  assert.ok(existsSync(join(dir, "logs", "bg1.log")));
+  await first.stop();
+  server.closeAllConnections();
+  hung.length = 0;
+  mode = "normal";
+  const second = harness(dir);
+  await second.start();
+  await until(() => outbox(dir).length === 0 && stored().length === 1);
+  assert.equal(stored()[0].id, entry.report.id);
+  await second.stop();
+});
 
 test("in manager mode a completion goes to mgrd with the manager as owner, not to the session", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bgstate-"));
