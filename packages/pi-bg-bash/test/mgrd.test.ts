@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { interruptRegistry } from "./registry-fault.ts";
-import { execFileSync } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { existsSync, writeFileSync } from "node:fs";
-import { EventEmitter } from "node:events";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { EventEmitter, once } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import { dirname } from "node:path";
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "bgstate-"));
 const received = new Map();
+let posts = 0;
 const socket = endpoint().socketPath;
 mkdirSync(dirname(socket), { recursive: true, mode: 0o700 });
 let mode: "normal" | "drop" | "hang" = "normal";
@@ -24,6 +25,7 @@ const server = createServer(async (request, response) => {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(Buffer.from(chunk));
   const event = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  posts++;
   const key = JSON.stringify([event.source, event.id]);
   const duplicate = received.has(key);
   if (!duplicate) received.set(key, event);
@@ -48,6 +50,7 @@ async function listening(on: boolean) {
 beforeEach(async () => {
   mode = "normal";
   received.clear();
+  posts = 0;
   await listening(true);
 });
 
@@ -55,7 +58,7 @@ const stored = () => [...received.values()];
 
 type Sent = { msg: { content: string }; opts: { triggerTurn?: boolean } };
 
-function harness(stateDir: string) {
+function harness(stateDir: string, session = "main-session") {
   const hooks: Record<string, (...args: unknown[]) => unknown> = {};
   const tools: Record<string, { execute: (...args: unknown[]) => Promise<unknown> }> = {};
   const sent: Sent[] = [];
@@ -77,7 +80,7 @@ function harness(stateDir: string) {
   };
   const ctx = {
     cwd: tmpdir(),
-    sessionManager: { getSessionId: () => "main-session" },
+    sessionManager: { getSessionId: () => session },
     isIdle: () => true,
     ui: { setStatus() {}, notify() {} },
   };
@@ -177,6 +180,50 @@ test("reload rebuilds an uncommitted completion from the persisted launch and ex
   assert.equal(stored()[0].type, "bg-bash.job.finished");
   await second.stop();
 });
+
+for (const ending of ["quit", "crash", "lost"]) {
+  test("a new process reconciles an awaited completion after a locked owner exits: " + ending, async t => {
+    const dir = mkdtempSync(join(tmpdir(), "bgstate-"));
+    const former = fork(new URL("./exiting-owner.ts", import.meta.url), [dir]);
+    t.after(() => former.kill());
+    await once(former, "message");
+    const holder = fork(new URL("./held-registry.ts", import.meta.url), [dir, ending === "quit" ? "7900" : "1700"]);
+    t.after(() => holder.kill());
+    const released = once(holder, "exit");
+    await once(holder, "message");
+    writeFileSync(join(dir, "release"), "");
+    const record = () => JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs[0];
+    const receipt = record().logPath + ".exit";
+    await until(() => existsSync(receipt));
+    await until(() => { try { process.kill(record().pid, 0); return false; } catch { return true; } });
+    assert.equal(record().state, "running");
+    const gone = once(former, "exit");
+    if (ending === "quit") former.send("quit"); else former.kill("SIGKILL");
+    const [status] = await gone;
+    if (ending === "lost") unlinkSync(receipt);
+    const outsider = harness(dir, "other");
+    await outsider.start();
+    await outsider.stop();
+    assert.equal(record().owner, former.pid);
+    assert.equal(posts, 0);
+    const next = harness(dir);
+    await next.start("alpha");
+    await released;
+    await until(() => stored().length === 1 && outbox(dir).length === 0);
+    const job = record();
+    assert.equal(job.state, ending === "lost" ? "killed" : "exited");
+    if (ending === "lost") assert.equal(job.signal, "lost (no exit code)"); else assert.equal(job.exitCode, 7);
+    if (ending === "quit") assert.equal(status, 0);
+    assert.equal(stored()[0].type, "bg-bash.job.finished");
+    assert.equal(stored()[0].owner, "alpha");
+    await next.stop("reload");
+    const third = harness(dir);
+    await third.start("alpha");
+    await third.stop();
+    assert.equal(stored().length, 1);
+    assert.equal(posts, 1);
+  });
+}
 
 test("another process pruning after retention preserves an unconfirmed report and log", async () => {
   const dir = mkdtempSync(join(tmpdir(), "bgstate-"));

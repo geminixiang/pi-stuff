@@ -406,13 +406,13 @@ export function createBgBash(options: BgBashOptions = {}) {
     }
 
     async function deliver() {
-      if (delivering || disposed || retry) return;
+      if (delivering || closing || disposed || retry) return;
       delivering = true;
       try {
         for (;;) {
           const job = [...jobs.values()].find((each) => each.outbox?.length && !dirty.has(each));
           const next = job?.outbox?.[0];
-          if (!job || !next || disposed) return;
+          if (!job || !next || closing || disposed) return;
           let result: Awaited<ReturnType<typeof publish>> | undefined;
           try {
             if (next.report) result = await publish(next.report);
@@ -720,9 +720,28 @@ export function createBgBash(options: BgBashOptions = {}) {
       ensureTicker();
     }
 
+    function preserveCancellations(stopped: Persisted[]) {
+      const errors: unknown[] = [];
+      for (const job of stopped) {
+        if (job.pid || job.state !== "killed") continue;
+        try { writeFileSync(job.logPath + ".cancelled", "", { flag: "wx", mode: 0o600, flush: true }); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") errors.push(error); }
+      }
+      if (errors.length) throw new AggregateError(errors, "Could not persist schedule cancellation: " + errors.join("; "));
+    }
+
     async function launch(job: Persisted, viaMessage: boolean): Promise<string | undefined> {
       let fd: number | undefined;
       try {
+        const cancelled = statSync(job.logPath + ".cancelled", { throwIfNoEntry: false }) ||
+          (job.scheduledAt !== undefined && readRegistry().jobs.some(j => j.id === job.id && j.state === "killed"));
+        if (cancelled) {
+          job.state = "killed";
+          job.endedAt = Date.now();
+          job.notified = true;
+          checkpoint(job);
+          return undefined;
+        }
         job.state = "launch_unknown";
         try { fd = openSync(job.logPath, "wx", 0o600); } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !statSync(job.logPath).isFile()) throw error;
@@ -846,20 +865,29 @@ export function createBgBash(options: BgBashOptions = {}) {
       }
     }
 
-    function adopt() {
+    function recoverable(job: Persisted) {
+      return Boolean(session && job.session === session && job.owner !== owner && !alive(job.owner) &&
+        ((job.state === "running" && job.pid && !alive(job.pid)) ||
+          ((job.state === "exited" || job.state === "killed" || job.state === "failed") && job.outbox?.length)));
+    }
+
+    async function adopt() {
+      let recover = false;
       const collect = (reg: Registry, locked: boolean) => {
         const now = Date.now();
         const keep: Persisted[] = [];
         const expiredLogs: string[] = [];
         for (const j of reg.jobs) {
+          const reconcile = recoverable(j);
+          if (reconcile) recover = true;
           const ended =
             j.state !== "running" && j.state !== "scheduled" && j.state !== "waiting_for_approval";
           if (!retentionHold(j) && ended && now - (j.endedAt ?? j.startedAt) > RETAIN_MS) {
-            expiredLogs.push(j.logPath, `${j.logPath}.exit`);
+            expiredLogs.push(j.logPath, `${j.logPath}.exit`, `${j.logPath}.cancelled`);
             continue;
           }
           if (
-            !ended && !retentionHold(j) &&
+            !ended && !reconcile && !retentionHold(j) &&
             j.owner !== owner &&
             !alive(j.owner) &&
             !alive(j.pid) &&
@@ -886,6 +914,19 @@ export function createBgBash(options: BgBashOptions = {}) {
         if (j.state === "running" || j.state === "scheduled") runtimeFor(j);
       if (active().length) ensureTicker();
       tick();
+      if (recover) {
+        const settled = await retryBusy(() => withRegistry(reg => {
+          if (closing || disposed) return [];
+          const claimed = reg.jobs.filter(recoverable);
+          for (const job of claimed) job.owner = owner;
+          if (claimed.length) writeRegistry(reg);
+          return claimed;
+        }), 60_000);
+        for (const job of settled) {
+          jobs.set(job.id, job);
+          if (job.state === "running") finish(job);
+        }
+      }
     }
 
     function visible(all: boolean): Persisted[] {
@@ -961,7 +1002,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       disposed = false;
       lastCtx = ctx;
       session = sessionOf(ctx);
-      adopt();
+      await adopt();
       refreshWidget();
       void inBackground(deliver);
       await promptPending(ctx);
@@ -989,6 +1030,10 @@ export function createBgBash(options: BgBashOptions = {}) {
       const changed = active();
       if (reason !== "reload") {
         for (const job of changed) {
+          if (job.state === "running" && exitCodeFile(job) !== undefined && !alive(job.pid)) {
+            finish(job);
+            continue;
+          }
           const wasRunning = Boolean(job.pid);
           if (!kill(job)) continue;
           if (wasRunning) {
@@ -999,7 +1044,10 @@ export function createBgBash(options: BgBashOptions = {}) {
         }
       }
       try {
-        await retryBusy(() => save([...new Set([...changed, ...dirty])]), 5000);
+        await retryBusy(() => save([...new Set([...changed, ...dirty])]), 60_000);
+      } catch (error) {
+        preserveCancellations([...new Set([...changed, ...dirty])]);
+        throw error;
       } finally {
         disposed = true;
         clearTimeout(retry);
@@ -1415,7 +1463,7 @@ export function createBgBash(options: BgBashOptions = {}) {
             details: {},
           };
         const stopped = targets.filter((j) => kill(j));
-        for (const job of stopped) checkpoint(job);
+        preserveCancellations(stopped.filter(job => !checkpoint(job)));
         refreshWidget();
         const killed = stopped.map(job => job.id);
         return {

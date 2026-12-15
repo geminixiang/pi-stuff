@@ -886,6 +886,46 @@ for (const operation of ["submit", "scheduled", "kill all", "shutdown", "reload"
   });
 }
 
+test("a cancelled schedule survives a reload while a writer holds the ledger past five seconds", async t => {
+  const dir = freshDir();
+  const x = harness({ stateDir: dir });
+  await x.h.session_start({}, x.ctx);
+  const marker = join(dir, "unexpected");
+  await run(x.tools.bash_bg, { at: "+2s", command: 'touch "' + marker + '"' }, x.ctx);
+  const holder = fork(new URL("./held-registry.ts", import.meta.url), [dir, "7900"]);
+  t.after(() => holder.kill());
+  const released = once(holder, "exit");
+  await once(holder, "message");
+  const stopped = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
+  assert.deepEqual(stopped.details.killed, ["bg1"]);
+  const shutdown = await Promise.allSettled([x.h.session_shutdown({ reason: "reload" }, x.ctx)]);
+  const next = harness({ stateDir: dir });
+  await next.h.session_start({}, next.ctx);
+  await released;
+  await next.h.session_shutdown({ reason: "reload" }, next.ctx);
+  assert.ok(!existsSync(marker));
+  assert.equal(shutdown[0].status, "fulfilled");
+  assert.equal(JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs[0].state, "killed");
+});
+
+test("a rejected shutdown cannot resurrect an acknowledged schedule cancellation", async t => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const marker = join(x.stateDir, "unexpected");
+  await run(x.tools.bash_bg, { at: "+1s", command: 'touch "' + marker + '"' }, x.ctx);
+  let blocked = true;
+  interruptRegistry(t, x.stateDir, () => blocked);
+  const stopped = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
+  assert.deepEqual(stopped.details.killed, ["bg1"]);
+  await assert.rejects(x.h.session_shutdown({ reason: "reload" }, x.ctx), /simulated registry fault/);
+  blocked = false;
+  const next = harness({ stateDir: x.stateDir });
+  await next.h.session_start({}, next.ctx);
+  await waitFor(next, () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0].state === "killed", 2200);
+  assert.ok(!existsSync(marker));
+  await next.h.session_shutdown({}, next.ctx);
+});
+
 test("reload of a stale schedule observes the first launch instead of repeating preflight or shell", async (t) => {
   const dir = freshDir();
   const x = harness({ stateDir: dir });
