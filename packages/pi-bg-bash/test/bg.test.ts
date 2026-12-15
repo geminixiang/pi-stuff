@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { interruptRegistry } from "./registry-fault.ts";
+import { once } from "node:events";
+import { fork } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
+import { syncBuiltinESMExports } from "node:module";
+import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ext, { createBgBash, type BgBashOptions } from "../extensions/index.ts";
@@ -53,9 +58,9 @@ function harness(opts: BgBashOptions & { sessionId?: string } = {}) {
   return { h, pi, tools, cmds, renderers, sent, notes, widgets, st, ctx, stateDir };
 }
 
-const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean, ms = 5000, messageType = "user") => {
+const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean | Promise<boolean>, ms = 5000, messageType = "user") => {
   const end = Date.now() + ms;
-  while (!cond()) {
+  while (!(await cond())) {
     if (Date.now() > end) throw new Error("timeout");
     await x.h.before_agent_start({ messageType }, x.ctx);
     await new Promise((r) => setTimeout(r, 20));
@@ -765,6 +770,304 @@ for (const reason of ["quit", "new", "resume", "fork", undefined]) {
     assert.throws(() => process.kill(-pid, 0));
   });
 }
+
+test("log open failure returns the accepted id without running the shell", async () => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  fs.mkdirSync(join(x.stateDir, "logs", "bg1.log"), { recursive: true });
+  const marker = join(x.stateDir, "marker");
+  const r = await run(x.tools.bash_bg, { command: 'touch "' + marker + '"' }, x.ctx);
+  assert.equal(r.details.id, "bg1");
+  assert.equal(r.details.state, "failed");
+  assert.equal(JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0].state, "failed");
+  assert.ok(!existsSync(marker));
+  await x.h.session_shutdown({}, x.ctx);
+});
+
+test("OS spawn failure returns a failed record with the accepted id", async () => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const r = await run(x.tools.bash_bg, { command: "true", env: { PATH: x.stateDir } }, x.ctx);
+  assert.equal(r.details.id, "bg1");
+  assert.equal(r.details.state, "failed");
+  const [job] = JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs;
+  assert.equal(job.state, "failed");
+  assert.equal(job.pid, undefined);
+  await x.h.session_shutdown({}, x.ctx);
+});
+
+test("a reopened launch with no PID watches its exit receipt without launching again", async () => {
+  const x = harness();
+  const marker = join(x.stateDir, "unexpected");
+  const log = join(x.stateDir, "bg1.log");
+  writeFileSync(log, "");
+  const path = join(x.stateDir, "jobs.json");
+  writeFileSync(path, JSON.stringify({ seq: 1, jobs: [{ id: "bg1", state: "launch_unknown", owner: process.pid,
+    cwd: x.stateDir, session: "main-session", notify: false, command: 'touch "' + marker + '"', logPath: log, startedAt: Date.now() }] }));
+  await x.h.session_start({}, x.ctx);
+  const output = await run(x.tools.bash_bg_output, { id: "bg1" }, x.ctx);
+  assert.match(output.content[0].text, /do not retry/i);
+  writeFileSync(log + ".exit", "0");
+  await waitFor(x, () => JSON.parse(readFileSync(path, "utf8")).jobs[0].state === "exited");
+  assert.ok(!existsSync(marker));
+  await x.h.session_shutdown({}, x.ctx);
+});
+
+test("timeout still kills a known PID while its running checkpoint is unwritable", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  t.after(() => x.h.session_shutdown({}, x.ctx));
+  await run(x.tools.bash_bg, { command: "true", at: "+1h" }, x.ctx);
+  const hits = interruptRegistry(t, x.stateDir, jobs => jobs.some(j => j.pid && j.state === "running" && !j.killRequested));
+  const marker = join(x.stateDir, "too-late");
+  const result = await run(x.tools.bash_bg, { command: 'sleep 2; touch "' + marker + '"', timeout: 1 }, x.ctx);
+  assert.equal(result.details.state, "launch_unknown");
+  assert.ok(result.details.pid > 0);
+  const record = () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs.find((j: { id: string }) => j.id === result.details.id);
+  await waitFor(x, () => !!record().endedAt);
+  assert.ok(hits() > 1);
+  assert.ok(!existsSync(marker));
+  assert.equal(record().state, "killed");
+  assert.equal(record().killRequested, true);
+});
+
+for (const operation of ["submit", "scheduled", "kill all", "shutdown", "reload", "combined"]) {
+  test("supervision during another process's write lock: " + operation, async (t) => {
+    const dir = freshDir();
+    const x = harness({ stateDir: dir });
+    await x.h.session_start({}, x.ctx);
+    const path = (name: string) => join(dir, name);
+    const submit = (args: Record<string, unknown>) => run(x.tools.bash_bg, args, x.ctx);
+    const states = () => JSON.parse(readFileSync(path("jobs.json"), "utf8")).jobs as { state: string }[];
+    const due = operation === "scheduled" || operation === "combined";
+    const stop = ["kill all", "shutdown", "combined"].includes(operation);
+    const timeout = !stop || operation === "combined";
+    if (due) await submit({ command: 'printf x >> "' + path("fired") + '"', at: "+1s" });
+    if (timeout) await submit({ command: 'sleep 2; touch "' + path("overdue") + '"', timeout: 1 });
+    if (stop) for (const name of ["one", "two"]) await submit({ command: 'sleep 3; touch "' + path(name) + '"' });
+    const holder = fork(new URL("./held-registry.ts", import.meta.url), [dir, operation === "submit" ? "6300" : "3400"]);
+    t.after(() => holder.kill());
+    const released = once(holder, "exit");
+    await once(holder, "message");
+    try {
+      const reloading = operation === "reload" ? x.h.session_shutdown({ reason: "reload" }, x.ctx) : undefined;
+      const refused = operation === "submit" ? assert.rejects(submit({ command: 'touch "' + path("unaccepted") + '"' }), /locked|busy/i) : undefined;
+      if (due || timeout) {
+        if (due) await waitFor(x, () => existsSync(path("fired")), 1900);
+        await waitFor(x, () => existsSync(path("logs/bg" + (due ? 2 : 1) + ".log.exit")), 1900);
+        assert.equal(holder.exitCode, null);
+        assert.ok(!existsSync(path("overdue")));
+      }
+      await refused;
+      await reloading;
+      if (operation === "shutdown") {
+        const ending = x.h.session_shutdown({ reason: "quit" }, x.ctx);
+        await ending;
+      } else if (stop) {
+        if (due) await waitFor(x, async () => {
+          const list = (await run(x.tools.bash_bg_output, { all: true }, x.ctx)).content[0].text;
+          return list.includes("bg1 [exit 0 ") && list.includes("bg2 [killed ");
+        }, 1000);
+        const result = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
+        assert.deepEqual(result.details.killed, due ? ["bg3", "bg4"] : ["bg1", "bg2"]);
+        assert.equal(holder.exitCode, null);
+      }
+    } finally {
+      await released;
+      if (operation !== "shutdown") await x.h.session_shutdown({ reason: "reload" }, x.ctx);
+    }
+    const again = harness({ stateDir: dir });
+    await again.h.session_start({}, again.ctx);
+    await waitFor(again, () => states().every(j => ["exited", "killed"].includes(j.state)));
+    for (const name of ["overdue", "unaccepted", "one", "two"]) assert.ok(!existsSync(path(name)), name);
+    assert.deepEqual(states().map(j => j.state), [...(due ? ["exited"] : []), ...(timeout ? ["killed"] : []), ...(stop ? ["killed", "killed"] : [])]);
+    if (due) assert.equal(readFileSync(path("fired"), "utf8"), "x");
+    await again.h.session_shutdown({}, again.ctx);
+  });
+}
+
+test("a cancelled schedule survives a reload while a writer holds the ledger past five seconds", async t => {
+  const dir = freshDir();
+  const x = harness({ stateDir: dir });
+  await x.h.session_start({}, x.ctx);
+  const marker = join(dir, "unexpected");
+  await run(x.tools.bash_bg, { at: "+2s", command: 'touch "' + marker + '"' }, x.ctx);
+  const holder = fork(new URL("./held-registry.ts", import.meta.url), [dir, "7900"]);
+  t.after(() => holder.kill());
+  const released = once(holder, "exit");
+  await once(holder, "message");
+  const stopped = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
+  assert.deepEqual(stopped.details.killed, ["bg1"]);
+  const shutdown = await Promise.allSettled([x.h.session_shutdown({ reason: "reload" }, x.ctx)]);
+  const next = harness({ stateDir: dir });
+  await next.h.session_start({}, next.ctx);
+  await released;
+  await next.h.session_shutdown({ reason: "reload" }, next.ctx);
+  assert.ok(!existsSync(marker));
+  assert.equal(shutdown[0].status, "fulfilled");
+  assert.equal(JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs[0].state, "killed");
+});
+
+test("a rejected shutdown cannot resurrect an acknowledged schedule cancellation", async t => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const marker = join(x.stateDir, "unexpected");
+  await run(x.tools.bash_bg, { at: "+1s", command: 'touch "' + marker + '"' }, x.ctx);
+  let blocked = true;
+  interruptRegistry(t, x.stateDir, () => blocked);
+  const stopped = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
+  assert.deepEqual(stopped.details.killed, ["bg1"]);
+  await assert.rejects(x.h.session_shutdown({ reason: "reload" }, x.ctx), /simulated registry fault/);
+  blocked = false;
+  const next = harness({ stateDir: x.stateDir });
+  await next.h.session_start({}, next.ctx);
+  await waitFor(next, () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0].state === "killed", 2200);
+  assert.ok(!existsSync(marker));
+  await next.h.session_shutdown({}, next.ctx);
+});
+
+test("reload of a stale schedule observes the first launch instead of repeating preflight or shell", async (t) => {
+  const dir = freshDir();
+  const x = harness({ stateDir: dir });
+  await x.h.session_start({}, x.ctx);
+  const marker = join(dir, "effects");
+  await run(x.tools.bash_bg, { preflight: 'printf p >> "' + marker + '"', command: 'printf x >> "' + marker + '"', at: "+1s" }, x.ctx);
+  const lock = new DatabaseSync(join(dir, "registry-lock.sqlite"));
+  lock.exec("BEGIN IMMEDIATE");
+  try {
+    await waitFor(x, () => existsSync(join(dir, "logs/bg1.log.exit")));
+    assert.equal(JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs[0].state, "scheduled");
+  } finally { lock.close(); }
+  let blocked = true;
+  interruptRegistry(t, dir, () => blocked);
+  await assert.rejects(x.h.session_shutdown({ reason: "reload" }, x.ctx), /simulated registry fault/);
+  const next = harness({ stateDir: dir });
+  await next.h.session_start({}, next.ctx);
+  blocked = false;
+  await waitFor(next, () => JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs[0].state === "exited");
+  assert.equal(readFileSync(marker, "utf8"), "px");
+  await next.h.session_shutdown({}, next.ctx);
+});
+
+test("kill all signals every process group before its first checkpoint even if one record fails", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const pids = [];
+  for (const command of ["sleep 9", "sleep 10"]) pids.push((await run(x.tools.bash_bg, { command }, x.ctx)).details.pid);
+  const signalled: number[] = [];
+  const kill = process.kill.bind(process);
+  t.mock.method(process, "kill", (pid: number, signal: NodeJS.Signals) => {
+    if (signal === "SIGTERM") signalled.push(-pid);
+    return kill(pid, signal);
+  });
+  const observed: number[][] = [];
+  const hits = interruptRegistry(t, x.stateDir, ([first]) => {
+    observed.push([...signalled]);
+    return first.killRequested && first.state === "running";
+  });
+  const result = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
+  assert.deepEqual(result.details.killed, ["bg1", "bg2"]);
+  assert.deepEqual(observed[0], pids);
+  assert.ok(hits());
+  await waitFor(x, () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs.every((j: { state: string }) => j.state === "killed"));
+  await x.h.session_shutdown({}, x.ctx);
+});
+
+test("PID checkpoint retries do not wait on a competing registry writer past the shell deadline", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const lock = new DatabaseSync(join(x.stateDir, "registry-lock.sqlite"));
+  let inject = true;
+  interruptRegistry(t, x.stateDir, jobs => inject && jobs.some(job => job.pid));
+  const marker = join(x.stateDir, "too-late");
+  try {
+    const result = await run(x.tools.bash_bg, { command: 'sleep 2; touch "' + marker + '"', timeout: 1 }, x.ctx);
+    assert.equal(result.details.state, "launch_unknown");
+    inject = false;
+    lock.exec("BEGIN IMMEDIATE");
+    await sleep(2300);
+  } finally {
+    lock.close();
+  }
+  try {
+    const record = () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0];
+    await waitFor(x, () => !!record().endedAt);
+    assert.ok(!existsSync(marker));
+    assert.equal(record().state, "killed");
+  } finally {
+    await x.h.session_shutdown({}, x.ctx);
+  }
+});
+
+test("PID commit failure returns a queryable uncertain launch and does not run it twice", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  let blocked = true;
+  const hits = interruptRegistry(t, x.stateDir, ([j]) => blocked && Boolean(j.pid));
+  const marker = join(x.stateDir, "marker");
+  const result = await run(x.tools.bash_bg, { command: 'printf x >> "' + marker + '"; sleep 0.4', yield_ms: 1500 }, x.ctx);
+  assert.equal(result.details.id, "bg1");
+  assert.equal(result.details.state, "launch_unknown");
+  assert.match(result.content[0].text, /do not (rerun|retry)/i);
+  const record = () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0];
+  assert.equal(record().state, "launch_unknown");
+  assert.ok(hits());
+  blocked = false;
+  await waitFor(x, () => record().state === "running" && !!record().pid);
+  await waitFor(x, () => record().state === "exited");
+  assert.equal(readFileSync(marker, "utf8"), "x");
+  await x.h.session_shutdown({}, x.ctx);
+});
+
+test("a failed rename leaves the accepted registry and next id intact", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const command = { command: "true", at: "+1h" };
+  await run(x.tools.bash_bg, command, x.ctx);
+  const path = join(x.stateDir, "jobs.json");
+  const before = readFileSync(path);
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === path) throw new Error("registry replacement failed");
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(run(x.tools.bash_bg, { command: "true" }, x.ctx), /registry replacement failed/);
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(readFileSync(path), before);
+  assert.ok(!existsSync(join(x.stateDir, "logs", "bg2.log")));
+  assert.equal((await run(x.tools.bash_bg, command, x.ctx)).details.id, "bg2");
+  await x.h.session_shutdown({ reason: "quit" }, x.ctx);
+});
+
+test("a read-only registry neither accepts nor launches work", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  await run(x.tools.bash_bg, { command: "true", at: "+1h" }, x.ctx);
+  const path = join(x.stateDir, "jobs.json");
+  const before = readFileSync(path);
+  const marker = join(x.stateDir, "logs", "unexpected");
+  chmodSync(x.stateDir, 0o500);
+  try {
+    for (const at of [undefined, "+1h"]) {
+      await assert.rejects(run(x.tools.bash_bg, { command: 'touch "' + marker + '"', at }, x.ctx), /readonly database|EACCES|EPERM/);
+    }
+  } finally {
+    chmodSync(x.stateDir, 0o700);
+  }
+  assert.deepEqual(readFileSync(path), before);
+  assert.match((await run(x.tools.bash_bg_output, { all: true }, x.ctx)).content[0].text, /bg1 /);
+  assert.doesNotMatch((await run(x.tools.bash_bg_output, { all: true }, x.ctx)).content[0].text, /bg2 /);
+  assert.ok(!existsSync(marker));
+  assert.ok(!existsSync(join(x.stateDir, "logs", "bg2.log")));
+  const next = await run(x.tools.bash_bg, { command: "true", at: "+1h" }, x.ctx);
+  assert.equal(next.details.id, "bg2");
+  await x.h.session_shutdown({ reason: "quit" }, x.ctx);
+});
 
 test("concurrent instances never lose or duplicate jobs in the registry", async () => {
   const dir = freshDir();

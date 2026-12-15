@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, resolve, sep } from "node:path";
 
-export type JobState = "scheduled" | "waiting_for_approval" | "running" | "exited" | "killed" | "failed";
+export type JobState = "scheduled" | "waiting_for_approval" | "launch_unknown" | "running" | "exited" | "killed" | "failed";
 
 export type ApprovalMode = "off" | "risky" | "all";
 
@@ -232,6 +232,7 @@ export function describeJob(job: JobInfo, now: number): string {
     status = `scheduled ${new Date(job.scheduledAt ?? job.startedAt).toISOString()} (in ${formatDuration((job.scheduledAt ?? now) - now)})`;
   else if (job.state === "waiting_for_approval")
     status = `waiting for approval${job.approvalReason ? ` (${job.approvalReason})` : ""}`;
+  else if (job.state === "launch_unknown") status = "launch unconfirmed; may have run, do not retry";
   else if (job.state === "running") status = `running ${ran}`;
   else if (job.state === "killed")
     status = job.failReason

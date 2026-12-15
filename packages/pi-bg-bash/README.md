@@ -6,6 +6,10 @@ Without manager mode, jobs notify only the session that started them. With `noti
 
 In a session with manager mode on (`/manager on <name>` from pi-manager), job completions and log matches are instead posted to [mgrd](../mgrd) with source `bg-bash` and that name as `owner`, so the manager's subscription rules decide whether they wake it. Only when the event certainly did not get in, because the connection was refused or mgrd rejected it, is the session notified as it would be without a manager. When the outcome is unknown, for example the response was lost, the same event ID is retried every 10 seconds and by the next session, and mgrd's deduplication keeps one copy; notifying the session too would deliver it twice. Until one of the two paths takes the event, it is kept with the job record, so a session that ends in between does not lose it. GitHub notifications reach the manager through [github-bridge](../github-bridge) instead.
 
+A busy registry can delay or refuse a new submission, but it must not delay signals or an already accepted schedule. Treat the job log as launch evidence: even an empty log can mean preflight or the shell may have started. Do not delete it to force a retry.
+
+When changing versions, stop intake and drain active, scheduled and approval-pending jobs and outstanding notifications before shutting down all writers sharing the profile. Investigate any unconfirmed launch instead of rerunning it. Prevent automatic restarts, verify the quiescent ledger and back up the whole directory with its permissions; verify that the backup matches before switching all writers together. Do not mix versions or remove the lock file while clients are active. Rollback follows the same drain-and-stop procedure and uses the **latest** ledger and logs, not the pre-upgrade backup.
+
 Jobs run through `bash`, so on Windows pi-bg-bash needs Pi running inside WSL or a `bash` from Git Bash on `PATH`; it has not been tested on Windows.
 
 The risky-command gate covers background launches, not Pi's separate foreground shell tool. Use a reviewed workspace; shell programs can observe their normal process environment and perform external effects.
