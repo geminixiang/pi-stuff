@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { interruptRegistry } from "./registry-fault.ts";
+import { once } from "node:events";
+import { fork } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { syncBuiltinESMExports } from "node:module";
 import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -827,6 +829,104 @@ test("timeout still kills a known PID while its running checkpoint is unwritable
   assert.ok(!existsSync(marker));
   assert.equal(record().state, "killed");
   assert.equal(record().killRequested, true);
+});
+
+for (const operation of ["submit", "scheduled", "kill all", "shutdown", "reload", "combined"]) {
+  test("supervision during another process's write lock: " + operation, async (t) => {
+    const dir = freshDir();
+    const x = harness({ stateDir: dir });
+    await x.h.session_start({}, x.ctx);
+    const path = (name: string) => join(dir, name);
+    const submit = (args: Record<string, unknown>) => run(x.tools.bash_bg, args, x.ctx);
+    const states = () => JSON.parse(readFileSync(path("jobs.json"), "utf8")).jobs as { state: string }[];
+    const due = operation === "scheduled" || operation === "combined";
+    const stop = ["kill all", "shutdown", "combined"].includes(operation);
+    const timeout = !stop || operation === "combined";
+    if (due) await submit({ command: 'printf x >> "' + path("fired") + '"', at: "+1s" });
+    if (timeout) await submit({ command: 'sleep 2; touch "' + path("overdue") + '"', timeout: 1 });
+    if (stop) for (const name of ["one", "two"]) await submit({ command: 'sleep 3; touch "' + path(name) + '"' });
+    const holder = fork(new URL("./held-registry.ts", import.meta.url), [dir, operation === "submit" ? "6300" : "3400"]);
+    t.after(() => holder.kill());
+    const released = once(holder, "exit");
+    await once(holder, "message");
+    try {
+      const reloading = operation === "reload" ? x.h.session_shutdown({ reason: "reload" }, x.ctx) : undefined;
+      const refused = operation === "submit" ? assert.rejects(submit({ command: 'touch "' + path("unaccepted") + '"' }), /locked|busy/i) : undefined;
+      if (due || timeout) {
+        if (due) await waitFor(x, () => existsSync(path("fired")), 1900);
+        await waitFor(x, () => existsSync(path("logs/bg" + (due ? 2 : 1) + ".log.exit")), 1900);
+        assert.equal(holder.exitCode, null);
+        assert.ok(!existsSync(path("overdue")));
+      }
+      await refused;
+      await reloading;
+      if (operation === "shutdown") {
+        const ending = x.h.session_shutdown({ reason: "quit" }, x.ctx);
+        await ending;
+      } else if (stop) {
+        const result = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
+        assert.equal(result.details.killed.length, 2);
+        assert.equal(holder.exitCode, null);
+      }
+    } finally {
+      await released;
+      if (operation !== "shutdown") await x.h.session_shutdown({ reason: "reload" }, x.ctx);
+    }
+    const again = harness({ stateDir: dir });
+    await again.h.session_start({}, again.ctx);
+    await waitFor(again, () => states().every(j => ["exited", "killed"].includes(j.state)));
+    for (const name of ["overdue", "unaccepted", "one", "two"]) assert.ok(!existsSync(path(name)), name);
+    assert.deepEqual(states().map(j => j.state), [...(due ? ["exited"] : []), ...(timeout ? ["killed"] : []), ...(stop ? ["killed", "killed"] : [])]);
+    if (due) assert.equal(readFileSync(path("fired"), "utf8"), "x");
+    await again.h.session_shutdown({}, again.ctx);
+  });
+}
+
+test("reload of a stale schedule observes the first launch instead of repeating preflight or shell", async (t) => {
+  const dir = freshDir();
+  const x = harness({ stateDir: dir });
+  await x.h.session_start({}, x.ctx);
+  const marker = join(dir, "effects");
+  await run(x.tools.bash_bg, { preflight: 'printf p >> "' + marker + '"', command: 'printf x >> "' + marker + '"', at: "+1s" }, x.ctx);
+  const lock = new DatabaseSync(join(dir, "registry-lock.sqlite"));
+  lock.exec("BEGIN IMMEDIATE");
+  try {
+    await waitFor(x, () => existsSync(join(dir, "logs/bg1.log.exit")));
+    assert.equal(JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs[0].state, "scheduled");
+  } finally { lock.close(); }
+  let blocked = true;
+  interruptRegistry(t, dir, () => blocked);
+  await assert.rejects(x.h.session_shutdown({ reason: "reload" }, x.ctx), /simulated registry fault/);
+  const next = harness({ stateDir: dir });
+  await next.h.session_start({}, next.ctx);
+  blocked = false;
+  await waitFor(next, () => JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8")).jobs[0].state === "exited");
+  assert.equal(readFileSync(marker, "utf8"), "px");
+  await next.h.session_shutdown({}, next.ctx);
+});
+
+test("kill all signals every process group before its first checkpoint even if one record fails", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const pids = [];
+  for (const command of ["sleep 9", "sleep 10"]) pids.push((await run(x.tools.bash_bg, { command }, x.ctx)).details.pid);
+  const signalled: number[] = [];
+  const kill = process.kill.bind(process);
+  t.mock.method(process, "kill", (pid: number, signal: NodeJS.Signals) => {
+    if (signal === "SIGTERM") signalled.push(-pid);
+    return kill(pid, signal);
+  });
+  const observed: number[][] = [];
+  const hits = interruptRegistry(t, x.stateDir, ([first]) => {
+    observed.push([...signalled]);
+    return first.killRequested && first.state === "running";
+  });
+  const result = await run(x.tools.bash_bg_kill, { id: "all" }, x.ctx);
+  assert.deepEqual(result.details.killed, ["bg1", "bg2"]);
+  assert.deepEqual(observed[0], pids);
+  assert.ok(hits());
+  await waitFor(x, () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs.every((j: { state: string }) => j.state === "killed"));
+  await x.h.session_shutdown({}, x.ctx);
 });
 
 test("PID checkpoint retries do not wait on a competing registry writer past the shell deadline", async (t) => {
