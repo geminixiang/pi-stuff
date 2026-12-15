@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { interruptRegistry } from "./registry-fault.ts";
+import { DatabaseSync } from "node:sqlite";
 import { syncBuiltinESMExports } from "node:module";
 import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -808,6 +809,50 @@ test("a reopened launch with no PID watches its exit receipt without launching a
   await waitFor(x, () => JSON.parse(readFileSync(path, "utf8")).jobs[0].state === "exited");
   assert.ok(!existsSync(marker));
   await x.h.session_shutdown({}, x.ctx);
+});
+
+test("timeout still kills a known PID while its running checkpoint is unwritable", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  t.after(() => x.h.session_shutdown({}, x.ctx));
+  await run(x.tools.bash_bg, { command: "true", at: "+1h" }, x.ctx);
+  const hits = interruptRegistry(t, x.stateDir, jobs => jobs.some(j => j.pid && j.state === "running" && !j.killRequested));
+  const marker = join(x.stateDir, "too-late");
+  const result = await run(x.tools.bash_bg, { command: 'sleep 2; touch "' + marker + '"', timeout: 1 }, x.ctx);
+  assert.equal(result.details.state, "launch_unknown");
+  assert.ok(result.details.pid > 0);
+  const record = () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs.find((j: { id: string }) => j.id === result.details.id);
+  await waitFor(x, () => !!record().endedAt);
+  assert.ok(hits() > 1);
+  assert.ok(!existsSync(marker));
+  assert.equal(record().state, "killed");
+  assert.equal(record().killRequested, true);
+});
+
+test("PID checkpoint retries do not wait on a competing registry writer past the shell deadline", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const lock = new DatabaseSync(join(x.stateDir, "registry-lock.sqlite"));
+  let inject = true;
+  interruptRegistry(t, x.stateDir, jobs => inject && jobs.some(job => job.pid));
+  const marker = join(x.stateDir, "too-late");
+  try {
+    const result = await run(x.tools.bash_bg, { command: 'sleep 2; touch "' + marker + '"', timeout: 1 }, x.ctx);
+    assert.equal(result.details.state, "launch_unknown");
+    inject = false;
+    lock.exec("BEGIN IMMEDIATE");
+    await sleep(2300);
+  } finally {
+    lock.close();
+  }
+  try {
+    const record = () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0];
+    await waitFor(x, () => !!record().endedAt);
+    assert.ok(!existsSync(marker));
+    assert.equal(record().state, "killed");
+  } finally {
+    await x.h.session_shutdown({}, x.ctx);
+  }
 });
 
 test("PID commit failure returns a queryable uncertain launch and does not run it twice", async (t) => {

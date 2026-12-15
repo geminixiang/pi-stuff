@@ -202,7 +202,7 @@ export function createBgBash(options: BgBashOptions = {}) {
     const approvalMode = (): ApprovalMode => options.approval ?? "risky";
     const owner = process.pid;
     let session: string | undefined;
-    let manager: string | undefined;
+    let manager: string | null | undefined;
     let delivering = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     pi.events?.on("pi-stuff:role", (state) => {
@@ -215,7 +215,8 @@ export function createBgBash(options: BgBashOptions = {}) {
         typeof state.name === "string" &&
         state.name
           ? state.name
-          : undefined;
+          : null;
+      void inBackground(refreshJobRoutes);
     });
 
     function sessionOf(ctx: ExtensionContext | undefined): string | undefined {
@@ -240,11 +241,11 @@ export function createBgBash(options: BgBashOptions = {}) {
         (j) => j.state === "running" || j.state === "launch_unknown" || j.state === "scheduled" || j.state === "waiting_for_approval",
       );
 
-    function withRegistry<T>(change: (reg: Registry) => T): T {
+    function withRegistry<T>(change: (reg: Registry) => T, waitMs = 5000): T {
       mkdirSync(stateDir, { recursive: true });
       const lock = new DatabaseSync(join(stateDir, "registry-lock.sqlite"));
       try {
-        lock.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+        lock.exec(`PRAGMA busy_timeout = ${waitMs}; BEGIN IMMEDIATE`);
         let reg: Registry;
         try {
           reg = JSON.parse(readFileSync(registryPath, "utf8"));
@@ -278,7 +279,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       return { ...job, offset: r.batch ? r.batch.startOffset : r.doneOffset };
     }
 
-    function save(...changed: Persisted[]) {
+    function save(changed: Persisted[], waitMs?: number) {
       if (disposed || !changed.length) return;
       withRegistry((reg) => {
         const updates = new Map(changed.map(job => [job.id, snapshot(job)]));
@@ -289,7 +290,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         });
         if (updates.size) throw new Error("Cannot update an unregistered background job");
         writeRegistry(reg);
-      });
+      }, waitMs);
     }
 
     function refreshWidget() {
@@ -320,7 +321,7 @@ export function createBgBash(options: BgBashOptions = {}) {
 
     function checkpoint(job: Persisted) {
       try {
-        save(job);
+        save([job], 0);
         dirty.delete(job);
         return true;
       } catch (error) {
@@ -328,6 +329,20 @@ export function createBgBash(options: BgBashOptions = {}) {
         dirty.add(job);
         ensureTicker();
         return false;
+      }
+    }
+
+    function refreshJobRoutes() {
+      if (manager === undefined || disposed) return;
+      const route = manager ?? undefined;
+      const changed = active().filter(job => job.manager !== route);
+      for (const job of changed) job.manager = route;
+      try {
+        save(changed, 0);
+      } catch (error) {
+        for (const job of changed) dirty.add(job);
+        ensureTicker();
+        throw error;
       }
     }
 
@@ -359,7 +374,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         enqueue(notice);
         return;
       }
-      const owner = manager ?? job.manager;
+      const owner = job.manager;
       const id = kind === "finished" ? `${job.logPath}:${job.endedAt}` : `${job.logPath}:match:${randomUUID()}`;
       (job.outbox ??= []).push({
         report: owner ? {
@@ -425,7 +440,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         job.state = "killed";
         job.endedAt = Date.now();
         job.notified = true;
-        save(job);
+        save([job]);
         refreshWidget();
         return true;
       }
@@ -433,12 +448,12 @@ export function createBgBash(options: BgBashOptions = {}) {
       if (reason && !job.failReason) job.failReason = reason;
       job.killRequested = true;
       signalGroup(job, "SIGTERM");
-      const r = rt.get(job.id);
-      if (r && !r.killTimer) {
+      const r = runtimeFor(job);
+      if (!r.killTimer) {
         r.killTimer = setTimeout(() => signalGroup(job, "SIGKILL"), KILL_GRACE_MS);
         r.killTimer.unref?.();
       }
-      save(job);
+      if (!checkpoint(job)) throw new Error(`Stop requested for ${job.id}; registry update pending`);
       return true;
     }
 
@@ -706,7 +721,7 @@ export function createBgBash(options: BgBashOptions = {}) {
     async function launch(job: Persisted, viaMessage: boolean): Promise<string | undefined> {
       try {
         job.state = "launch_unknown";
-        save(job);
+        save([job]);
         if (job.preflight) {
           const tracking = runtimeFor(job);
           tracking.preflighting = true;
@@ -735,6 +750,12 @@ export function createBgBash(options: BgBashOptions = {}) {
     function tick() {
       if (disposed) return;
       const now = Date.now();
+      for (const job of jobs.values()) {
+        if ((job.state === "running" || job.state === "launch_unknown") && job.pid &&
+          job.timeoutAt && now >= job.timeoutAt && !job.killRequested && exitCodeFile(job) === undefined) {
+          void inBackground(() => { kill(job); });
+        }
+      }
       for (const job of dirty) {
         const confirmPid = job.state === "launch_unknown" && job.pid;
         if (confirmPid) job.state = "running";
@@ -755,7 +776,6 @@ export function createBgBash(options: BgBashOptions = {}) {
         readNew(job, r);
         if (job.state !== "running") continue;
         maybeFlush(job, r, now);
-        if (job.timeoutAt && now >= job.timeoutAt && !job.killRequested) kill(job);
         if (
           job.idleWarnSec &&
           job.idleWarnSec > 0 &&
@@ -839,6 +859,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           try { unlinkSync(path); } catch {}
         }
       });
+      void inBackground(refreshJobRoutes);
       for (const j of jobs.values())
         if (j.state === "running" || j.state === "scheduled") runtimeFor(j);
       if (active().length) ensureTicker();
@@ -935,7 +956,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         }
       }
       awaitingAtTurnEnd.clear();
-      save(...changed);
+      save(changed);
     });
 
     pi.on("session_shutdown", async (e) => {
@@ -954,7 +975,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         }
       }
       try {
-        save(...new Set([...changed, ...dirty]));
+        save([...new Set([...changed, ...dirty])]);
       } finally {
         disposed = true;
         clearTimeout(retry);
@@ -973,7 +994,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       job.endedAt = Date.now();
       job.notified = true;
       job.failReason = why;
-      save(job);
+      save([job]);
       refreshWidget();
     }
 
@@ -1014,7 +1035,7 @@ export function createBgBash(options: BgBashOptions = {}) {
     async function launchApproved(job: Persisted): Promise<JobState> {
       if (job.scheduledAt !== undefined && job.scheduledAt > Date.now()) {
         try {
-          save({ ...job, state: "scheduled" });
+          save([{ ...job, state: "scheduled" }]);
         } catch (error) {
           failJob(job, String(error), "", false);
           return job.state;
@@ -1219,7 +1240,7 @@ export function createBgBash(options: BgBashOptions = {}) {
             id,
             owner,
             session,
-            manager,
+            manager: manager ?? undefined,
             command: params.command,
             label: params.label,
             purpose: params.purpose,

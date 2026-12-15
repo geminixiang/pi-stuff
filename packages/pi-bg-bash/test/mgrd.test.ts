@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { interruptRegistry } from "./registry-fault.ts";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
@@ -84,6 +84,7 @@ function harness(stateDir: string) {
   createBgBash({ tickMs: 50, batchMs: 50, stateDir })(pi as never);
   return {
     sent,
+    role: (name?: string) => events.emit("pi-stuff:role", { role: name ? "manager" : undefined, name }),
     start: async (name?: string) => {
       await hooks.session_start({}, ctx);
       events.emit("pi-stuff:role", { role: name ? "manager" : undefined, name });
@@ -127,6 +128,34 @@ for (const failure of ["finished", "matched", "ack"]) {
     }
     await until(() => stored().length === (failure === "matched" ? 2 : 1) && outbox(dir).length === 0);
     await x.stop();
+  });
+}
+
+for (const reopen of [false, true]) {
+  test("manager off routes an awaited completion only to the local session, reopen=" + reopen, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bgstate-"));
+    const release = join(dir, "release");
+    let worker = harness(dir);
+    await worker.start("alpha");
+    try {
+      await worker.run({ command: 'while ! test -f "' + release + '"; do sleep 0.02; done', awaited: true, timeout: 10 });
+      worker.role();
+      if (reopen) await worker.stop("reload");
+      writeFileSync(release, "");
+      if (reopen) {
+        await until(() => existsSync(join(dir, "logs", "bg1.log.exit")));
+        worker = harness(dir);
+        await worker.start();
+      }
+      await until(() => stored().length > 0 || worker.sent.length > 0);
+      assert.equal(stored().length, 0);
+      assert.equal(worker.sent.length, 1);
+      assert.equal(worker.sent[0].opts.triggerTurn, true);
+      assert.equal(outbox(dir).length, 0);
+    } finally {
+      writeFileSync(release, "");
+      await worker.stop();
+    }
   });
 }
 
