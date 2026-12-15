@@ -11,6 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join, resolve } from "node:path";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -235,20 +236,36 @@ export function createBgBash(options: BgBashOptions = {}) {
         (j) => j.state === "running" || j.state === "scheduled" || j.state === "waiting_for_approval",
       );
 
-    function readRegistry(): Registry {
+    function withRegistry<T>(change: (reg: Registry) => T): T {
+      mkdirSync(stateDir, { recursive: true });
+      const lock = new DatabaseSync(join(stateDir, "registry-lock.sqlite"));
       try {
-        const data = JSON.parse(readFileSync(registryPath, "utf8"));
-        return { seq: Number(data.seq) || 0, jobs: Array.isArray(data.jobs) ? data.jobs : [] };
-      } catch {
-        return { seq: 0, jobs: [] };
+        lock.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+        let reg: Registry;
+        try {
+          reg = JSON.parse(readFileSync(registryPath, "utf8"));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          reg = { seq: 0, jobs: [] };
+        }
+        if (!Number.isSafeInteger(reg.seq) || reg.seq < 0 || !Array.isArray(reg.jobs)) {
+          throw new Error("Invalid background job registry");
+        }
+        return change(reg);
+      } finally {
+        lock.close();
       }
     }
 
     function writeRegistry(reg: Registry) {
-      mkdirSync(stateDir, { recursive: true });
-      const tmp = `${registryPath}.${process.pid}.${Date.now()}.tmp`;
-      writeFileSync(tmp, JSON.stringify(reg, null, 1), { mode: 0o600 });
-      renameSync(tmp, registryPath);
+      const tmp = `${registryPath}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(tmp, JSON.stringify(reg, null, 1), { flag: "wx", mode: 0o600, flush: true });
+        renameSync(tmp, registryPath);
+      } catch (error) {
+        try { unlinkSync(tmp); } catch {}
+        throw error;
+      }
     }
 
     function snapshot(job: Persisted): Persisted {
@@ -257,31 +274,18 @@ export function createBgBash(options: BgBashOptions = {}) {
       return { ...job, offset: r.batch ? r.batch.startOffset : r.doneOffset };
     }
 
-    function save() {
-      if (disposed) return;
-      try {
-        const reg = readRegistry();
-        const others = reg.jobs.filter((j) => !jobs.has(j.id));
-        writeRegistry({ seq: reg.seq, jobs: [...others, ...[...jobs.values()].map(snapshot)] });
-      } catch {}
-    }
-
-    function nextId(): string {
-      const reg = readRegistry();
-      let seq = reg.seq;
-      for (const j of reg.jobs) {
-        const n = Number(/^bg(\d+)$/.exec(j.id)?.[1]);
-        if (n > seq) seq = n;
-      }
-      for (const id of jobs.keys()) {
-        const n = Number(/^bg(\d+)$/.exec(id)?.[1]);
-        if (n > seq) seq = n;
-      }
-      seq += 1;
-      try {
-        writeRegistry({ seq, jobs: reg.jobs });
-      } catch {}
-      return `bg${seq}`;
+    function save(...changed: Persisted[]) {
+      if (disposed || !changed.length) return;
+      withRegistry((reg) => {
+        const updates = new Map(changed.map(job => [job.id, snapshot(job)]));
+        reg.jobs = reg.jobs.map(job => {
+          const update = updates.get(job.id);
+          updates.delete(job.id);
+          return update ?? job;
+        });
+        if (updates.size) throw new Error("Cannot update an unregistered background job");
+        writeRegistry(reg);
+      });
     }
 
     function refreshWidget() {
@@ -300,9 +304,19 @@ export function createBgBash(options: BgBashOptions = {}) {
       } catch {}
     }
 
+    async function inBackground(action: () => void | Promise<unknown>) {
+      try {
+        await action();
+      } catch (error) {
+        const message = "Background job update failed: " + String(error);
+        if (lastCtx?.ui?.notify) lastCtx.ui.notify(message, "error");
+        else console.error(message);
+      }
+    }
+
     function ensureTicker() {
       if (ticker || disposed) return;
-      ticker = setInterval(tick, tickMs);
+      ticker = setInterval(() => void inBackground(tick), tickMs);
       ticker.unref?.();
     }
 
@@ -325,6 +339,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       };
       const kind = details.kind === "exit" ? "finished" : details.kind === "match" ? "matched" : undefined;
       if (!manager || !kind) {
+        if (kind === "finished") save(job);
         enqueue(notice);
         return;
       }
@@ -341,8 +356,8 @@ export function createBgBash(options: BgBashOptions = {}) {
         },
         notice,
       });
-      save();
-      void deliver();
+      save(job);
+      void inBackground(deliver);
     }
 
     async function deliver() {
@@ -360,7 +375,7 @@ export function createBgBash(options: BgBashOptions = {}) {
             if (!disposed && !retry) {
               retry = setTimeout(() => {
                 retry = undefined;
-                void deliver();
+                void inBackground(deliver);
               }, retryMs);
               retry.unref?.();
             }
@@ -368,9 +383,9 @@ export function createBgBash(options: BgBashOptions = {}) {
           }
           if (disposed) return;
           if (result !== "stored" && !enqueue(next.notice)) return;
-          job.outbox?.shift();
-          if (!job.outbox?.length) delete job.outbox;
-          save();
+          const remaining = job.outbox!.slice(1);
+          save({ ...job, outbox: remaining.length ? remaining : undefined });
+          job.outbox = remaining.length ? remaining : undefined;
         }
       } finally {
         delivering = false;
@@ -394,7 +409,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         job.state = "killed";
         job.endedAt = Date.now();
         job.notified = true;
-        save();
+        save(job);
         refreshWidget();
         return true;
       }
@@ -407,7 +422,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         r.killTimer = setTimeout(() => signalGroup(job, "SIGKILL"), KILL_GRACE_MS);
         r.killTimer.unref?.();
       }
-      save();
+      save(job);
       return true;
     }
 
@@ -577,7 +592,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         notifyDone(job, pending, suppressed);
       job.notified = true;
       rt.delete(job.id);
-      save();
+      save(job);
       refreshWidget();
     }
 
@@ -620,7 +635,7 @@ export function createBgBash(options: BgBashOptions = {}) {
         });
       }
       job.notified = true;
-      save();
+      save(job);
       refreshWidget();
     }
 
@@ -629,7 +644,6 @@ export function createBgBash(options: BgBashOptions = {}) {
       try {
         unlinkSync(`${job.logPath}.exit`);
       } catch {}
-      const fd = openSync(job.logPath, "a");
       const env = buildEnv(process.env, job.env);
       const command = job.waitUntil
         ? waitUntilScript(job.waitUntil.interval, job.waitUntil.maxWait)
@@ -646,6 +660,8 @@ export function createBgBash(options: BgBashOptions = {}) {
       job.state = "running";
       if (job.timeoutSec && job.timeoutSec > 0)
         job.timeoutAt = job.startedAt + job.timeoutSec * 1000;
+      save(job);
+      const fd = openSync(job.logPath, "a");
       try {
         const child = spawn("bash", ["-c", wrapper, "bash", `${job.logPath}.exit`, command, ...(job.waitUntil ? ["bash", job.command] : [])], {
           cwd: job.cwd,
@@ -658,21 +674,20 @@ export function createBgBash(options: BgBashOptions = {}) {
         r.child = child;
         r.lastOutputAt = Date.now();
         child.unref();
-        child.on("error", (err) => {
+        child.on("error", (err) => void inBackground(() => {
           if (job.state !== "running" || disposed) return;
           failJob(job, `spawn error: ${err.message}`, "", true);
           rt.delete(job.id);
-        });
-        child.on("exit", () => {
-          if (disposed || job.state !== "running") return;
-          finish(job);
-        });
+        }));
+        child.on("exit", () => void inBackground(() => {
+          if (!disposed && job.state === "running") finish(job);
+        }));
       } catch (e) {
         failJob(job, String((e as Error).message), "", viaMessage && isAwaited(job));
       } finally {
         closeSync(fd);
       }
-      save();
+      save(job);
       refreshWidget();
       ensureTicker();
     }
@@ -700,7 +715,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           const r = runtimeFor(job);
           if (now >= (job.scheduledAt ?? 0) && !r.starting) {
             r.starting = true;
-            void launch(job, true).finally(() => {
+            void inBackground(() => launch(job, true)).finally(() => {
               r.starting = false;
             });
           }
@@ -760,42 +775,35 @@ export function createBgBash(options: BgBashOptions = {}) {
     }
 
     function adopt() {
-      const reg = readRegistry();
-      const now = Date.now();
-      const keep: Persisted[] = [];
-      let changed = false;
-      for (const j of reg.jobs) {
-        const ended =
-          j.state !== "running" && j.state !== "scheduled" && j.state !== "waiting_for_approval";
-        if (ended && now - (j.endedAt ?? j.startedAt) > RETAIN_MS) {
-          changed = true;
-          for (const p of [j.logPath, `${j.logPath}.exit`])
-            try {
-              unlinkSync(p);
-            } catch {}
-          continue;
+      withRegistry((reg) => {
+        const now = Date.now();
+        const keep: Persisted[] = [];
+        const expiredLogs: string[] = [];
+        for (const j of reg.jobs) {
+          const ended =
+            j.state !== "running" && j.state !== "scheduled" && j.state !== "waiting_for_approval";
+          if (ended && now - (j.endedAt ?? j.startedAt) > RETAIN_MS) {
+            expiredLogs.push(j.logPath, `${j.logPath}.exit`);
+            continue;
+          }
+          if (
+            !ended &&
+            j.owner !== owner &&
+            !alive(j.owner) &&
+            !alive(j.pid) &&
+            now - j.startedAt > RETAIN_MS
+          ) continue;
+          keep.push(j);
+          if (j.owner !== owner || jobs.has(j.id)) continue;
+          // Same pid is not enough: in-process subagent sessions share it. Only adopt
+          // our own session's jobs.
+          if (j.session === session) jobs.set(j.id, j);
         }
-        if (
-          !ended &&
-          j.owner !== owner &&
-          !alive(j.owner) &&
-          !alive(j.pid) &&
-          now - j.startedAt > RETAIN_MS
-        ) {
-          changed = true;
-          continue;
+        if (keep.length !== reg.jobs.length) writeRegistry({ seq: reg.seq, jobs: keep });
+        for (const path of expiredLogs) {
+          try { unlinkSync(path); } catch {}
         }
-        keep.push(j);
-        if (j.owner !== owner || jobs.has(j.id)) continue;
-        // Same pid is not enough: in-process subagent sessions share it. Only adopt
-        // our own session's jobs.
-        if (j.session === session) jobs.set(j.id, j);
-      }
-      if (changed) {
-        try {
-          writeRegistry({ seq: reg.seq, jobs: keep });
-        } catch {}
-      }
+      });
       for (const j of jobs.values())
         if (j.state === "running" || j.state === "scheduled") runtimeFor(j);
       if (active().length) ensureTicker();
@@ -876,30 +884,31 @@ export function createBgBash(options: BgBashOptions = {}) {
       session = sessionOf(ctx);
       adopt();
       refreshWidget();
-      void deliver();
+      void inBackground(deliver);
       await promptPending(ctx);
     });
 
     pi.on("agent_end", (_event, ctx) => {
       runningTurn = false;
       lastCtx = ctx;
-      let changed = false;
+      const changed: Persisted[] = [];
       for (const id of awaitingAtTurnEnd) {
         const job = jobs.get(id);
         if (job?.state === "running" && job.awaited === undefined && exitCodeFile(job) === undefined) {
           job.awaited = true;
-          changed = true;
+          changed.push(job);
         }
       }
       awaitingAtTurnEnd.clear();
-      if (changed) save();
+      save(...changed);
     });
 
     pi.on("session_shutdown", async (e) => {
       const reason = (e as { reason?: string } | undefined)?.reason;
       if (disposed) return;
+      const changed = active();
       if (reason !== "reload") {
-        for (const job of active()) {
+        for (const job of changed) {
           const wasRunning = job.state === "running";
           kill(job);
           if (wasRunning) {
@@ -909,7 +918,7 @@ export function createBgBash(options: BgBashOptions = {}) {
           job.notified = true;
         }
       }
-      save();
+      save(...changed);
       disposed = true;
       clearTimeout(retry);
       retry = undefined;
@@ -926,7 +935,7 @@ export function createBgBash(options: BgBashOptions = {}) {
       job.endedAt = Date.now();
       job.notified = true;
       job.failReason = why;
-      save();
+      save(job);
       refreshWidget();
     }
 
@@ -965,8 +974,8 @@ export function createBgBash(options: BgBashOptions = {}) {
     }
 
     async function launchApproved(job: Persisted): Promise<JobState> {
+      save({ ...job, state: "scheduled" });
       job.state = "scheduled";
-      save();
       if (job.scheduledAt !== undefined && job.scheduledAt > Date.now()) {
         ensureTicker();
         refreshWidget();
@@ -982,13 +991,8 @@ export function createBgBash(options: BgBashOptions = {}) {
       ctx: ExtensionContext,
       signal: AbortSignal | undefined,
     ) {
-      const mode = approvalMode();
-      if (mode === "off") return null;
-      const reason = mode === "all" ? "all commands" : riskyCommand(job.command, job.cwd);
+      const reason = job.approvalReason;
       if (!reason) return null;
-      job.state = "waiting_for_approval";
-      job.approvalReason = reason;
-      save();
       const decision = await decideApproval(job, ctx, signal);
       if (decision === "pending") {
         return {
@@ -1161,44 +1165,55 @@ export function createBgBash(options: BgBashOptions = {}) {
           }
         }
         mkdirSync(logDir, { recursive: true });
-        const id = nextId();
         session ??= sessionOf(ctx);
-        const job: Persisted = {
-          id,
-          owner,
-          session,
-          command: params.command,
-          label: params.label,
-          purpose: params.purpose,
-          notifyLevel: params.notify_level,
-          awaited: params.awaited,
-          cwd,
-          logPath: join(logDir, `${id}.log`),
-          startedAt: scheduledAt ?? now,
-          state: "scheduled",
-          notify: params.notify !== false,
-          scheduledAt,
-          okCodes: params.ok_codes?.length ? params.ok_codes : undefined,
-          env: params.env,
-          timeoutSec: params.timeout,
-          notifyOn: params.notify_on || undefined,
-          urgentOn: params.urgent_on || undefined,
-          idleWarnSec: params.idle_warn,
-          failOn: params.fail_on || undefined,
-          builtinFail: params.builtin_fail !== false && params.fail_on !== "",
-          preflight: params.preflight || undefined,
-          waitUntil: params.wait_until
-            ? {
-                interval: Math.max(1, Math.round(params.interval ?? 30)),
-                maxWait: Math.max(1, Math.round(params.max_wait ?? 3600)),
-              }
-            : undefined,
-        };
+        const mode = approvalMode();
+        const reason = mode === "all" ? "all commands" : mode === "risky" ? riskyCommand(params.command, cwd) : undefined;
+        const job = withRegistry((reg) => {
+          const seq = reg.jobs.reduce((max, job) => Math.max(max, Number(/^bg(\d+)$/.exec(job.id)?.[1]) || 0), reg.seq) + 1;
+          if (!Number.isSafeInteger(seq)) throw new Error("Background job ID space exhausted");
+          const id = "bg" + seq;
+          const job: Persisted = {
+            id,
+            owner,
+            session,
+            command: params.command,
+            label: params.label,
+            purpose: params.purpose,
+            notifyLevel: params.notify_level,
+            awaited: params.awaited,
+            cwd,
+            logPath: join(logDir, `${id}.log`),
+            startedAt: scheduledAt ?? now,
+            state: reason ? "waiting_for_approval" : "scheduled",
+            approvalReason: reason ?? undefined,
+            notify: params.notify !== false,
+            scheduledAt,
+            okCodes: params.ok_codes?.length ? params.ok_codes : undefined,
+            env: params.env,
+            timeoutSec: params.timeout,
+            notifyOn: params.notify_on || undefined,
+            urgentOn: params.urgent_on || undefined,
+            idleWarnSec: params.idle_warn,
+            failOn: params.fail_on || undefined,
+            builtinFail: params.builtin_fail !== false && params.fail_on !== "",
+            preflight: params.preflight || undefined,
+            waitUntil: params.wait_until
+              ? {
+                  interval: Math.max(1, Math.round(params.interval ?? 30)),
+                  maxWait: Math.max(1, Math.round(params.max_wait ?? 3600)),
+                }
+              : undefined,
+          };
+          reg.jobs.push(job);
+          reg.seq = seq;
+          writeRegistry(reg);
+          return job;
+        });
+        const { id } = job;
         jobs.set(id, job);
         if (runningTurn && !ctx.isIdle() && job.awaited === undefined && job.notify &&
           !job.waitUntil && !job.scheduledAt && !job.notifyOn && !job.urgentOn &&
           !job.idleWarnSec && !job.notifyLevel) awaitingAtTurnEnd.add(id);
-        save();
         const gated = await gateApproval(job, ctx, signal);
         if (gated) return gated;
         let text: string;
@@ -1217,10 +1232,11 @@ export function createBgBash(options: BgBashOptions = {}) {
             }
             if (job.state === "running") {
               job.notified = notified;
-              save();
+              save(job);
             }
           }
           if (yieldMs !== undefined && (job.state === "exited" || job.state === "killed")) {
+            save(job);
             const tail = readTail(job.logPath, YIELD_LINES, OUTPUT_MAX_BYTES);
             text = redact(
               [

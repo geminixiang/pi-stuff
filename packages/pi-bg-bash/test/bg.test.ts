@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ext, { createBgBash, type BgBashOptions } from "../extensions/index.ts";
@@ -765,6 +766,56 @@ for (const reason of ["quit", "new", "resume", "fork", undefined]) {
     assert.throws(() => process.kill(-pid, 0));
   });
 }
+
+test("a failed rename leaves the accepted registry and next id intact", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  const command = { command: "true", at: "+1h" };
+  await run(x.tools.bash_bg, command, x.ctx);
+  const path = join(x.stateDir, "jobs.json");
+  const before = readFileSync(path);
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+    if (to === path) throw new Error("registry replacement failed");
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(run(x.tools.bash_bg, { command: "true" }, x.ctx), /registry replacement failed/);
+  } finally {
+    fault.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(readFileSync(path), before);
+  assert.ok(!existsSync(join(x.stateDir, "logs", "bg2.log")));
+  assert.equal((await run(x.tools.bash_bg, command, x.ctx)).details.id, "bg2");
+  await x.h.session_shutdown({ reason: "quit" }, x.ctx);
+});
+
+test("a read-only registry neither accepts nor launches work", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  await run(x.tools.bash_bg, { command: "true", at: "+1h" }, x.ctx);
+  const path = join(x.stateDir, "jobs.json");
+  const before = readFileSync(path);
+  const marker = join(x.stateDir, "logs", "unexpected");
+  chmodSync(x.stateDir, 0o500);
+  try {
+    for (const at of [undefined, "+1h"]) {
+      await assert.rejects(run(x.tools.bash_bg, { command: 'touch "' + marker + '"', at }, x.ctx), /readonly database|EACCES|EPERM/);
+    }
+  } finally {
+    chmodSync(x.stateDir, 0o700);
+  }
+  assert.deepEqual(readFileSync(path), before);
+  assert.match((await run(x.tools.bash_bg_output, { all: true }, x.ctx)).content[0].text, /bg1 /);
+  assert.doesNotMatch((await run(x.tools.bash_bg_output, { all: true }, x.ctx)).content[0].text, /bg2 /);
+  assert.ok(!existsSync(marker));
+  assert.ok(!existsSync(join(x.stateDir, "logs", "bg2.log")));
+  const next = await run(x.tools.bash_bg, { command: "true", at: "+1h" }, x.ctx);
+  assert.equal(next.details.id, "bg2");
+  await x.h.session_shutdown({ reason: "quit" }, x.ctx);
+});
 
 test("concurrent instances never lose or duplicate jobs in the registry", async () => {
   const dir = freshDir();

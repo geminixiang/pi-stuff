@@ -6,6 +6,8 @@ Without manager mode, jobs notify only the session that started them. With `noti
 
 In a session with manager mode on (`/manager on <name>` from pi-manager), job completions and log matches are instead posted to [mgrd](../mgrd) with source `bg-bash` and that name as `owner`, so the manager's subscription rules decide whether they wake it. Only when the event certainly did not get in, because the connection was refused or mgrd rejected it, is the session notified as it would be without a manager. When the outcome is unknown, for example the response was lost, the same event ID is retried every 10 seconds and by the next session, and mgrd's deduplication keeps one copy; notifying the session too would deliver it twice. Until one of the two paths takes the event, it is kept with the job record, so a session that ends in between does not lose it. GitHub notifications reach the manager through [github-bridge](../github-bridge) instead.
 
+When upgrading from a version without registry locking, drain active jobs and pending notifications before stopping all sessions sharing the profile. Back up the quiescent `bg-bash` directory and upgrade every writer before starting new sessions. The registry format and IDs do not change, but older clients ignore the lock. Do not mix versions or remove the lock file while clients are running; the same restriction applies to rollback.
+
 Jobs run through `bash`, so on Windows pi-bg-bash needs Pi running inside WSL or a `bash` from Git Bash on `PATH`; it has not been tested on Windows.
 
 The risky-command gate covers background launches, not Pi's separate foreground shell tool. Use a reviewed workspace; shell programs can observe their normal process environment and perform external effects.
