@@ -325,10 +325,57 @@ function compoundShell(command: string): boolean {
  * that temp directory. `cwd` is accepted so callers can pass the job directory;
  * relative paths are not resolved against it.
  */
+function literalCommands(command: string): string[][] | undefined {
+  const commands: string[][] = [];
+  let words: string[] = [];
+  let word: string | undefined;
+  let quote: "'" | '"' | undefined;
+  const append = (value: string) => { word = (word ?? "") + value; };
+  const flush = () => {
+    if (word !== undefined) words.push(word);
+    word = undefined;
+  };
+  for (let i = 0; i < command.length; i++) {
+    const char = command[i];
+    if (char === quote) { quote = undefined; continue; }
+    if (quote === "'") { append(char); continue; }
+    if (char === "\\") {
+      const next = command[++i];
+      if (next === undefined) return;
+      if (next !== "\n") append(quote && !'$`"\\'.includes(next) ? `\\${next}` : next);
+      continue;
+    }
+    if (char === "$" || char === "`") return;
+    if (quote) { append(char); continue; }
+    if (char === "'" || char === '"') { quote = char; append(""); continue; }
+    if ("(){}<>#*?[]~!\r".includes(char)) return;
+    if (char === " " || char === "\t") { flush(); continue; }
+    if (/[;&|\n]/.test(char)) {
+      flush();
+      if (words.length) commands.push(words);
+      words = [];
+      if ((char === "&" || char === "|") && command[i + 1] === char) i++;
+      continue;
+    }
+    append(char);
+  }
+  if (quote) return;
+  flush();
+  if (words.length) commands.push(words);
+  return commands;
+}
+
+function forcePush(command: string): boolean {
+  const hint = (text: string) => /\bgit\b/.test(text) && /\bpush\b/.test(text) && /(?:^|[\s;&|()])(?:--force(?:-with-lease)?(?==|[\s;&|()]|$)|-[a-zA-Z]*f[a-zA-Z]*(?=[\s;&|()]|$))/.test(text);
+  const commands = literalCommands(command);
+  if (!commands) return hint(command.replace(/\\\n/g, "").replace(/["'\\]/g, "")) || hint(command);
+  return commands.some(words => hint(words.join(" ")));
+}
+
 export function riskyCommand(command: string, _cwd: string): string | null {
   const flat = command.replace(/\s+/g, " ").trim();
   if (/\bgit\b/.test(flat) && /\breset\b/.test(flat) && /--hard\b/.test(flat)) return "git reset --hard";
-  if (/\bgit\b/.test(flat) && /\bpush\b/.test(flat) && /(^|\s)(--force-with-lease|--force|-f)(\s|$)/.test(flat))
+  if (forcePush(command))
     return "git push --force";
   if (/\bmkfs(\.[A-Za-z0-9]+)?\b/.test(flat)) return "mkfs";
   if (/\bdd\b/.test(flat) && /\b(?:if|of)=/.test(flat)) return "dd";

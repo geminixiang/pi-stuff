@@ -54,6 +54,25 @@ test("risky patterns and temp-dir exception", () => {
   assert.equal(riskyCommand("git push --force origin HEAD", cwd), "git push --force");
   assert.equal(riskyCommand("git -C project push -f origin main", cwd), "git push --force");
   assert.equal(riskyCommand("git push origin HEAD", cwd), null);
+  for (const command of [
+    "git push origin HEAD && gh api -X PATCH -f title=example",
+    "git push origin HEAD; other -f value",
+    "git push origin HEAD\nother -f value",
+    "git push origin HEAD | other -f value",
+    "other -f value || git push origin HEAD",
+  ]) assert.equal(riskyCommand(command, cwd), null, command);
+  for (const command of [
+    "other -f value && git push -f origin HEAD",
+    "git push --force-with-lease=main:example|other",
+    "git push -vf origin HEAD\nother",
+    "git push '-f' origin HEAD",
+    '"git" pu\\sh \\-f origin HEAD',
+    "git push --for\\\nce origin HEAD",
+    "(git push -f origin HEAD); other",
+    "echo $(git push -f origin HEAD)",
+    "bash -c 'git push -f origin HEAD'",
+    "git push origin HEAD && other -f \"$value\"",
+  ]) assert.equal(riskyCommand(command, cwd), "git push --force", command);
   assert.equal(riskyCommand("git reset --hard HEAD", cwd), "git reset --hard");
   assert.equal(riskyCommand("dd if=/dev/zero of=disk.img", cwd), "dd");
   assert.equal(riskyCommand("mkfs.ext4 /dev/sdb", cwd), "mkfs");
