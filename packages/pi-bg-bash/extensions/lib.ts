@@ -348,7 +348,7 @@ function literalCommands(command: string): string[][] | undefined {
     if (char === "$" || char === "`") return;
     if (quote) { append(char); continue; }
     if (char === "'" || char === '"') { quote = char; append(""); continue; }
-    if (/[(){}<>#*?\[\]~!\r]/.test(char)) return;
+    if ("(){}<>#*?[]~!\r".includes(char)) return;
     if (char === " " || char === "\t") { flush(); continue; }
     if (/[;&|\n]/.test(char)) {
       flush();
