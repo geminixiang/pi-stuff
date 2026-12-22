@@ -1872,14 +1872,19 @@ test("an active turn that unblocks and writes a new reply still attaches that re
       statusEvent({
         state: "blocked",
         kind: "permission",
-        msg: "Approve tool",
+        msg: "Approve background command? bg1 (rm -rf)",
         updated_at: "2026-12-07T00:00:15Z",
       }),
       statusEvent({ state: "done", updated_at: "2026-12-07T00:00:30Z" }),
     ].join("\n"),
   );
   await eventually(() => reported("worker").length === 2);
-  const second = reported("worker")[1];
+  const [first, second] = reported("worker");
+  assert.equal(first.get("type"), "worker.blocked");
+  assert.match(
+    String((first.get("data") as { content: string }).content),
+    /blocked \(permission\).*Approve background command\? bg1 \(rm -rf\)/,
+  );
   assert.equal(second.get("type"), "worker.done");
   const data = new Map(Object.entries(second.get("data") as Record<string, unknown>));
   assert.equal(data.get("reply"), "Finished after unblock");

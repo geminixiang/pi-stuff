@@ -92,9 +92,11 @@ test("deny runs nothing and approve runs the command", async () => {
   writeFileSync(join(deny.dir, "cache", "old.txt"), "x");
   const denied = await run(deny.tools.bash_bg, { command: "rm -rf cache" }, deny.ctx);
   assert.equal(denied.details.approval, "deny");
+  assert.match(deny.confirms[0].split("\n")[0], /^Approve background command\? bg\d+ \(rm -rf\)$/);
   assert.equal(existsSync(join(deny.dir, "cache", "old.txt")), true);
   const reg = JSON.parse(readFileSync(join(deny.stateDir!, "jobs.json"), "utf8"));
   assert.equal(reg.jobs[0].state, "killed");
+  assert.equal(reg.jobs[0].failReason, "approval denied");
   assert.equal(reg.jobs[0].pid, undefined);
 
   const ok = harness({ confirm: async () => true, stateDir: deny.stateDir });
@@ -105,14 +107,30 @@ test("deny runs nothing and approve runs the command", async () => {
   assert.equal(existsSync(join(deny.dir, "keep.txt")), true);
 });
 
-test("timeout denies", async () => {
+test("timeout does not run the command and records why", async () => {
   const x = harness({
     confirm: () => new Promise(() => {}),
     approvalTimeoutMs: 30,
   });
   writeFileSync(join(x.dir, "keep.txt"), "keep");
   const result = await run(x.tools.bash_bg, { command: "rm -rf keep.txt" }, x.ctx);
-  assert.equal(result.details.approval, "deny");
+  assert.equal(result.details.approval, "timeout");
+  assert.match(result.content[0].text, /approval timed out/i);
+  assert.equal(JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0].failReason, "approval timed out");
+  assert.equal(existsSync(join(x.dir, "keep.txt")), true);
+});
+
+test("abort during the prompt never runs the command", async () => {
+  const abort = new AbortController();
+  const x = harness({ confirm: async () => {
+    abort.abort();
+    return true;
+  } });
+  writeFileSync(join(x.dir, "keep.txt"), "keep");
+  const result = await x.tools.bash_bg.execute("call", { command: "rm -rf keep.txt" }, abort.signal, undefined, x.ctx);
+  assert.equal(result.details.approval, "aborted");
+  assert.match(result.content[0].text, /approval aborted/i);
+  assert.equal(JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0].failReason, "approval aborted");
   assert.equal(existsSync(join(x.dir, "keep.txt")), true);
 });
 
