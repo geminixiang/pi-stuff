@@ -1070,34 +1070,51 @@ export function createBgBash(options: BgBashOptions = {}) {
       refreshWidget();
     }
 
+    const approvalFailures = {
+      deny: "approval denied",
+      timeout: "approval timed out",
+      aborted: "approval aborted",
+    } as const;
+
     async function decideApproval(
       job: Persisted,
       ctx: ExtensionContext,
       signal: AbortSignal | undefined,
-    ): Promise<boolean | "pending"> {
+    ): Promise<"approve" | "pending" | keyof typeof approvalFailures> {
+      if (signal?.aborted) return "aborted";
       const ui = ctx.ui as { confirm?: ExtensionContext["ui"]["confirm"] } | undefined;
       if (!ui || typeof ui.confirm !== "function") return "pending";
       const timeoutMs = approvalTimeoutMs();
+      const deadline = performance.now() + timeoutMs;
       const abort = new AbortController();
-      const onAbort = () => abort.abort();
-      signal?.addEventListener("abort", onAbort);
-      const timer = setTimeout(() => abort.abort(), timeoutMs);
+      let settle!: (reason: "timeout" | "aborted") => void;
+      const stop = new Promise<"timeout" | "aborted">((resolve) => {
+        settle = resolve;
+      });
+      const finish = (reason: "timeout" | "aborted") => {
+        settle(reason);
+        abort.abort();
+      };
+      const onAbort = () => finish("aborted");
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const timer = setTimeout(() => finish("timeout"), timeoutMs);
       try {
-        const ok = await Promise.race([
+        return await Promise.race([
+          stop,
           ui
             .confirm(
-              "Approve background command?",
-              `${job.id} (${job.approvalReason})\n${job.cwd}\n${job.command}\n\nDenying or timing out runs nothing.`,
+              `Approve background command? ${job.id} (${job.approvalReason})`,
+              `${job.cwd}\n${job.command}\n\nDenying or timing out runs nothing.`,
               { timeout: timeoutMs, signal: abort.signal },
             )
-            .then((value) => value === true)
-            .catch(() => false),
-          new Promise<boolean>((resolve) => {
-            const deny = () => resolve(false);
-            abort.signal.addEventListener("abort", deny, { once: true });
-          }),
+            .then((value) => {
+              if (signal?.aborted) return "aborted" as const;
+              if (performance.now() >= deadline) return "timeout" as const;
+              return value === true ? "approve" as const : "deny" as const;
+            }),
         ]);
-        return ok;
+      } catch {
+        return "aborted";
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
@@ -1136,16 +1153,17 @@ export function createBgBash(options: BgBashOptions = {}) {
           details: { id: job.id, state: job.state, approval: "pending" as const },
         };
       }
-      if (!decision) {
-        denyApproval(job);
+      if (decision !== "approve") {
+        const failure = approvalFailures[decision];
+        denyApproval(job, failure);
         return {
           content: [
             {
               type: "text" as const,
-              text: `Denied ${job.id}: ${job.command}\nNothing was run.`,
+              text: `${failure}: ${job.id}: ${job.command}\nNothing was run.`,
             },
           ],
-          details: { id: job.id, state: job.state, approval: "deny" as const },
+          details: { id: job.id, state: job.state, approval: decision },
         };
       }
       await launchApproved(job);
@@ -1158,8 +1176,8 @@ export function createBgBash(options: BgBashOptions = {}) {
         if (job.session && session && job.session !== session) continue;
         const decision = await decideApproval(job, ctx, undefined);
         if (decision === "pending") continue;
-        if (!decision) {
-          denyApproval(job, "approval denied after reload");
+        if (decision !== "approve") {
+          denyApproval(job, approvalFailures[decision]);
           continue;
         }
         await launchApproved(job);
