@@ -49,6 +49,7 @@ const NOTIFY_LINES = 30;
 const NOTIFY_BYTES = 8 * 1024;
 const OUTPUT_DEFAULT_LINES = 60;
 const OUTPUT_MAX_BYTES = 40 * 1024;
+const CHECKPOINT_BUSY_WARN_MS = 2_000;
 const RECENT_MS = 60 * 60_000;
 const RETAIN_MS = 24 * 60 * 60_000;
 const READ_CHUNK = 1 << 20;
@@ -229,6 +230,11 @@ export function createBgBash(options: BgBashOptions = {}) {
 
     const jobs = new Map<string, Persisted>();
     const dirty = new Set<Persisted>();
+    const checkpointFailures = new WeakMap<Persisted, {
+      busySince?: number;
+      warnedBusy?: boolean;
+      warnedOther?: boolean;
+    }>();
     const rt = new Map<string, Runtime>();
     let lastCtx: ExtensionContext | undefined;
     let closing = false;
@@ -343,9 +349,22 @@ export function createBgBash(options: BgBashOptions = {}) {
         if (disposed) return false;
         save([job]);
         dirty.delete(job);
+        checkpointFailures.delete(job);
         return true;
       } catch (error) {
-        if (!dirty.has(job)) lastCtx?.ui?.notify?.("Background job " + job.id + " checkpoint pending: " + String(error), "warning");
+        const failure = checkpointFailures.get(job) ?? {};
+        checkpointFailures.set(job, failure);
+        const locked = busy(error);
+        const now = performance.now();
+        failure.busySince = locked ? failure.busySince ?? now : undefined;
+        const warn = locked
+          ? !failure.warnedBusy && now - (failure.busySince ?? now) >= CHECKPOINT_BUSY_WARN_MS
+          : !failure.warnedOther;
+        if (warn && lastCtx?.ui?.notify) {
+          if (locked) failure.warnedBusy = true;
+          else failure.warnedOther = true;
+          lastCtx.ui.notify("Background job " + job.id + " checkpoint pending: " + String(error), "warning");
+        }
         dirty.add(job);
         ensureTicker();
         return false;

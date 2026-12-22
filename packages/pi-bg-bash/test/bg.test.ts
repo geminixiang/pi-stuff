@@ -973,6 +973,57 @@ test("kill all signals every process group before its first checkpoint even if o
   await x.h.session_shutdown({}, x.ctx);
 });
 
+for (const prolonged of [false, true]) {
+  test(`${prolonged ? "prolonged" : "brief"} checkpoint lock preserves completion and warns only if prolonged`, async (t) => {
+    const x = harness();
+    await x.h.session_start({}, x.ctx);
+    t.after(() => x.h.session_shutdown({}, x.ctx));
+    const marker = join(x.stateDir, "finish");
+    const record = () => JSON.parse(readFileSync(join(x.stateDir, "jobs.json"), "utf8")).jobs[0];
+    const warnings = () => x.notes.filter(note => note.includes("bg1 checkpoint pending"));
+    await run(x.tools.bash_bg, { command: `while [ ! -f '${marker}' ]; do sleep 0.02; done; echo done`, timeout: 10 }, x.ctx);
+    const lock = new DatabaseSync(join(x.stateDir, "registry-lock.sqlite"));
+    try {
+      lock.exec("BEGIN IMMEDIATE");
+      writeFileSync(marker, "");
+      await waitFor(x, () => existsSync(join(x.stateDir, "logs/bg1.log.exit")));
+      await sleep(150);
+      assert.equal(warnings().length, 0);
+      if (prolonged) {
+        await waitFor(x, () => warnings().length > 0);
+        await sleep(200);
+        assert.equal(warnings().length, 1);
+        assert.match(warnings()[0], /database is locked/);
+      }
+      assert.equal(record().state, "running");
+      assert.equal(x.sent.length, 0);
+    } finally {
+      lock.close();
+    }
+    await waitFor(x, () => record().state === "exited" && !record().outbox?.length && x.sent.length === 1);
+    await sleep(150);
+    assert.equal(record().exitCode, 0);
+    assert.equal(record().notified, true);
+    assert.equal(x.sent.length, 1);
+    assert.equal(warnings().length, Number(prolonged));
+  });
+}
+
+test("a non-busy checkpoint error warns on the first failure", async (t) => {
+  const x = harness();
+  await x.h.session_start({}, x.ctx);
+  let blocked = true;
+  const hits = interruptRegistry(t, x.stateDir, ([job]) => blocked && job.state === "exited");
+  try {
+    await run(x.tools.bash_bg, { command: "echo done" }, x.ctx);
+    await waitFor(x, () => hits() > 0, 1_000);
+    assert.equal(x.notes.filter(note => /bg1 checkpoint pending.*simulated registry fault/.test(note)).length, 1);
+  } finally {
+    blocked = false;
+    await x.h.session_shutdown({}, x.ctx);
+  }
+});
+
 test("PID checkpoint retries do not wait on a competing registry writer past the shell deadline", async (t) => {
   const x = harness();
   await x.h.session_start({}, x.ctx);
