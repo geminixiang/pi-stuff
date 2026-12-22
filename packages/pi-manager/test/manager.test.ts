@@ -176,6 +176,51 @@ test("send waits for the first status from a newly created worker", async (t) =>
   assert.deepEqual([...rex.writes], [[worker.blockId, "\x1b[200~work\x1b[201~\r"]]);
 });
 
+for (const [label, kind, old, text] of [
+  ["matching fresh Pi entry", "pi", false, "work"],
+  ["old identical Pi entry", "pi", true, "work"],
+  ["different Pi entry", "pi", false, "work later"],
+  ["non-Pi worker", "agy", false, "work"],
+] as const) {
+  test(`send with stale status: ${label}`, async (t) => {
+    const dir = await temp(t);
+    const process = { pid: 7, name: "node" };
+    const session = "00000000-0000-0000-0000-000000000001";
+    const rex = new Scratch();
+    rex.view.windows = [window(a, "1 mine", tag(owner, 1, kind))];
+    rex.states.set(a, { ...record("idle", 1), owner: process });
+    const resume = t.mock.method(rex, "resume", async () => [
+      {
+        command: ["pi", "--session-dir", dir, "--session", session],
+        owner: process,
+        reported_at: timestamp(0),
+      },
+    ]);
+    const write = t.mock.method(rex, "write", async () => {
+      await wait(5);
+      await writeFile(
+        join(dir, `test_${session}.jsonl`),
+        [
+          { type: "session", id: session },
+          {
+            type: "message",
+            id: "a",
+            timestamp: old ? timestamp(1) : new Date().toISOString(),
+            message: { role: "user", content: text },
+          },
+        ]
+          .map((item) => JSON.stringify(item))
+          .join("\n"),
+      );
+    });
+    const sending = new Manager(rex, owner, dir).send(1, "work");
+    if (kind === "pi" && !old && text === "work") assert.equal(await sending, "received");
+    else await assert.rejects(sending, /Send not confirmed/);
+    assert.equal(write.mock.callCount(), 1);
+    if (kind !== "pi") assert.equal(resume.mock.callCount(), 0);
+  });
+}
+
 test("send still refuses a worker that never reports its first status", async (t) => {
   const startup = new AbortController();
   const deadline = Promise.withResolvers<void>();

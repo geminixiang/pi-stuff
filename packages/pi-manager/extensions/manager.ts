@@ -39,7 +39,7 @@ export interface Checkpoint {
   at: number;
   cursor?: string;
 }
-export type Confirmation = "working" | "queued" | "already_finished";
+export type Confirmation = "working" | "queued" | "already_finished" | "received";
 const reportable = new Set(["done", "blocked", "error"]);
 const bootable = new Set(["idle", "done", "error"]);
 const sendPollMs = 300;
@@ -229,6 +229,15 @@ export class Manager {
         });
         if (user === msg) return "already_finished";
       }
+    }
+    if (tab.kind === "pi") {
+      const owner = (await this.rex.status(tab.blockId))?.owner ?? before.owner;
+      const user = await piReply(await this.rex.resume(tab.blockId), owner, {
+        role: "user",
+        since: since + 1,
+      });
+      signal?.throwIfAborted();
+      if (user === msg) return "received";
     }
     throw new Error("Send not confirmed; inspect the worker before retrying");
   }
