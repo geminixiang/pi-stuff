@@ -69,19 +69,34 @@ const waitFor = async (x: ReturnType<typeof harness>, cond: () => boolean | Prom
 
 const run = (t: any, params: any, ctx: any) => t.execute("call", params, undefined, undefined, ctx);
 
-test("bash_bg returns immediately and notifies with exit code and output", async () => {
+test("bash_bg returns before the command exits and notifies once on completion", { timeout: 10_000 }, async (t) => {
   const x = harness();
+  t.after(async () => {
+    try {
+      await x.h.session_shutdown({}, x.ctx);
+    } finally {
+      fs.rmSync(x.stateDir, { recursive: true, force: true });
+    }
+  });
   await x.h.session_start({}, x.ctx);
-  const started = Date.now();
-  const r = await run(
-    x.tools.bash_bg,
-    { command: "echo hello; sleep 0.3; echo done; exit 3", label: "demo" },
-    x.ctx,
-  );
-  assert.ok(Date.now() - started < 200);
+  const r = await run(x.tools.bash_bg, {
+    command: "echo hello; while [ ! -f release ]; do sleep 0.02; done; echo done; exit 3",
+    cwd: x.stateDir,
+    label: "demo",
+    timeout: 15,
+  }, x.ctx);
   assert.match(r.content[0].text, /Started bg1/);
+  assert.equal(r.details.state, "running");
   assert.deepEqual(x.widgets["bg-bash"], ["bg1 · running · demo"]);
-  await waitFor(x, () => x.sent.length === 1);
+  const output = async () => (await run(x.tools.bash_bg_output, { id: r.details.id }, x.ctx)).content[0].text;
+  await waitFor(x, async () => (await output()).includes("\nhello"));
+  assert.doesNotMatch(await output(), /\ndone/);
+  assert.equal(x.sent.length, 0);
+
+  writeFileSync(join(x.stateDir, "release"), "");
+  await waitFor(x, () => x.sent.length > 0);
+  await x.h.before_agent_start({ messageType: "user" }, x.ctx);
+  assert.equal(x.sent.length, 1);
   const { msg, opts } = x.sent[0];
   assert.equal(msg.customType, "bg-bash");
   assert.match(msg.content, /bg1 \[exit 3 after/);
