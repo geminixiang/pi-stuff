@@ -1,0 +1,33 @@
+{
+  "name": "@geminixiang/pi-uv",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Redirect Python tooling in Pi's bash tool to uv",
+  "license": "Apache-2.0",
+  "contributors": [
+    "Armin Ronacher (original author)"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/geminixiang/pi-stuff.git",
+    "directory": "packages/pi-uv"
+  },
+  "files": [
+    "extensions",
+    "intercepted-commands",
+    "LICENSE",
+    "README.md"
+  ],
+  "type": "module",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/index.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  }
+}

@@ -4,7 +4,7 @@ Monorepo for `@geminixiang` packages that extend the [Pi coding agent](https://g
 
 ## Install
 
-Install the suite extensions and eleven default skills with one command:
+Install the suite extensions and default skills with one command:
 
 ```sh
 pi install git:github.com/geminixiang/pi-stuff
@@ -18,7 +18,12 @@ After configuring an upstream, run `mgrd service enable github-bridge`, `beeper-
 
 ## Default skills
 
-The root package selects eleven skills: `technology-judgment`, `evidence-chain`, `research`, `tdd`, `diagnosing-bugs`, `code-review`, `manager-workflow`, `github-writing`, `write-as-me`, `uv` and `ego-browser`. No separate skills checkout, symlinks or sync step is needed. `github-writing` replaces `commit`, `issue`, `pr`, `upstream-pr` and `ui-evidence`; `evidence-chain` absorbs `rigor-mode`. `manager-workflow` lives in [`pi-manager`](packages/pi-manager) because it describes that extension’s worker tools. Other skill directories and standalone package skills are not loaded by the suite.
+The suite selects 17 skills. No separate skills checkout, symlinks or sync step is needed.
+
+- **Written here:** `ego-browser` (a launcher for the browser's own guide), `evidence-chain`, `github-writing`, `macos-disk-cleanup`, `manager-workflow` (in [`pi-manager`](packages/pi-manager)), `technology-judgment` and `write-as-me`.
+- **By other authors:** see [Credits](#credits).
+
+`pi-agent-team`, `pi-packyapi`, `pi-simplify` and the skills inside standalone packages are not loaded by the suite. Install those packages on their own if you need them.
 
 On an existing machine, update the suite, review any previous filters in `pi config`, and check for duplicate global or project skills before restarting Pi. The package does not change user settings or remove local copies. It does not transfer credentials, model configuration or external programs such as ego-browser. To change the default set, edit `scripts/suite-manifest.ts`, regenerate with `node scripts/suite-manifest.ts --write`, and run `npm run check:suite`.
 
@@ -35,6 +40,7 @@ On an existing machine, update the suite, review any previous filters in `pi con
 | [`@geminixiang/pi-bg-bash`](packages/pi-bg-bash)                     | 0.1.0 (not on npm)                                                                                                              | Run long shell commands in the background and get notified when they exit.                           |
 | [`@geminixiang/pi-loop`](packages/pi-loop)                           | 0.1.0 (not on npm)                                                                                                              | Session-scoped recurring prompts, modeled on Claude Code's `/loop`.                                  |
 | [`@geminixiang/pi-tasks`](packages/pi-tasks)                         | 0.1.0 (private)                                                                                                                 | Project-level SQLite task list for a Pi session that delegates work to subagents.                    |
+| [`@geminixiang/pi-uv`](packages/pi-uv)                               | 0.1.0 (private)                                                                                                                 | Redirect Python tooling in Pi's bash tool to `uv`.                                                   |
 | [`@geminixiang/pi-context`](packages/pi-context)                     | 0.1.0 (private)                                                                                                                 | Inspect what fills the Pi context window and how it changes per request.                             |
 | [`@geminixiang/pi-manager`](packages/pi-manager)                     | 0.1.0 (private)                                                                                                                 | Manage Rex workers from a Pi pane.                                                                   |
 | [`@geminixiang/pi-eventloop`](packages/pi-eventloop)                 | 0.1.0 (private)                                                                                                                 | Deliver mgrd subscription events to a Pi manager session.                                            |
@@ -46,9 +52,29 @@ The standalone `@geminixiang/pi-code-smell` package is intentionally not part of
 
 [`deprecated/`](deprecated) holds packages that are no longer installed with the suite or released. See its README for the reasons and replacements.
 
+## Credits
+
+Thank you to the authors whose work ships with this suite. Each copied skill keeps its license file and names its author, exact source and changes in its frontmatter.
+
+| Skill or extension                                                                                                                                                                | Author                                                                                                       | License    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------- |
+| [`archify`](skills/archify)                                                                                                                                                       | [tt-a1i](https://github.com/tt-a1i/archify), based on work by Cocoon AI                                      | MIT        |
+| [`code-review`](skills/code-review), [`codebase-design`](skills/codebase-design), [`diagnosing-bugs`](skills/diagnosing-bugs), [`research`](skills/research), [`tdd`](skills/tdd) | [Matt Pocock](https://github.com/mattpocock/skills)                                                          | MIT        |
+| [`gh`](skills/gh)                                                                                                                                                                 | [GitHub CLI](https://github.com/cli/cli)                                                                     | MIT        |
+| [`security-audit`](skills/security-audit)                                                                                                                                         | [Cloudflare](https://github.com/cloudflare/security-audit-skill)                                             | MIT        |
+| [`swiftui-pro`](skills/swiftui-pro)                                                                                                                                               | [Paul Hudson](https://github.com/twostraws/SwiftUI-Agent-Skill)                                              | MIT        |
+| [`uv`](skills/uv), [`pi-uv`](packages/pi-uv)                                                                                                                                      | [Armin Ronacher](https://github.com/mitsuhiko/agent-stuff)                                                   | Apache-2.0 |
+| Parts of [`github-writing`](skills/github-writing)                                                                                                                                | [Armin Ronacher](https://github.com/mitsuhiko/agent-stuff) and [Sentry](https://github.com/getsentry/skills) | Apache-2.0 |
+
+These extensions are not copied. They are pinned npm dependencies, so fixes keep coming from their authors:
+
+- [`@narumitw/pi-btw`](https://github.com/narumiruna/pi-extensions) by なるみ
+- [`@router-for-me/pi-cliproxyapi-provider`](https://github.com/router-for-me/pi-cliproxyapi-provider) by Router-For.ME
+- [`pi-cliproxyapi-websearch`](https://github.com/hkfires/pi-cliproxyapi-websearch) by hkfires
+
 ## License
 
-Unless otherwise noted, packages in this repository are licensed under the MIT License. `packages/pi-native-web-search` is derived from Armin Ronacher's `mitsuhiko/agent-stuff` and is licensed under the Apache License 2.0; see its package-level [`LICENSE`](packages/pi-native-web-search/LICENSE) and attribution.
+Unless otherwise noted here or in Credits, packages in this repository are licensed under the MIT License. `packages/pi-native-web-search` is derived from Armin Ronacher's `mitsuhiko/agent-stuff` and is licensed under the Apache License 2.0; see its package-level [`LICENSE`](packages/pi-native-web-search/LICENSE) and attribution.
 
 ## Development
 

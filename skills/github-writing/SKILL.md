@@ -1,6 +1,11 @@
 ---
 name: github-writing
 description: Write Git commit messages, issues, and pull requests, including titles, evidence, UI screenshots and reviewer-facing descriptions. Also use when picking and fixing issues in someone else's repository.
+license: Apache-2.0
+metadata:
+  author: pi-stuff contributors
+  based_on: Armin Ronacher (mitsuhiko/agent-stuff commit) and Sentry (getsentry/skills pr-writer); see the SOURCE.txt files
+  source: https://github.com/geminixiang/pi-stuff/tree/main/skills/github-writing
 ---
 
 # Commit messages and titles

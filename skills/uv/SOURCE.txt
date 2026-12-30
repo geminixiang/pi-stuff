@@ -1,1 +1,0 @@
-Source: https://github.com/mitsuhiko/agent-stuff/blob/0865c849befd2021490679f96a8dee58c84ac857/skills/uv/SKILL.md

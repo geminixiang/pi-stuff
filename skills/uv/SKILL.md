@@ -1,6 +1,10 @@
 ---
 name: uv
 description: "Use `uv` instead of pip/python/venv. Run scripts with `uv run script.py`, add deps with `uv add`, use inline script metadata for standalone scripts."
+license: Apache-2.0
+metadata:
+  author: Armin Ronacher (mitsuhiko)
+  source: https://github.com/mitsuhiko/agent-stuff/tree/0865c849befd2021490679f96a8dee58c84ac857/skills/uv
 ---
 
 ## Quick Reference
