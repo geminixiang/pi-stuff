@@ -15,7 +15,7 @@ Every issue or PR mention is a link written `[<repo-name>#<id>](url)`, every tim
 
 Run these steps for every piece of work. Each ends on a checkable criterion.
 
-1. **Intake** — Read the history before deciding anything or writing a brief; the user decides from history he cannot remember. Run `uv run scripts/issue-context.py <owner/repo#n> --linked` on the source (one GraphQL call for it, one batched call for every linked, referencing or closing item; go further only where a linked item holds the decision, passing several refs in one call). Also read the repo's `AGENTS.md`, `CONTRIBUTING.md`, PR/issue skills, and `git log` of the files the work touches. Write into the task note: the user's decisions with comment links, who else decided what, earlier attempts (merged/closed/reverted PRs) and why they ended, and open questions in the thread.
+1. **Intake** — Read the history before deciding anything or writing a brief; the user decides from history he cannot remember. Resolve `D` to the absolute `scripts` directory beside this SKILL.md. Run `uv run "$D/issue-context.py" <owner/repo#n> --linked` on the source (one GraphQL call for it, one batched call for every linked, referencing or closing item; go further only where a linked item holds the decision, passing several refs in one call). Also read the repo's `AGENTS.md`, `CONTRIBUTING.md`, the `github-writing` skill and any local PR/issue instructions, and `git log` of the files the work touches. Write into the task note: the user's decisions with comment links, who else decided what, earlier attempts (merged/closed/reverted PRs) and why they ended, and open questions in the thread.
    Done when: every linked item was read, the note has those four parts (or says "none"), and nothing a decision depends on is only in an unread comment.
 2. **Dispatch** — Pick an idle `worker_list` tab and send the brief from [BRIEF.md](BRIEF.md) with `worker_send`.
    To launch Pi, always use `worker_new` with `kind: "pi"` and `model` (`provider/model[:thinking]`); reserve `kind: "shell"` for non-agent commands because plain shells do not report OSC 7501 status and message receipt cannot be confirmed.
@@ -166,9 +166,9 @@ The conversation log is the evidence. Use UTC timestamps with `--since` and `--u
 Run both weekly and after changing this skill; save to `~/.pi/manager-metrics/` and compare with the previous window of the same length:
 
 ```bash
-D=~/Github/pi-stuff/skills/manager-workflow/scripts
-uv run $D/friction.py "$PI_SESSION_FILE" --since <YYYY-MM-DD> --out ~/.pi/manager-metrics/
-uv run $D/agents.py "$PI_SESSION_FILE" --since <YYYY-MM-DD> > ~/.pi/manager-metrics/agents-$(date -u +%Y%m%dT%H%MZ).json
+# Set D to the scripts directory beside this installed SKILL.md
+uv run "$D/friction.py" "$PI_SESSION_FILE" --since <YYYY-MM-DD> --out ~/.pi/manager-metrics/
+uv run "$D/agents.py" "$PI_SESSION_FILE" --since <YYYY-MM-DD> > ~/.pi/manager-metrics/agents-$(date -u +%Y%m%dT%H%MZ).json
 ```
 
-The baseline (before this skill) is `~/.pi/manager-metrics/baseline-20261110.json`.
+Use an existing local baseline if available. On a new machine, record the first run as the baseline.

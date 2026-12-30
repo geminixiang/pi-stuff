@@ -1,15 +1,10 @@
----
-name: pr
-description: Use when writing or restructuring a PR description that must convince reviewers, especially changes driven by upstream shifts, breaking changes, or design choices. Builds the body as a logical argument (problem → why → changes → compatibility → testing) instead of a changelog, and avoids both padding and over-trimming.
----
-
 # PR
 
 A PR body is an argument. A reviewer who has never seen the issue should be able to read it top to
 bottom and agree with the change before opening the diff. Each section answers one question and
 leads into the next.
 
-Use [commit](../commit/SKILL.md) for the title, [issue](../issue/SKILL.md) for the problem and evidence, and this skill for the argument for a change. Repository rules and templates take precedence.
+Use the [title rules](../SKILL.md) and [issue guide](../issue.md) for the problem and evidence. Repository rules and templates take precedence.
 
 ## Sections
 

@@ -1,11 +1,11 @@
 ---
-name: commit
-description: Use when writing Git commit messages, issue titles, or PR titles.
+name: github-writing
+description: Write Git commit messages, issues, and pull requests, including titles, evidence and reviewer-facing descriptions.
 ---
 
 # Commit messages and titles
 
-Use this skill for the subject or title, [issue](../issue/SKILL.md) for the problem and evidence, and [pr](../pr/SKILL.md) for the argument for a change. Repository rules, including CONTRIBUTING, templates, and local skills, take precedence.
+Use this skill for the subject or title, [issue](issue.md) for the problem and evidence, and [pr](pr/guide.md) for the argument for a change. Repository rules, including CONTRIBUTING, templates, and local skills, take precedence.
 
 ## Format
 

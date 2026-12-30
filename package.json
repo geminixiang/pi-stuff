@@ -56,9 +56,15 @@
       "./packages/pi-zh-tw-reply/extensions/index.ts"
     ],
     "skills": [
-      "./skills",
-      "./packages/pi-agent-team/skills",
-      "./packages/pi-native-web-search/skills"
+      "./skills/code-review",
+      "./skills/diagnosing-bugs",
+      "./skills/ego-browser",
+      "./skills/github-writing",
+      "./skills/manager-workflow",
+      "./skills/research",
+      "./skills/tdd",
+      "./skills/technology-judgment",
+      "./skills/write-as-me"
     ]
   },
   "readme": "README.md"

@@ -1,5 +1,4 @@
-// Keeps the root `pi` manifest equal to the union of every workspace package's
-// manifest, so `pi install git:github.com/geminixiang/pi-stuff` installs the whole suite.
+// The suite opts into shared skills explicitly. Standalone packages keep their own skills.
 // Usage: node scripts/suite-manifest.ts [--write]
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -9,10 +8,20 @@ const rootPkgPath = join(root, "package.json");
 const rootPkg = JSON.parse(readFileSync(rootPkgPath, "utf8"));
 const kinds = ["extensions", "skills", "prompts", "themes"];
 
-const expected = { extensions: [], skills: ["./skills"], prompts: [], themes: [] };
+const skills = [
+  "code-review", "diagnosing-bugs", "ego-browser", "github-writing", "manager-workflow",
+  "research", "tdd", "technology-judgment", "write-as-me",
+].map((name) => {
+  const dir = `./skills/${name}`;
+  const source = readFileSync(join(root, dir, "SKILL.md"), "utf8");
+  if (!source.split("\n").includes(`name: ${name}`)) throw Error(`Wrong skill name in ${dir}`);
+  return dir;
+});
+const expected = { extensions: [], skills, prompts: [], themes: [] };
 for (const dir of readdirSync(join(root, "packages")).sort()) {
   const pkg = JSON.parse(readFileSync(join(root, "packages", dir, "package.json"), "utf8"));
   for (const kind of kinds) {
+    if (kind === "skills") continue;
     for (const entry of pkg.pi?.[kind] ?? []) {
       expected[kind].push(`./packages/${dir}/${entry.replace(/^\.\//, "")}`);
     }

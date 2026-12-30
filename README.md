@@ -4,7 +4,7 @@ Monorepo for `@geminixiang` packages that extend the [Pi coding agent](https://g
 
 ## Install
 
-Install the whole suite (every extension and skill below) with one command:
+Install the suite extensions and nine default skills with one command:
 
 ```sh
 pi install git:github.com/geminixiang/pi-stuff
@@ -16,7 +16,11 @@ Open Pi. On first load it verifies this checkout’s native [mgrd](packages/mgrd
 
 After configuring an upstream, run `mgrd service enable github-bridge`, `beeper-bridge` or `mail-bridge` (one host per source).
 
-Shared skills in [`skills/`](skills): [`arch-brief`](skills/arch-brief/SKILL.md), [`commit`](skills/commit/SKILL.md), `evidence-chain`, [`issue`](skills/issue/SKILL.md), `manager-workflow`, [`pr`](skills/pr/SKILL.md), `rigor-mode`, `taiwan-patent`, `ui-evidence`, `upstream-pr`.
+## Default skills
+
+The root package selects nine skills: `technology-judgment`, `research`, `tdd`, `diagnosing-bugs`, `code-review`, `manager-workflow`, `github-writing`, `write-as-me` and `ego-browser`. No separate skills checkout, symlinks or sync step is needed. `github-writing` replaces `commit`, `issue` and `pr`. Other skill directories and standalone package skills are not loaded by the suite.
+
+On an existing machine, update the suite, review any previous filters in `pi config`, and check for duplicate global or project skills before restarting Pi. The package does not change user settings or remove local copies. It does not transfer credentials, model configuration or external programs such as ego-browser. To change the default set, edit `scripts/suite-manifest.ts`, regenerate with `node scripts/suite-manifest.ts --write`, and run `npm run check:suite`.
 
 ## Packages
 
