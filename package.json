@@ -60,11 +60,11 @@
       "./skills/diagnosing-bugs",
       "./skills/ego-browser",
       "./skills/github-writing",
-      "./skills/manager-workflow",
       "./skills/research",
       "./skills/tdd",
       "./skills/technology-judgment",
-      "./skills/write-as-me"
+      "./skills/write-as-me",
+      "./packages/pi-manager/skills/manager-workflow"
     ]
   },
   "readme": "README.md"

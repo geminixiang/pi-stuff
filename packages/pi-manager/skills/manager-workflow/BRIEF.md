@@ -7,7 +7,7 @@ State the goal and the constraints, not the mechanism. A feature or edge case yo
 ```
 新任務（manager 派）：<一句話目標，附 issue／PR 連結>
 
-背景（先完整讀，含所有留言、連結的 issue／PR、PR 的 review 與 commit 歷史；可用 uv run ~/Github/pi-stuff/skills/manager-workflow/scripts/issue-context.py <repo#n> --linked，一次撈完、有快取，不要逐則打 REST）：
+背景（先完整讀，含所有留言、連結的 issue／PR、PR 的 review 與 commit 歷史；可用 uv run <manager-workflow skill 目錄的絕對路徑>/scripts/issue-context.py <repo#n> --linked，一次撈完、有快取，不要逐則打 REST）：
 - <issue／PR／留言連結，特別是使用者的留言>
 - <repo 的 AGENTS.md、CONTRIBUTING.md、相關 skill>
 
@@ -30,7 +30,7 @@ State the goal and the constraints, not the mechanism. A feature or edge case yo
 - 推論要標明；不要印出密碼或 key
 - 用自己的 worktree，不要在共用 checkout 切 branch
 - 接手、接續或重做前，先看上一則工作回覆，核對 worktree 的 `git status`、目前分支、同分支 PR 與留言；已完成的外部動作不重做
-- 有寫給人看的文件（README、docs、tool 說明、PR 描述）就照 ~/Github/pi-stuff/skills/manager-workflow/DOCS.md 用 rex 開 agy（gemini-4-neon-high，帶 --dangerously-skip-permissions）精簡一次，自己核對 diff 後獨立 commit
+- 有寫給人看的文件（README、docs、tool 說明、PR 描述）就照 <manager-workflow skill 目錄的絕對路徑>/DOCS.md 用 rex 開 agy（gemini-4-neon-high，帶 --dangerously-skip-permissions）精簡一次，自己核對 diff 後獨立 commit
 
 回報：<要回報什麼、格式>
 ```

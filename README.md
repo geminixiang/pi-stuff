@@ -18,7 +18,7 @@ After configuring an upstream, run `mgrd service enable github-bridge`, `beeper-
 
 ## Default skills
 
-The root package selects nine skills: `technology-judgment`, `research`, `tdd`, `diagnosing-bugs`, `code-review`, `manager-workflow`, `github-writing`, `write-as-me` and `ego-browser`. No separate skills checkout, symlinks or sync step is needed. `github-writing` replaces `commit`, `issue` and `pr`. Other skill directories and standalone package skills are not loaded by the suite.
+The root package selects nine skills: `technology-judgment`, `research`, `tdd`, `diagnosing-bugs`, `code-review`, `manager-workflow`, `github-writing`, `write-as-me` and `ego-browser`. No separate skills checkout, symlinks or sync step is needed. `github-writing` replaces `commit`, `issue` and `pr`. `manager-workflow` lives in [`pi-manager`](packages/pi-manager) because it describes that extension’s worker tools. Other skill directories and standalone package skills are not loaded by the suite.
 
 On an existing machine, update the suite, review any previous filters in `pi config`, and check for duplicate global or project skills before restarting Pi. The package does not change user settings or remove local copies. It does not transfer credentials, model configuration or external programs such as ego-browser. To change the default set, edit `scripts/suite-manifest.ts`, regenerate with `node scripts/suite-manifest.ts --write`, and run `npm run check:suite`.
 
