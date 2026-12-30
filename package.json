@@ -59,10 +59,12 @@
       "./skills/code-review",
       "./skills/diagnosing-bugs",
       "./skills/ego-browser",
+      "./skills/evidence-chain",
       "./skills/github-writing",
       "./skills/research",
       "./skills/tdd",
       "./skills/technology-judgment",
+      "./skills/uv",
       "./skills/write-as-me",
       "./packages/pi-manager/skills/manager-workflow"
     ]

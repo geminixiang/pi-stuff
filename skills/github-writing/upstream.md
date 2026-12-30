@@ -1,11 +1,6 @@
----
-name: upstream-pr
-description: Upstream PR workflow. Use when the user asks to pick and fix issues in a project's tracker, or to open or improve a pull request to someone else's repository.
----
-
 # Upstream PR
 
-Each step ends on its completion criterion. Research, tests and experiments follow the `evidence-chain` skill. The commit message, PR title and PR body follow the `github-writing` skill, and screenshots follow the `ui-evidence` skill.
+Each step ends on its completion criterion. Research, tests and experiments follow the `evidence-chain` skill. Titles follow the [title rules](SKILL.md), the PR body follows the [PR guide](pr/guide.md), and screenshots follow [UI evidence](pr/ui-evidence/guide.md).
 
 ## 1. Pick
 
@@ -46,9 +41,9 @@ Done when the PR branch holds exactly one commit and local `main` matches upstre
 
 ## 6. Write and open
 
-Write the title and body with the `github-writing` skill, then run `gh pr create --body-file <file>`.
+Write the title with the [title rules](SKILL.md) and the body with the [PR guide](pr/guide.md), then run `gh pr create --draft --body-file <file>`.
 
 - After opening, read bot comments; some repos retarget the PR to `dev` automatically.
 - Ask the user before marking the PR ready for review.
 
-Done when the body passes the `github-writing` skill's rules and every claim in it is measured or source.
+Done when the body passes the PR guide's rules and every claim in it is measured or source.

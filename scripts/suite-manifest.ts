@@ -9,8 +9,8 @@ const rootPkg = JSON.parse(readFileSync(rootPkgPath, "utf8"));
 const kinds = ["extensions", "skills", "prompts", "themes"];
 
 const shared = [
-  "code-review", "diagnosing-bugs", "ego-browser", "github-writing",
-  "research", "tdd", "technology-judgment", "write-as-me",
+  "code-review", "diagnosing-bugs", "ego-browser", "evidence-chain", "github-writing",
+  "research", "tdd", "technology-judgment", "uv", "write-as-me",
 ].map((name) => [name, `./skills/${name}`]);
 shared.push(["manager-workflow", "./packages/pi-manager/skills/manager-workflow"]);
 const skills = shared.map(([name, dir]) => {

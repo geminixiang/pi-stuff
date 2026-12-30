@@ -1,11 +1,11 @@
 ---
 name: github-writing
-description: Write Git commit messages, issues, and pull requests, including titles, evidence and reviewer-facing descriptions.
+description: Write Git commit messages, issues, and pull requests, including titles, evidence, UI screenshots and reviewer-facing descriptions. Also use when picking and fixing issues in someone else's repository.
 ---
 
 # Commit messages and titles
 
-Use this skill for the subject or title, [issue](issue.md) for the problem and evidence, and [pr](pr/guide.md) for the argument for a change. Repository rules, including CONTRIBUTING, templates, and local skills, take precedence.
+Use this skill for the subject or title, [issue](issue.md) for the problem and evidence, and [pr](pr/guide.md) for the argument for a change. Use [UI evidence](pr/ui-evidence/guide.md) for screenshots. To contribute to someone else's repository, follow [upstream](upstream.md). Repository rules, including CONTRIBUTING, templates, and local skills, take precedence.
 
 ## Title
 

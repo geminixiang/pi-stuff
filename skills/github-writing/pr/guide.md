@@ -26,7 +26,7 @@ Use these in order when needed; for a small change, a single paragraph can answe
 5. **Testing**: what was exercised against the real system, as a compact table with similar
    scenarios merged into one row. Add one before/after number when it supports the motivation
    (cost, latency, size). Label the states "Before (main)" and "After (this PR)". When the
-   change is visible in a UI, add one annotated before/after screenshot (see `ui-evidence`).
+   change is visible in a UI, add one annotated before/after screenshot (see [UI evidence](ui-evidence/guide.md)).
    Report meaningful gaps; omit routine checks unless they explain risk or regression coverage.
 6. **Evidence** (`<details>`, optional): the full chain for reviewers who want it, such as
    source paths, measurement tables, and the matrix of setups beyond your own. It keeps the body
