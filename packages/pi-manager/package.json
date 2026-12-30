@@ -6,6 +6,7 @@
   "license": "MIT",
   "files": [
     "extensions",
+    "skills",
     "README.md"
   ],
   "type": "module",
@@ -34,6 +35,9 @@
     "extensions": [
       "extensions/index.ts",
       "extensions/mgrd.ts"
+    ],
+    "skills": [
+      "./skills"
     ]
   }
 }

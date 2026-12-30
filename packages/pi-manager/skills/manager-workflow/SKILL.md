@@ -79,6 +79,7 @@ The user usually reads only the latest reply, so it is built around the Focus Se
   - 在等：<who or what the card waits for, with time if known>
   - 待你決定：<the question, 見「排在後面」 when another decision is shown first, or 無 with what is already approved>
   ```
+
 - **One decision in full per reply.** After the cards, a closing block shows one decision in the format below, marked 「新」 if new; only that card's 待你決定 line points to it. Other pending decisions follow under 「排在後面：」, one plain sentence each with links, so he sees the whole list at once without having to weigh it yet; other cards are only counted there. When nothing waits on the user, say 「目前沒有要你決定的事」.
 - Routine progress (worker updates, running CI, and confirmations of already approved steps) only updates cards and internal records. Report only a result, a decision the user needs to make, or work that cannot proceed; `blocked` or `failed` alone does not justify interrupting. Omit resolved or superseded questions from the next closing list without a separate notice.
 - Lead a substantive update with what happened or what the user must do. Explain technical terms in plain language on first use. Keep unrequested evidence in the task note; a decision's own evidence belongs in the decision.

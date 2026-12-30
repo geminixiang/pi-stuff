@@ -8,11 +8,12 @@ const rootPkgPath = join(root, "package.json");
 const rootPkg = JSON.parse(readFileSync(rootPkgPath, "utf8"));
 const kinds = ["extensions", "skills", "prompts", "themes"];
 
-const skills = [
-  "code-review", "diagnosing-bugs", "ego-browser", "github-writing", "manager-workflow",
-  "research", "tdd", "technology-judgment", "write-as-me",
-].map((name) => {
-  const dir = `./skills/${name}`;
+const shared = [
+  "code-review", "diagnosing-bugs", "ego-browser", "evidence-chain", "github-writing",
+  "research", "tdd", "technology-judgment", "uv", "write-as-me",
+].map((name) => [name, `./skills/${name}`]);
+shared.push(["manager-workflow", "./packages/pi-manager/skills/manager-workflow"]);
+const skills = shared.map(([name, dir]) => {
   const source = readFileSync(join(root, dir, "SKILL.md"), "utf8");
   if (!source.split("\n").includes(`name: ${name}`)) throw Error(`Wrong skill name in ${dir}`);
   return dir;

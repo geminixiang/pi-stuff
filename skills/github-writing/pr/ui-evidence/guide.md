@@ -1,8 +1,3 @@
----
-name: ui-evidence
-description: Before/after screenshots of a desktop app (macOS, Electron) as evidence. Use when a change shows up in a UI and needs a screenshot, or when attaching an image to a GitHub PR.
----
-
 # UI evidence
 
 A screenshot is evidence only when it reads in five seconds, shows nothing private, and compares the same view in both states.
@@ -11,7 +6,7 @@ A screenshot is evidence only when it reads in five seconds, shows nothing priva
 
 ## Steps
 
-1. **Tools**: run `scripts/build.sh`. It prints a directory containing `mouse` (`click|move|scroll`, real HID events) and `compare` (a labeled side-by-side image).
+1. **Tools**: run `scripts/build.sh` beside this file. It prints a directory containing `mouse` (`click|move|scroll`, real HID events) and `compare` (a labeled side-by-side image).
    - Electron apps ignore System Events `click at`, so use `mouse click`.
 
    Done when both binaries run.

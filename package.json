@@ -59,12 +59,14 @@
       "./skills/code-review",
       "./skills/diagnosing-bugs",
       "./skills/ego-browser",
+      "./skills/evidence-chain",
       "./skills/github-writing",
-      "./skills/manager-workflow",
       "./skills/research",
       "./skills/tdd",
       "./skills/technology-judgment",
-      "./skills/write-as-me"
+      "./skills/uv",
+      "./skills/write-as-me",
+      "./packages/pi-manager/skills/manager-workflow"
     ]
   },
   "readme": "README.md"
