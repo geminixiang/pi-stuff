@@ -9,8 +9,8 @@ const rootPkg = JSON.parse(readFileSync(rootPkgPath, "utf8"));
 const kinds = ["extensions", "skills", "prompts", "themes"];
 
 const shared = [
-  "archify", "code-review", "codebase-design", "diagnosing-bugs", "ego-browser",
-  "evidence-chain", "gh", "github-writing", "macos-disk-cleanup", "research",
+  "archify", "code-review", "codebase-design", "design-principles", "diagnosing-bugs", "ego-browser",
+  "empirical-research", "evidence-chain", "gh", "github-writing", "macos-disk-cleanup", "project-goals", "research",
   "security-audit", "swiftui-pro", "tdd", "technology-judgment", "uv",
   "write-as-me",
 ].map((name) => [name, `./skills/${name}`]);

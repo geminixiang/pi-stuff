@@ -18,7 +18,7 @@ After configuring an upstream, run `mgrd service enable github-bridge`, `beeper-
 
 ## Default skills
 
-The suite selects 17 skills. No separate skills checkout, symlinks or sync step is needed.
+The suite selects 20 skills. No separate skills checkout, symlinks or sync step is needed.
 
 - **Written here:** `ego-browser` (a launcher for the browser's own guide), `evidence-chain`, `github-writing`, `macos-disk-cleanup`, `manager-workflow` (in [`pi-manager`](packages/pi-manager)), `technology-judgment` and `write-as-me`.
 - **By other authors:** see [Credits](#credits).
@@ -56,15 +56,16 @@ The standalone `@geminixiang/pi-code-smell` package is intentionally not part of
 
 Thank you to the authors whose work ships with this suite. Each copied skill keeps its license file and names its author, exact source and changes in its frontmatter.
 
-| Skill or extension                                                                                                                                                                | Author                                                                                                       | License    |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------- |
-| [`archify`](skills/archify)                                                                                                                                                       | [tt-a1i](https://github.com/tt-a1i/archify), based on work by Cocoon AI                                      | MIT        |
-| [`code-review`](skills/code-review), [`codebase-design`](skills/codebase-design), [`diagnosing-bugs`](skills/diagnosing-bugs), [`research`](skills/research), [`tdd`](skills/tdd) | [Matt Pocock](https://github.com/mattpocock/skills)                                                          | MIT        |
-| [`gh`](skills/gh)                                                                                                                                                                 | [GitHub CLI](https://github.com/cli/cli)                                                                     | MIT        |
-| [`security-audit`](skills/security-audit)                                                                                                                                         | [Cloudflare](https://github.com/cloudflare/security-audit-skill)                                             | MIT        |
-| [`swiftui-pro`](skills/swiftui-pro)                                                                                                                                               | [Paul Hudson](https://github.com/twostraws/SwiftUI-Agent-Skill)                                              | MIT        |
-| [`uv`](skills/uv), [`pi-uv`](packages/pi-uv)                                                                                                                                      | [Armin Ronacher](https://github.com/mitsuhiko/agent-stuff)                                                   | Apache-2.0 |
-| Parts of [`github-writing`](skills/github-writing)                                                                                                                                | [Armin Ronacher](https://github.com/mitsuhiko/agent-stuff) and [Sentry](https://github.com/getsentry/skills) | Apache-2.0 |
+| Skill or extension                                                                                                                                                                | Author                                                                                                              | License    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------- |
+| [`archify`](skills/archify)                                                                                                                                                       | [tt-a1i](https://github.com/tt-a1i/archify), based on work by Cocoon AI                                             | MIT        |
+| [`code-review`](skills/code-review), [`codebase-design`](skills/codebase-design), [`diagnosing-bugs`](skills/diagnosing-bugs), [`research`](skills/research), [`tdd`](skills/tdd) | [Matt Pocock](https://github.com/mattpocock/skills)                                                                 | MIT        |
+| [`design-principles`](skills/design-principles), [`project-goals`](skills/project-goals), [`empirical-research`](skills/empirical-research)                                       | [Haobing Chu](https://github.com/frankchu91/elemental-agent-skills), inspired by [Lauren Tan](https://x.com/poteto) | MIT        |
+| [`gh`](skills/gh)                                                                                                                                                                 | [GitHub CLI](https://github.com/cli/cli)                                                                            | MIT        |
+| [`security-audit`](skills/security-audit)                                                                                                                                         | [Cloudflare](https://github.com/cloudflare/security-audit-skill)                                                    | MIT        |
+| [`swiftui-pro`](skills/swiftui-pro)                                                                                                                                               | [Paul Hudson](https://github.com/twostraws/SwiftUI-Agent-Skill)                                                     | MIT        |
+| [`uv`](skills/uv), [`pi-uv`](packages/pi-uv)                                                                                                                                      | [Armin Ronacher](https://github.com/mitsuhiko/agent-stuff)                                                          | Apache-2.0 |
+| Parts of [`github-writing`](skills/github-writing)                                                                                                                                | [Armin Ronacher](https://github.com/mitsuhiko/agent-stuff) and [Sentry](https://github.com/getsentry/skills)        | Apache-2.0 |
 
 These extensions are not copied. They are pinned npm dependencies, so fixes keep coming from their authors:
 
