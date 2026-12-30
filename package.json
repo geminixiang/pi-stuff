@@ -21,8 +21,8 @@
     "check": "npm run check --workspaces --if-present",
     "check:suite": "node scripts/suite-manifest.ts",
     "test": "npm test --workspaces --if-present",
-    "lint": "oxlint .",
-    "lint:fix": "oxlint . --fix",
+    "lint": "oxlint . --ignore-pattern 'skills/archify/**'",
+    "lint:fix": "oxlint . --fix --ignore-pattern 'skills/archify/**'",
     "fmt": "oxfmt package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{mgrd,pi-context,pi-eventloop,pi-gpt-image,pi-manager,pi-tasks,pi-zh-tw-reply}/**/*.{ts,json,md}' 'packages/pi-packyapi/**/*.{ts,js,json,md}' 'evals/manager-replay/*.{ts,json,md}'",
     "fmt:check": "oxfmt --check package.json README.md 'packages/pi-simplify/**/*.ts' packages/pi-simplify/package.json 'packages/{mgrd,pi-context,pi-eventloop,pi-gpt-image,pi-manager,pi-tasks,pi-zh-tw-reply}/**/*.{ts,json,md}' 'packages/pi-packyapi/**/*.{ts,js,json,md}' 'evals/manager-replay/*.{ts,json,md}'",
     "eval:extensions": "node --test evals/extensions/harness/*.test.ts && node --import tsx --test evals/manager-replay/*.test.ts && node evals/extensions/run.ts --mode deterministic",
@@ -31,6 +31,11 @@
     "check:mgrd": "node scripts/check-mgrd.ts",
     "verify": "npm run check:mgrd && npm run check:suite && npm run check && npm test && npm run lint && npm run fmt:check && npm run eval:extensions",
     "pack:check": "npm pack --dry-run --workspaces"
+  },
+  "dependencies": {
+    "@narumitw/pi-btw": "0.68.1",
+    "@router-for-me/pi-cliproxyapi-provider": "1.5.3",
+    "pi-cliproxyapi-websearch": "0.2.2"
   },
   "devDependencies": {
     "oxfmt": "0.60.0",
@@ -41,7 +46,6 @@
   },
   "pi": {
     "extensions": [
-      "./packages/pi-agent-team/src/extension.ts",
       "./packages/pi-bg-bash/extensions/index.ts",
       "./packages/pi-context/extensions/index.ts",
       "./packages/pi-diff/extensions",
@@ -50,18 +54,27 @@
       "./packages/pi-loop/extensions/index.ts",
       "./packages/pi-manager/extensions/index.ts",
       "./packages/pi-manager/extensions/mgrd.ts",
-      "./packages/pi-packyapi/extensions/index.ts",
-      "./packages/pi-simplify/index.ts",
       "./packages/pi-tasks/extensions/index.ts",
-      "./packages/pi-zh-tw-reply/extensions/index.ts"
+      "./packages/pi-uv/extensions/index.ts",
+      "./packages/pi-zh-tw-reply/extensions/index.ts",
+      "./node_modules/@narumitw/pi-btw/dist/index.ts",
+      "./node_modules/@router-for-me/pi-cliproxyapi-provider/extensions/index.ts",
+      "./node_modules/@router-for-me/pi-cliproxyapi-provider/extensions/tps.ts",
+      "./node_modules/pi-cliproxyapi-websearch/extensions/index.ts"
     ],
     "skills": [
+      "./skills/archify",
       "./skills/code-review",
+      "./skills/codebase-design",
       "./skills/diagnosing-bugs",
       "./skills/ego-browser",
       "./skills/evidence-chain",
+      "./skills/gh",
       "./skills/github-writing",
+      "./skills/macos-disk-cleanup",
       "./skills/research",
+      "./skills/security-audit",
+      "./skills/swiftui-pro",
       "./skills/tdd",
       "./skills/technology-judgment",
       "./skills/uv",

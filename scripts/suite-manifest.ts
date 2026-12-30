@@ -9,8 +9,10 @@ const rootPkg = JSON.parse(readFileSync(rootPkgPath, "utf8"));
 const kinds = ["extensions", "skills", "prompts", "themes"];
 
 const shared = [
-  "code-review", "diagnosing-bugs", "ego-browser", "evidence-chain", "github-writing",
-  "research", "tdd", "technology-judgment", "uv", "write-as-me",
+  "archify", "code-review", "codebase-design", "diagnosing-bugs", "ego-browser",
+  "evidence-chain", "gh", "github-writing", "macos-disk-cleanup", "research",
+  "security-audit", "swiftui-pro", "tdd", "technology-judgment", "uv",
+  "write-as-me",
 ].map((name) => [name, `./skills/${name}`]);
 shared.push(["manager-workflow", "./packages/pi-manager/skills/manager-workflow"]);
 const skills = shared.map(([name, dir]) => {
@@ -18,13 +20,16 @@ const skills = shared.map(([name, dir]) => {
   if (!source.split("\n").includes(`name: ${name}`)) throw Error(`Wrong skill name in ${dir}`);
   return dir;
 });
+const optional = new Set(["pi-agent-team", "pi-packyapi", "pi-simplify"]);
+const external = Object.keys(rootPkg.dependencies ?? {}).map((name) => `node_modules/${name}`);
 const expected = { extensions: [], skills, prompts: [], themes: [] };
-for (const dir of readdirSync(join(root, "packages")).sort()) {
-  const pkg = JSON.parse(readFileSync(join(root, "packages", dir, "package.json"), "utf8"));
+const bundled = readdirSync(join(root, "packages")).sort().filter((name) => !optional.has(name)).map((name) => `packages/${name}`);
+for (const dir of [...bundled, ...external]) {
+  const pkg = JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8"));
   for (const kind of kinds) {
     if (kind === "skills") continue;
     for (const entry of pkg.pi?.[kind] ?? []) {
-      expected[kind].push(`./packages/${dir}/${entry.replace(/^\.\//, "")}`);
+      expected[kind].push(`./${dir}/${entry.replace(/^\.\//, "")}`);
     }
   }
 }
